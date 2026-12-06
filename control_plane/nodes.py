@@ -146,6 +146,19 @@ class NodeRegistry:
     def list(self) -> tuple[NodeRecord, ...]:
         return tuple(self._nodes[node_id] for node_id in sorted(self._nodes))
 
+    def restore(self, record: NodeRecord) -> NodeRecord:
+        """Restore one previously persisted record without changing its state."""
+        if not record.node_id.strip():
+            raise ValueError("node_id must not be empty")
+        if not record.identity_fingerprint.strip():
+            raise ValueError("identity_fingerprint must not be empty")
+        if record.capabilities.cpu_cores < 0 or record.capabilities.memory_mb < 0 or record.capabilities.disk_gb < 0:
+            raise ValueError("node capacity values must not be negative")
+        if record.node_id in self._nodes:
+            raise ValueError(f"node {record.node_id!r} is already registered")
+        self._nodes[record.node_id] = record
+        return record
+
     @staticmethod
     def _replace(record: NodeRecord, **changes: Any) -> NodeRecord:
         values = {
