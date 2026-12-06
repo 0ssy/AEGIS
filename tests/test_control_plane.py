@@ -2,26 +2,49 @@ import os
 import unittest
 from unittest.mock import patch
 
-from control_plane.contracts import Command, Event, LifecycleStage, Ownership, ResourceRef
+from control_plane.contracts import Command, Event, LifecycleStage, Ownership, ResourceRef, event_from
 from control_plane.orchestrator import AegisControlPlane
 from intelligence.ai_advisor import AIAdvisor
 
 
 class TestContracts(unittest.TestCase):
     def test_contracts_have_stable_version_and_identifiers(self):
-        command = Command(name="Inspect", payload={"resource": "host-1"})
+        resource = ResourceRef("host-1", "compute", ownership=Ownership.ADOPTED)
+        command = Command(
+            name="Inspect",
+            payload={"resource": "host-1"},
+            target=resource,
+            authorization={"policy": "read-only"},
+        )
         event = Event(
             event_type="Observed",
             payload={"count": 1},
             stage=LifecycleStage.OBSERVE,
         )
-        resource = ResourceRef("host-1", "compute", ownership=Ownership.ADOPTED)
 
-        self.assertEqual(command.contract_version, "1.0")
-        self.assertEqual(event.contract_version, "1.0")
+        self.assertEqual(command.contract_version, "1.1")
+        self.assertEqual(event.contract_version, "1.1")
         self.assertTrue(command.command_id)
+        self.assertTrue(command.idempotency_key)
+        self.assertTrue(command.correlation_id)
+        self.assertEqual(command.target, resource)
+        self.assertEqual(command.authorization["policy"], "read-only")
         self.assertTrue(event.event_id)
+        self.assertTrue(event.correlation_id)
         self.assertEqual(resource.ownership, Ownership.ADOPTED)
+
+    def test_event_from_preserves_trace_context(self):
+        event = event_from(
+            LifecycleStage.ACT,
+            "ActionRequested",
+            correlation_id="trace-1",
+            causation_id="command-1",
+            action="restart",
+        )
+
+        self.assertEqual(event.correlation_id, "trace-1")
+        self.assertEqual(event.causation_id, "command-1")
+        self.assertEqual(event.payload["action"], "restart")
 
 
 class TestAIAdvisor(unittest.TestCase):
