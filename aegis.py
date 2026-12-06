@@ -19,6 +19,7 @@ import monitor
 from intelligence import anomaly_detector
 from intelligence import incident_correlator
 from intelligence import root_cause_analyzer
+from intelligence.ai_advisor import AIAdvisor
 
 from remediation import remediation_engine
 from remediation import approval_controller
@@ -36,7 +37,9 @@ class AEGIS:
         self.anomalies = []
         self.incidents = []
         self.analyses = []
+        self.advisories = []
         self.plans = []
+        self.ai_advisor = AIAdvisor()
 
     def banner(self):
 
@@ -170,9 +173,15 @@ class AEGIS:
                 telemetry
             )
 
+            advisory = self.ai_advisor.advise(
+                incident,
+                analysis
+            )
+
             root_cause_analyzer.save_analysis(analysis)
 
             self.analyses.append(analysis)
+            self.advisories.append(advisory.as_dict())
 
             print(f"\nIncident: {incident['incident_id']}")
 
@@ -183,6 +192,10 @@ class AEGIS:
 
             print(
                 f"Hypotheses: {len(analysis['hypotheses'])}"
+            )
+
+            print(
+                f"AI advisory: {advisory.provider}"
             )
 
             for hypothesis in analysis["hypotheses"]:

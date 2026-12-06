@@ -12,12 +12,14 @@ AEGIS is under active development.
 
 - Phase 1 — Cloud Foundations: Local development foundation established; AWS infrastructure deployment remains pending.
 - Phase 2 — Telemetry Infrastructure: Local implementation completed and tested.
-- Phase 3 — Intelligence: Planned / under development.
+- Phase 3 — Intelligence: Deterministic intelligence is implemented; the control-plane AI advisory boundary is now integrated and provider-optional.
 - Phase 4 — Automated Recovery: Planned.
 - Phase 5 — Security and Reliability: Planned.
 - Phase 6 — Production-Style Deployment: Planned.
 
 **Important:** The current implementation runs locally. AWS services listed in the roadmap have not yet been deployed.
+
+The repository-native control plane is implemented in `control_plane/`. It defines versioned command, event, query, lifecycle, and resource-ownership contracts, and composes the existing modules through the Observe-to-Remember lifecycle. `intelligence/ai_advisor.py` is an optional advisory integration: AI output is evidence only and cannot approve or execute remediation. See `docs/CONTROL-PLANE-INTEGRATION.md` for the boundary and configuration.
 
 ## Architecture
 
@@ -192,5 +194,4 @@ Its long-term direction is to make infrastructure operations more understandable
 
 License to be determined.
 ```
-
 
