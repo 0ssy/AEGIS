@@ -15,12 +15,23 @@ from .placement import (
     ReconcileAction,
     WorkloadSpec,
 )
+from .secure_transport import (
+    AgentCredential,
+    HmacEnvelopeSigner,
+    InMemoryCredentialProvider,
+    NodeAgentTransport,
+    ReplayGuard,
+    SecureNodeAgentTransport,
+    SignedAgentEnvelope,
+    new_credential,
+)
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
 
 __all__ = [
     "AcceptedAgentMessage",
     "ActualState",
+    "AgentCredential",
     "AegisControlPlane",
     "Command",
     "ControlPlaneResult",
@@ -29,8 +40,11 @@ __all__ = [
     "DispatchResult",
     "Drift",
     "Event",
+    "HmacEnvelopeSigner",
+    "InMemoryCredentialProvider",
     "LifecycleStage",
     "NodeAgentMessage",
+    "NodeAgentTransport",
     "NodeAgentTransportBoundary",
     "NodeCapabilities",
     "NodeHealth",
@@ -46,7 +60,11 @@ __all__ = [
     "ReconcileAction",
     "ResourceRef",
     "ResourceState",
+    "ReplayGuard",
+    "SecureNodeAgentTransport",
+    "SignedAgentEnvelope",
     "MultiNodeOrchestrator",
     "WorkloadSpec",
+    "new_credential",
     "reconcile",
 ]
