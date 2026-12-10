@@ -1,0 +1,234 @@
+"""Deterministic multi-node placement and bounded orchestration primitives.
+
+This module keeps scheduling decisions in the control plane while making the
+node-local state boundary explicit. It does not open transports or execute
+commands remotely; callers provide a dispatch function for their deployment.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Callable, Mapping, Optional
+
+from .nodes import NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
+
+
+@dataclass(frozen=True)
+class WorkloadSpec:
+    """A schedulable workload with explicit resource and capability needs."""
+
+    workload_id: str
+    cpu_cores: int = 0
+    memory_mb: int = 0
+    runtimes: tuple[str, ...] = ()
+    labels: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.workload_id.strip():
+            raise ValueError("workload_id must not be empty")
+        if self.cpu_cores < 0 or self.memory_mb < 0:
+            raise ValueError("workload resource values must not be negative")
+
+
+@dataclass(frozen=True)
+class PlacementDecision:
+    workload_id: str
+    node_id: str
+    attempt: int
+    reason: str
+    decided_at: str
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    workload_id: str
+    node_id: str
+    accepted: bool
+    attempts: int
+    duplicate: bool = False
+    error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ReconcileAction:
+    node_id: str
+    action: str
+    workload_id: str
+
+
+@dataclass
+class NodeLocalState:
+    """State owned by one node and never implicitly combined with another."""
+
+    desired_workloads: set[str] = field(default_factory=set)
+    actual_workloads: set[str] = field(default_factory=set)
+    last_reconciled_generation: int = 0
+
+
+class NodeLocalStateBoundary:
+    """Maintain per-node desired/actual state with explicit node scoping."""
+
+    def __init__(self) -> None:
+        self._state: dict[str, NodeLocalState] = {}
+
+    def _for(self, node_id: str) -> NodeLocalState:
+        if not node_id.strip():
+            raise ValueError("node_id must not be empty")
+        return self._state.setdefault(node_id, NodeLocalState())
+
+    def set_desired(self, node_id: str, workload_ids: set[str], *, generation: int = 0) -> None:
+        state = self._for(node_id)
+        state.desired_workloads = set(workload_ids)
+        state.last_reconciled_generation = generation
+
+    def report_actual(self, node_id: str, workload_ids: set[str]) -> None:
+        self._for(node_id).actual_workloads = set(workload_ids)
+
+    def snapshot(self, node_id: str) -> NodeLocalState:
+        state = self._for(node_id)
+        return NodeLocalState(
+            desired_workloads=set(state.desired_workloads),
+            actual_workloads=set(state.actual_workloads),
+            last_reconciled_generation=state.last_reconciled_generation,
+        )
+
+    def reconcile(self, node_id: str) -> tuple[ReconcileAction, ...]:
+        state = self._for(node_id)
+        starts = sorted(state.desired_workloads - state.actual_workloads)
+        stops = sorted(state.actual_workloads - state.desired_workloads)
+        return tuple(
+            [ReconcileAction(node_id, "START", workload_id) for workload_id in starts]
+            + [ReconcileAction(node_id, "STOP", workload_id) for workload_id in stops]
+        )
+
+
+class DeterministicScheduler:
+    """Choose the first eligible node in stable node-id order."""
+
+    def __init__(self, registry: NodeRegistry) -> None:
+        self.registry = registry
+        self._assignments: dict[str, str] = {}
+        self._reserved_cpu: dict[str, int] = {}
+        self._reserved_memory: dict[str, int] = {}
+
+    def placement(self, workload: WorkloadSpec, *, attempt: int = 1) -> PlacementDecision:
+        existing = self._assignments.get(workload.workload_id)
+        if existing and self._eligible(self.registry.get(existing), workload):
+            return self._decision(workload, existing, attempt, "existing-assignment")
+
+        for node in self.registry.list():
+            if not self._eligible(node, workload):
+                continue
+            self._assignments[workload.workload_id] = node.node_id
+            self._reserved_cpu[node.node_id] = self._reserved_cpu.get(node.node_id, 0) + workload.cpu_cores
+            self._reserved_memory[node.node_id] = self._reserved_memory.get(node.node_id, 0) + workload.memory_mb
+            return self._decision(workload, node.node_id, attempt, "deterministic-first-fit")
+        raise RuntimeError(f"no eligible node for workload {workload.workload_id!r}")
+
+    def release(self, workload_id: str, *, cpu_cores: int = 0, memory_mb: int = 0) -> None:
+        node_id = self._assignments.pop(workload_id, None)
+        if node_id is None:
+            return
+        self._reserved_cpu[node_id] = max(0, self._reserved_cpu.get(node_id, 0) - cpu_cores)
+        self._reserved_memory[node_id] = max(0, self._reserved_memory.get(node_id, 0) - memory_mb)
+
+    def assigned_node(self, workload_id: str) -> Optional[str]:
+        return self._assignments.get(workload_id)
+
+    def _eligible(self, node: NodeRecord, workload: WorkloadSpec) -> bool:
+        caps = node.capabilities
+        return (
+            node.trust_state == NodeTrustState.TRUSTED
+            and node.health == NodeHealth.ONLINE
+            and caps.cpu_cores - self._reserved_cpu.get(node.node_id, 0) >= workload.cpu_cores
+            and caps.memory_mb - self._reserved_memory.get(node.node_id, 0) >= workload.memory_mb
+            and set(workload.runtimes).issubset(caps.runtimes)
+            and all(caps.labels.get(key) == value for key, value in workload.labels.items())
+        )
+
+    @staticmethod
+    def _decision(workload: WorkloadSpec, node_id: str, attempt: int, reason: str) -> PlacementDecision:
+        return PlacementDecision(
+            workload_id=workload.workload_id,
+            node_id=node_id,
+            attempt=attempt,
+            reason=reason,
+            decided_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+
+class MultiNodeOrchestrator:
+    """Dispatch workloads with idempotency, retry, failure, and reconnect handling."""
+
+    def __init__(
+        self,
+        registry: NodeRegistry,
+        *,
+        scheduler: Optional[DeterministicScheduler] = None,
+        local_state: Optional[NodeLocalStateBoundary] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ) -> None:
+        self.registry = registry
+        self.scheduler = scheduler or DeterministicScheduler(registry)
+        self.local_state = local_state or NodeLocalStateBoundary()
+        self.clock = clock
+        self._completed: set[str] = set()
+
+    def dispatch(
+        self,
+        workload: WorkloadSpec,
+        sender: Callable[[str, WorkloadSpec], bool],
+        *,
+        max_attempts: int = 3,
+    ) -> DispatchResult:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be positive")
+        if workload.workload_id in self._completed:
+            node_id = self.scheduler.assigned_node(workload.workload_id) or "unknown"
+            return DispatchResult(workload.workload_id, node_id, True, 0, duplicate=True)
+
+        last_error: Optional[str] = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                decision = self.scheduler.placement(workload, attempt=attempt)
+            except RuntimeError as exc:
+                last_error = str(exc)
+                break
+            if sender(decision.node_id, workload):
+                self._completed.add(workload.workload_id)
+                self.local_state.set_desired(
+                    decision.node_id,
+                    {workload.workload_id},
+                    generation=self.registry.get(decision.node_id).generation,
+                )
+                return DispatchResult(workload.workload_id, decision.node_id, True, attempt)
+            last_error = f"dispatch rejected by {decision.node_id}"
+            self.registry.mark_offline(decision.node_id)
+            self.scheduler.release(
+                workload.workload_id,
+                cpu_cores=workload.cpu_cores,
+                memory_mb=workload.memory_mb,
+            )
+        return DispatchResult(workload.workload_id, self.scheduler.assigned_node(workload.workload_id) or "", False, max_attempts, error=last_error)
+
+    def detect_failures(self, *, timeout_seconds: float) -> tuple[str, ...]:
+        if timeout_seconds < 0:
+            raise ValueError("timeout_seconds must not be negative")
+        now = self.clock()
+        failed: list[str] = []
+        for node in self.registry.list():
+            if node.health != NodeHealth.ONLINE or not node.last_heartbeat:
+                continue
+            heartbeat = datetime.fromisoformat(node.last_heartbeat)
+            if (now - heartbeat).total_seconds() > timeout_seconds:
+                self.registry.mark_offline(node.node_id)
+                failed.append(node.node_id)
+        return tuple(failed)
+
+    def reconnect(self, node_id: str, actual_workloads: set[str]) -> tuple[ReconcileAction, ...]:
+        node = self.registry.get(node_id)
+        if node.health != NodeHealth.ONLINE:
+            raise PermissionError("node must be online before reconnect reconciliation")
+        self.local_state.report_actual(node_id, actual_workloads)
+        return self.local_state.reconcile(node_id)
