@@ -25,6 +25,14 @@ from .secure_transport import (
     SignedAgentEnvelope,
     new_credential,
 )
+from .durable_scheduler import (
+    ControllerLease,
+    DurableDispatch,
+    DurableSchedulerStore,
+    FencingError,
+    LeaseBusyError,
+    WorkloadLease,
+)
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
 
@@ -35,14 +43,19 @@ __all__ = [
     "AegisControlPlane",
     "Command",
     "ControlPlaneResult",
+    "ControllerLease",
     "DeterministicScheduler",
+    "DurableDispatch",
+    "DurableSchedulerStore",
     "DesiredState",
     "DispatchResult",
     "Drift",
     "Event",
+    "FencingError",
     "HmacEnvelopeSigner",
     "InMemoryCredentialProvider",
     "LifecycleStage",
+    "LeaseBusyError",
     "NodeAgentMessage",
     "NodeAgentTransport",
     "NodeAgentTransportBoundary",
@@ -65,6 +78,7 @@ __all__ = [
     "SignedAgentEnvelope",
     "MultiNodeOrchestrator",
     "WorkloadSpec",
+    "WorkloadLease",
     "new_credential",
     "reconcile",
 ]
