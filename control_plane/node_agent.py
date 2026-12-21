@@ -157,7 +157,10 @@ class DockerCLIAdapter:
         name, item = self._owned(node_id, workload_id, generation)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
-        self._run(["restart", "--time", "10", name])
+        if item.get("State", {}).get("Running"):
+            self._run(["restart", "--time", "10", name])
+        else:
+            self._run(["start", name])
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
         _, item = self._owned(node_id, workload_id, generation)
@@ -195,22 +198,45 @@ class DockerCLIAdapter:
             if not isinstance(scope, str) or not scope.strip() or not workload_id or generation < 1:
                 continue
             state = item.get("State", {})
+            config = item.get("Config", {})
+            host = item.get("HostConfig", {})
+            env = {}
+            for entry in config.get("Env") or ():
+                if isinstance(entry, str) and "=" in entry:
+                    key, value = entry.split("=", 1)
+                    env[key] = value
+            restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
+            restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
+            actual_config = {
+                "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
+                "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
+                "env": env,
+                "restart_policy": restart_policy or "never",
+            }
+            if config.get("WorkingDir"):
+                actual_config["working_directory"] = config["WorkingDir"]
+            running = bool(state.get("Running"))
             observations.append({
                 "scope": scope,
                 "resource": ResourceRef(
                     resource_id=workload_id, resource_type="workload",
                     provider="local", ownership=Ownership.AEGIS,
-                    metadata={"node_id": node_id},
+                    metadata={
+                        "node_id": node_id,
+                        "runtime_status": state.get("Status", "unknown"),
+                        "running": running,
+                        "exit_code": state.get("ExitCode"),
+                        "started_at": state.get("StartedAt"),
+                        "finished_at": state.get("FinishedAt"),
+                    },
                 ),
                 "spec": {
                     "generation": generation,
                     "runtime": "oci",
-                    "artifact_id": item.get("Image"),
-                    "status": state.get("Status", "unknown"),
-                    "running": bool(state.get("Running")),
-                    "exit_code": state.get("ExitCode"),
-                    "started_at": state.get("StartedAt"),
-                    "finished_at": state.get("FinishedAt"),
+                    "artifact_id": config.get("Image"),
+                    "config": actual_config,
+                    "_aegis_running": running,
+                    "_aegis_status": state.get("Status", "unknown"),
                 },
             })
         return tuple(observations)
