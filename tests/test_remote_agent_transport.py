@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from control_plane import NodeCommandHTTPServer as PublicNodeCommandHTTPServer
-from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, AcknowledgementStatus
+from control_plane.agent_commands import AgentCommand, AgentCommandAcknowledgement, AgentCommandInbox, AgentOperation, AcknowledgementStatus
 from control_plane.node_agent import NodeAgent
 from control_plane.outbox import OutboxDispatcher
 from control_plane.contracts import Ownership, ResourceRef
@@ -273,6 +273,40 @@ class TestRemoteCommandTransport(unittest.TestCase):
         self.assertFalse(receipt.duplicate)
         self.assertTrue(duplicate.duplicate)
         self.assertEqual(repository.agent_acknowledgements("project-a")[0]["status"],"SUCCEEDED")
+        repository.close()
+
+    def test_acknowledgement_replay_and_invalid_signature_are_rejected(self):
+        repository=SQLiteStateRepository()
+        node_credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(node_credential)
+        command=make_command()
+        repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+        repository.enqueue_commands(
+            "project-a",expected_desired_revision=0,expected_actual_revision=0,
+            commands=(command,),now=NOW,
+        )
+        receiver=NodeAcknowledgementReceiver(
+            repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        ack=AgentCommandAcknowledgement(
+            command_id="cmd-1",node_id="node-a",workload_id="web",
+            workload_generation=1,controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=NOW.isoformat(),correlation_id="trace-1",
+        )
+        signer=AcknowledgementEnvelopeSigner()
+        envelope=signer.sign(ack,node_credential,nonce="ack-n1",message_id="ack-m1",sequence=1)
+        receiver.receive(envelope)
+        with self.assertRaisesRegex(ValueError,"replayed|duplicate"):
+            receiver.receive(envelope)
+        bad=type(envelope)(
+            envelope.acknowledgement,envelope.key_id,envelope.nonce,
+            "ack-m2",2,"0"*64,
+        )
+        with self.assertRaisesRegex(PermissionError,"signature"):
+            receiver.receive(bad)
         repository.close()
 
     def test_mtls_acknowledgement_round_trip_from_node_agent_to_control_plane(self):
