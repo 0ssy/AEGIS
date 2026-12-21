@@ -2,15 +2,29 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import sqlite3
 import threading
 from typing import Any, Mapping, Optional
 
+from .agent_commands import AgentCommand, AgentOperation
 from .contracts import CONTRACT_VERSION, Ownership, ResourceRef
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
+
+
+@dataclass(frozen=True)
+class OutboxLease:
+    command: AgentCommand
+    worker_id: str
+    lease_until: str
+    attempts: int
+
+
+class OutboxLeaseError(RuntimeError):
+    """A worker no longer owns the command outbox lease."""
 
 
 class StateRevisionConflict(RuntimeError):
@@ -79,6 +93,27 @@ class SQLiteStateRepository:
                 ON aegis_resource_state(scope, desired_spec_json);
             CREATE INDEX IF NOT EXISTS idx_aegis_state_actual
                 ON aegis_resource_state(scope, actual_spec_json);
+            CREATE TABLE IF NOT EXISTS aegis_command_outbox (
+                command_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                desired_revision INTEGER NOT NULL,
+                actual_revision INTEGER NOT NULL,
+                target_node_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                command_json TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                lease_owner TEXT,
+                lease_until TEXT,
+                available_at TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                last_error TEXT,
+                UNIQUE(target_node_id, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_aegis_outbox_ready
+                ON aegis_command_outbox(status, available_at, lease_until);
             """
         )
 
@@ -206,6 +241,275 @@ class SQLiteStateRepository:
     def reconcile(self, scope: str) -> tuple[Drift, ...]:
         snapshot = self.load_snapshot(scope)
         return reconcile(snapshot.desired, snapshot.actual)
+
+    def enqueue_commands(
+        self,
+        scope: str,
+        *,
+        expected_desired_revision: int,
+        expected_actual_revision: int,
+        commands: tuple[AgentCommand, ...],
+        now: Optional[datetime] = None,
+    ) -> tuple[str, ...]:
+        """Atomically stage commands only if the source state revisions still match."""
+        self._validate_scope(scope)
+        current_time = self._aware_now(now)
+        if not isinstance(commands, tuple):
+            raise ValueError("commands must be a tuple")
+        created = current_time.isoformat()
+        command_ids = []
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._ensure_scope(scope)
+                revision = self._revision(scope)
+                if (
+                    revision.desired_revision != expected_desired_revision
+                    or revision.actual_revision != expected_actual_revision
+                ):
+                    raise StateRevisionConflict("state revisions changed before outbox staging")
+                for command in commands:
+                    if not isinstance(command, AgentCommand):
+                        raise ValueError("outbox entries must be AgentCommand instances")
+                    body = self._command_body(command)
+                    fingerprint = self._command_fingerprint(command)
+                    existing = self._db.execute(
+                        "SELECT command_id,fingerprint FROM aegis_command_outbox "
+                        "WHERE command_id = ? OR (target_node_id = ? AND idempotency_key = ?)",
+                        (command.command_id, command.target_node_id, command.idempotency_key),
+                    ).fetchone()
+                    if existing is not None:
+                        if existing["fingerprint"] != fingerprint:
+                            raise ValueError("outbox idempotency identity conflicts with existing command")
+                        command_ids.append(existing["command_id"])
+                        continue
+                    self._db.execute(
+                        """
+                        INSERT INTO aegis_command_outbox(
+                            command_id,scope,desired_revision,actual_revision,target_node_id,
+                            idempotency_key,fingerprint,command_json,status,attempts,
+                            available_at,created_at
+                        ) VALUES(?,?,?,?,?,?,?,?, 'PENDING',0,?,?)
+                        """,
+                        (
+                            command.command_id, scope, expected_desired_revision,
+                            expected_actual_revision, command.target_node_id,
+                            command.idempotency_key, fingerprint, body, created, created,
+                        ),
+                    )
+                    command_ids.append(command.command_id)
+                self._db.execute("COMMIT")
+                return tuple(command_ids)
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def claim_outbox(
+        self,
+        worker_id: str,
+        *,
+        limit: int = 32,
+        lease_seconds: int = 30,
+        command_ids: Optional[tuple[str, ...]] = None,
+        now: Optional[datetime] = None,
+    ) -> tuple[OutboxLease, ...]:
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id is required")
+        if limit < 1 or lease_seconds < 1:
+            raise ValueError("limit and lease_seconds must be positive")
+        current = self._aware_now(now)
+        lease_until = (current + timedelta(seconds=lease_seconds)).isoformat()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                sql = """
+                    SELECT command_id FROM aegis_command_outbox
+                    WHERE ((status = 'PENDING' AND available_at <= ?)
+                       OR (status = 'CLAIMED' AND lease_until <= ?))
+                """
+                params: list[Any] = [current.isoformat(), current.isoformat()]
+                if command_ids is not None:
+                    if not command_ids:
+                        self._db.execute("COMMIT")
+                        return ()
+                    placeholders = ",".join("?" for _ in command_ids)
+                    sql += f" AND command_id IN ({placeholders})"
+                    params.extend(command_ids)
+                sql += " ORDER BY created_at, command_id LIMIT ?"
+                params.append(limit)
+                rows = self._db.execute(sql, tuple(params)).fetchall()
+                leases = []
+                for row in rows:
+                    self._db.execute(
+                        """
+                        UPDATE aegis_command_outbox
+                        SET status='CLAIMED', lease_owner=?, lease_until=?, attempts=attempts+1
+                        WHERE command_id=?
+                        """,
+                        (worker_id, lease_until, row["command_id"]),
+                    )
+                    item = self._db.execute(
+                        "SELECT command_json,attempts FROM aegis_command_outbox WHERE command_id=?",
+                        (row["command_id"],),
+                    ).fetchone()
+                    leases.append(
+                        OutboxLease(
+                            command=self._command_from_json(item["command_json"]),
+                            worker_id=worker_id,
+                            lease_until=lease_until,
+                            attempts=int(item["attempts"]),
+                        )
+                    )
+                self._db.execute("COMMIT")
+                return tuple(leases)
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def acknowledge_outbox(
+        self, command_id: str, worker_id: str, *, now: Optional[datetime] = None
+    ) -> None:
+        current = self._aware_now(now).isoformat()
+        with self._lock:
+            cursor = self._db.execute(
+                """
+                UPDATE aegis_command_outbox
+                SET status='DELIVERED', delivered_at=?, lease_owner=NULL, lease_until=NULL, last_error=NULL
+                WHERE command_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until > ?
+                """,
+                (current, command_id, worker_id, current),
+            )
+            if cursor.rowcount != 1:
+                raise OutboxLeaseError("worker does not hold a live outbox lease")
+
+    def release_outbox(
+        self,
+        command_id: str,
+        worker_id: str,
+        error: str,
+        *,
+        max_attempts: int = 8,
+        now: Optional[datetime] = None,
+    ) -> str:
+        current = self._aware_now(now)
+        with self._lock:
+            row = self._db.execute(
+                "SELECT attempts FROM aegis_command_outbox WHERE command_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until > ?",
+                (command_id, worker_id, current.isoformat()),
+            ).fetchone()
+            if row is None:
+                raise OutboxLeaseError("worker does not own this outbox command")
+            attempts = int(row["attempts"])
+            if attempts >= max_attempts:
+                status, available = "DEAD_LETTER", current.isoformat()
+            else:
+                status = "PENDING"
+                delay = min(2 ** max(attempts - 1, 0), 300)
+                available = (current + timedelta(seconds=delay)).isoformat()
+            self._db.execute(
+                """
+                UPDATE aegis_command_outbox
+                SET status=?, available_at=?, lease_owner=NULL, lease_until=NULL, last_error=?
+                WHERE command_id=? AND lease_owner=?
+                """,
+                (status, available, str(error)[:2000], command_id, worker_id),
+            )
+            return status
+
+    def dead_letter_outbox(
+        self, command_id: str, worker_id: str, error: str,
+        *, now: Optional[datetime] = None,
+    ) -> None:
+        current = self._aware_now(now).isoformat()
+        with self._lock:
+            cursor = self._db.execute(
+                """
+                UPDATE aegis_command_outbox
+                SET status='DEAD_LETTER', lease_owner=NULL, lease_until=NULL, last_error=?
+                WHERE command_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until > ?
+                """,
+                (str(error)[:2000], command_id, worker_id, current),
+            )
+            if cursor.rowcount != 1:
+                raise OutboxLeaseError("worker does not own this outbox command")
+
+    def outbox_records(self, scope: Optional[str] = None) -> tuple[dict[str, Any], ...]:
+        with self._lock:
+            if scope is None:
+                rows = self._db.execute(
+                    "SELECT * FROM aegis_command_outbox ORDER BY created_at,command_id"
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM aegis_command_outbox WHERE scope=? ORDER BY created_at,command_id",
+                    (scope,),
+                ).fetchall()
+            return tuple(dict(row) for row in rows)
+
+    @staticmethod
+    def _aware_now(value: Optional[datetime]) -> datetime:
+        current = value or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return current.astimezone(timezone.utc)
+
+    @staticmethod
+    def _command_body(command: AgentCommand) -> str:
+        return json.dumps(
+            {
+                "target_node_id": command.target_node_id,
+                "workload_id": command.workload_id,
+                "workload_generation": command.workload_generation,
+                "operation": command.operation.value,
+                "controller_id": command.controller_id,
+                "controller_epoch": command.controller_epoch,
+                "idempotency_key": command.idempotency_key,
+                "correlation_id": command.correlation_id,
+                "issued_at": command.issued_at,
+                "deadline": command.deadline,
+                "payload": dict(command.payload),
+                "command_id": command.command_id,
+                "schema_version": command.schema_version,
+            },
+            sort_keys=True, separators=(",", ":"),
+        )
+
+    @staticmethod
+    def _command_fingerprint(command: AgentCommand) -> str:
+        body = {
+            "target_node_id": command.target_node_id,
+            "workload_id": command.workload_id,
+            "workload_generation": command.workload_generation,
+            "operation": command.operation.value,
+            "controller_id": command.controller_id,
+            "controller_epoch": command.controller_epoch,
+            "idempotency_key": command.idempotency_key,
+            "payload": dict(command.payload),
+            "command_id": command.command_id,
+            "schema_version": command.schema_version,
+        }
+        return hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    @staticmethod
+    def _command_from_json(value: str) -> AgentCommand:
+        body = json.loads(value)
+        return AgentCommand(
+            target_node_id=body["target_node_id"],
+            workload_id=body["workload_id"],
+            workload_generation=int(body["workload_generation"]),
+            operation=AgentOperation(body["operation"]),
+            controller_id=body["controller_id"],
+            controller_epoch=int(body["controller_epoch"]),
+            idempotency_key=body["idempotency_key"],
+            correlation_id=body["correlation_id"],
+            issued_at=body["issued_at"],
+            deadline=body["deadline"],
+            payload=body["payload"],
+            command_id=body["command_id"],
+            schema_version=body["schema_version"],
+        )
 
     def _ensure_scope(self, scope: str) -> None:
         self._db.execute(
