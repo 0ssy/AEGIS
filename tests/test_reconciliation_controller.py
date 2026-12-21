@@ -36,6 +36,41 @@ class TestReconciliationController(unittest.TestCase):
     def plan(self):
         return self.controller.plan("project-a",controller_id="controller-a",controller_epoch=4)
 
+    def test_running_but_not_ready_workload_waits_without_restart(self):
+        spec={
+            "generation":1,"runtime":"oci",
+            "artifact_id":"sha256:"+"a"*64,
+            "readiness_probe":"oci_healthcheck",
+        }
+        self.repo.replace_desired(self.desired(spec))
+        self.repo.record_actual(self.actual({
+            **spec,"_aegis_running":True,
+            "_aegis_healthcheck_configured":True,
+            "_aegis_health_status":"starting",
+        }))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.drift_kind,"NOT_READY")
+        self.assertEqual(decision.action,"WAIT_READINESS")
+        self.assertFalse(decision.authorized)
+        self.assertIsNone(decision.command)
+
+    def test_unhealthy_oci_healthcheck_uses_policy_governed_restart(self):
+        spec={
+            "generation":1,"runtime":"oci",
+            "artifact_id":"sha256:"+"a"*64,
+            "readiness_probe":"oci_healthcheck",
+        }
+        self.repo.replace_desired(self.desired(spec))
+        self.repo.record_actual(self.actual({
+            **spec,"_aegis_running":True,
+            "_aegis_healthcheck_configured":True,
+            "_aegis_health_status":"unhealthy",
+        }))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.drift_kind,"UNHEALTHY")
+        self.assertEqual(decision.action,AgentOperation.RESTART_WORKLOAD.value)
+        self.assertEqual(decision.command.workload_generation,1)
+
     def test_unhealthy_workload_creates_policy_governed_restart(self):
         spec={"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}
         self.repo.replace_desired(self.desired(spec))

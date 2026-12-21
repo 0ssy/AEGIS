@@ -24,6 +24,8 @@ AEGIS is actively under development. The repository contains working foundations
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
 - A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- A supervisor-neutral node-agent service loop that polls commands, flushes durable acknowledgements, sends scheduled heartbeats, and retries temporary heartbeat failures with bounded exponential backoff; OS-specific service packaging remains external.
+- Optional OCI image healthcheck readiness gates: healthy workloads pass, starting/missing healthchecks wait without restart, and unhealthy workloads require explicit policy approval before same-generation restart.
 - Mutually authenticated HTTPS command, execution-acknowledgement, and node-heartbeat channels with HMAC-signed envelopes, replay protection, persistent controller fencing, durable node-side acknowledgement retries, and per-node actual-state ingestion. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
 - File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
 - HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
@@ -33,10 +35,10 @@ AEGIS is actively under development. The repository contains working foundations
 
 ### Not yet implemented as production capabilities
 
-- A production background node-agent daemon, remote command delivery, cross-process command claiming, and production workload execution lifecycle.
+- OS-specific node-agent service packaging and installation, automatic node enrollment/certificate provisioning, node auto-updates, and process-supervisor integration.
 - Distributed consensus or production multi-host scheduler failover.
-- Production credential issuance, rotation infrastructure, mutual TLS, and a network transport server.
-- Persistent workload desired/actual state and end-to-end control-plane-independent reconciliation.
+- Production credential issuance/rotation, certificate-to-node identity binding, managed certificate lifecycle, and secure key storage. mTLS command, acknowledgement, and heartbeat transports are implemented, but still require provisioned certificates and credentials.
+- Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
 - Production build executors, application deployment, rollout, rollback, artifact registry, image distribution, and runtime lifecycle reconciliation. The current Docker adapter is local-only and requires preloaded immutable images.
 - Service discovery, network policy enforcement, ingress, and provider-backed networking.
 - Persistent volume provisioning, backup, snapshots, and restoration adapters.
