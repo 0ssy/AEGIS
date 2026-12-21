@@ -38,7 +38,7 @@ class TestAgentCommandInbox(unittest.TestCase):
             "correlation_id": "trace-1",
             "issued_at": (self.now - timedelta(seconds=1)).isoformat(),
             "deadline": (self.now + timedelta(seconds=30)).isoformat(),
-            "payload": {"artifact_id": "sha256:abc", "runtime": "oci"},
+            "payload": {"artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci"},
             "command_id": "command-1",
         }
         values.update(overrides)
@@ -80,7 +80,7 @@ class TestAgentCommandInbox(unittest.TestCase):
     def test_reused_idempotency_key_with_changed_content_is_rejected(self):
         self.accept(self.command())
         changed = self.command(command_id="command-2", payload={
-            "artifact_id": "sha256:other", "runtime": "oci"
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "runtime": "oci"
         })
         with self.assertRaises(IdempotencyConflictError):
             self.accept(changed)
@@ -116,16 +116,15 @@ class TestAgentCommandInbox(unittest.TestCase):
     def test_start_config_rejects_executable_fields_and_accepts_declarative_limits(self):
         with self.assertRaisesRegex(ValueError, "executable fields"):
             self.accept(self.command(payload={
-                "artifact_id": "sha256:abc", "runtime": "oci",
+                "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci",
                 "config": {"command": "sh -c 'unsafe'"},
             }))
         valid = self.command(
             command_id="configured-1", idempotency_key="configured-idem",
             payload={
-                "artifact_id": "sha256:abc", "runtime": "oci",
+                "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci",
                 "config": {
                     "env": {"APP_MODE": "production"},
-                    "ports": [8080],
                     "cpu_millis": 500,
                     "memory_mb": 256,
                     "restart_policy": "on-failure",
