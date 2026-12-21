@@ -241,6 +241,14 @@ class AgentCommandInbox:
                     correlation_id=existing["correlation_id"],
                 )
 
+            latest = self.connection.execute(
+                "SELECT MAX(workload_generation) FROM agent_command "
+                "WHERE node_id=? AND workload_id=?",
+                (self.local_node_id, command.workload_id),
+            ).fetchone()[0]
+            if latest is not None and command.workload_generation < int(latest):
+                raise PermissionError("command workload generation is stale")
+
             deadline = self._timestamp(command.deadline, "deadline")
             issued = self._timestamp(command.issued_at, "issued_at")
             if deadline <= current:
@@ -511,6 +519,17 @@ class AgentCommandInbox:
             (attempts, next_attempt, str(error)[:2000], command_id, self.local_node_id),
         )
         return attempts
+
+    def current_generation(self, workload_id: str) -> Optional[int]:
+        """Return the highest durably accepted generation for a local workload."""
+        if not isinstance(workload_id, str) or not workload_id.strip():
+            raise ValueError("workload_id is required")
+        row = self.connection.execute(
+            "SELECT MAX(workload_generation) AS generation FROM agent_command "
+            "WHERE node_id=? AND workload_id=?",
+            (self.local_node_id, workload_id),
+        ).fetchone()
+        return int(row["generation"]) if row and row["generation"] is not None else None
 
     def pending(self) -> tuple[dict[str, Any], ...]:
         rows = self.connection.execute(
