@@ -98,6 +98,54 @@ class TestNodeAgent(unittest.TestCase):
         self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
         self.assertEqual(self.runtime.calls,[])
 
+    def test_node_loads_verified_artifact_before_starting_remote_workload(self):
+        manifest={
+            "artifact_id":"sha256:"+"a"*64,
+            "bundle_digest":"sha256:"+"b"*64,
+            "size_bytes":4096,
+            "media_type":"application/vnd.aegis.oci-image-archive.v1+tar",
+        }
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":manifest["artifact_id"],
+            "runtime":"oci",
+            "artifact_manifest":manifest,
+        })
+        order=[]
+        class OrderedRuntime:
+            def start(self,*args): order.append("start")
+            def stop(self,*args): pass
+            def restart(self,*args): pass
+            def inspect(self,*args): return {}
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=OrderedRuntime(),
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            artifact_loader=lambda value:order.append(("load",value)),
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(order[0],("load",manifest))
+        self.assertEqual(order[1],"start")
+
+    def test_remote_artifact_command_fails_closed_without_artifact_loader(self):
+        manifest={
+            "artifact_id":"sha256:"+"a"*64,
+            "bundle_digest":"sha256:"+"b"*64,
+            "size_bytes":4096,
+            "media_type":"application/vnd.aegis.oci-image-archive.v1+tar",
+        }
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":manifest["artifact_id"],
+            "runtime":"oci",
+            "artifact_manifest":manifest,
+        })
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.FAILED)
+        self.assertEqual(self.runtime.calls,[])
+
     def test_node_resolves_project_secret_refs_only_at_execution_time(self):
         refs={"DB_PASSWORD":{"secret_id":"secret-1","version":2}}
         self.enqueue(payload={
