@@ -117,6 +117,10 @@ class SQLiteStateRepository:
                     "UPDATE aegis_resource_state SET desired_spec_json = NULL WHERE scope = ?",
                     (state.scope,),
                 )
+                self._db.execute(
+                    "DELETE FROM aegis_resource_state WHERE scope = ? AND desired_spec_json IS NULL AND actual_spec_json IS NULL",
+                    (state.scope,),
+                )
                 for identity, item in encoded.items():
                     provider, resource_type, resource_id = identity
                     self._upsert_resource(state.scope, provider, resource_type, resource_id, item, "desired")
@@ -154,6 +158,10 @@ class SQLiteStateRepository:
                     return current.actual_revision
                 self._db.execute(
                     "UPDATE aegis_resource_state SET actual_spec_json = NULL WHERE scope = ?",
+                    (state.scope,),
+                )
+                self._db.execute(
+                    "DELETE FROM aegis_resource_state WHERE scope = ? AND desired_spec_json IS NULL AND actual_spec_json IS NULL",
                     (state.scope,),
                 )
                 for identity, item in encoded.items():
@@ -308,7 +316,13 @@ class SQLiteStateRepository:
         for item in resources:
             if not isinstance(item, ResourceState):
                 raise ValueError("state resources must be ResourceState instances")
+            if not isinstance(item.resource, ResourceRef):
+                raise ValueError("resource must be a ResourceRef")
             cls._identity(item.resource)
+            if not isinstance(item.resource.ownership, Ownership):
+                raise ValueError("resource ownership must be an Ownership value")
+            if not isinstance(item.resource.metadata, Mapping):
+                raise ValueError("resource metadata must be an object")
             if not isinstance(item.spec, Mapping):
                 raise ValueError("resource spec must be an object")
             json.dumps(dict(item.spec), sort_keys=True)
