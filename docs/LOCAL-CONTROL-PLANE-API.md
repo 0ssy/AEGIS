@@ -53,6 +53,21 @@ finally:
 
 Generate a high-entropy token and provide it through a secret manager or protected environment. Never commit it to source control.
 
+## CLI client
+
+The API client is available as a Python module:
+
+```powershell
+$env:AEGIS_API_URL = "http://127.0.0.1:8765"
+$env:AEGIS_API_TOKEN = "<your-token>"
+python -m control_plane.cli health
+python -m control_plane.cli scopes
+python -m control_plane.cli inspect project-alpha
+python -m control_plane.cli deploy .\\deployment.json
+```
+
+The CLI never accepts the bearer token as a command-line argument, restricts unencrypted HTTP to loopback, supports HTTPS for a future TLS gateway, URL-encodes scope names, and limits deployment request files to 64 KiB. It sends only the structured JSON deployment request; arbitrary shell commands are not supported.
+
 ## Not included yet
 
 - No built-in process manager, executable CLI, browser dashboard, or production bootstrap profile.
