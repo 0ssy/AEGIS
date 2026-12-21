@@ -6,7 +6,7 @@ import subprocess
 
 from control_plane.artifacts import (
     ArtifactError, ArtifactManifest, ArtifactNotFoundError,
-    ArtifactStore, OCIImageExporter,
+    ArtifactStore, OCIImageExporter, OCIImageLoader,
 )
 
 IMAGE="sha256:"+"a"*64
@@ -68,6 +68,51 @@ class TestArtifactStore(unittest.TestCase):
             ArtifactManifest(
                 artifact_id=IMAGE,bundle_digest="sha256:"+"b"*64,size_bytes=0
             )
+
+    def test_loader_fetches_bundle_loads_image_and_removes_archive(self):
+        class Client:
+            def __init__(self): self.path=None
+            def fetch(self,manifest,destination):
+                self.path=Path(destination)/"remote.tar"
+                self.path.write_bytes(b"downloaded-archive")
+                return self.path
+        client=Client()
+        calls=[]
+        def runner(command,**kwargs):
+            calls.append(command)
+            if command[1:3]==["image","inspect"] and len(calls)==1:
+                return subprocess.CompletedProcess(command,1,stdout="",stderr="not found")
+            return subprocess.CompletedProcess(command,0,stdout="loaded",stderr="")
+        manifest=ArtifactManifest(
+            artifact_id=IMAGE,bundle_digest="sha256:"+"b"*64,size_bytes=4096
+        )
+        loader=OCIImageLoader(
+            client,executable="/usr/bin/docker",
+            cache_dir=str(self.root/"node-cache"),runner=runner,
+        )
+        loader.ensure(manifest)
+        self.assertEqual(calls[0][1:3],["image","inspect"])
+        self.assertEqual(calls[1][1:3],["image","load"])
+        self.assertEqual(calls[2][1:3],["image","inspect"])
+        self.assertFalse(client.path.exists())
+
+    def test_loader_skips_download_when_image_is_already_present(self):
+        class Client:
+            def fetch(self,*args):
+                raise AssertionError("existing image must not be downloaded")
+        calls=[]
+        def runner(command,**kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command,0,stdout="present",stderr="")
+        manifest=ArtifactManifest(
+            artifact_id=IMAGE,bundle_digest="sha256:"+"b"*64,size_bytes=4096
+        )
+        loader=OCIImageLoader(
+            Client(),executable="/usr/bin/docker",
+            cache_dir=str(self.root/"node-cache"),runner=runner,
+        )
+        loader.ensure(manifest)
+        self.assertEqual(len(calls),1)
 
     def test_exporter_uses_docker_image_save_and_stores_result(self):
         calls=[]
