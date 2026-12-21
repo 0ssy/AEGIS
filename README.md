@@ -19,7 +19,7 @@ AEGIS is actively under development. The repository contains working foundations
 - A repository-native control plane with versioned commands, events, queries, resource ownership, desired/actual state, and deterministic drift classification.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
-- HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce history across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
+- HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
 - Deterministic multi-node placement, in-memory node-local desired/actual workload tracking, and bounded dispatch orchestration.
 - SQLite controller epochs, workload leases, fencing, and dispatch records. A file-backed database can persist local coordination state; the default in-memory configuration is for tests and development.
 - GitHub Actions compilation and unit-test workflow.
