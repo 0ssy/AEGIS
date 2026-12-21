@@ -12,6 +12,7 @@ from datetime import datetime, timezone, timedelta
 from enum import Enum
 import hashlib
 import json
+import re
 import sqlite3
 from typing import Any, Mapping, Optional
 import uuid
@@ -395,16 +396,18 @@ class AgentCommandInbox:
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
                 raise ValueError("START_WORKLOAD requires artifact_id and runtime; only config is optional")
-            if not isinstance(payload["artifact_id"], str) or not payload["artifact_id"].strip():
-                raise ValueError("artifact_id must be a non-empty string")
-            if payload["runtime"] not in {"oci", "python"}:
+            if not isinstance(payload["artifact_id"], str) or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", payload["artifact_id"]
+            ):
+                raise ValueError("artifact_id must be a sha256 OCI image ID")
+            if payload["runtime"] not in {"oci"}:
                 raise ValueError("runtime is not allow-listed")
             if "config" in payload:
                 config = payload["config"]
                 if not isinstance(config, Mapping):
                     raise ValueError("config must be an object")
                 allowed_config = {
-                    "env", "ports", "cpu_millis", "memory_mb",
+                    "env", "cpu_millis", "memory_mb",
                     "restart_policy", "working_directory",
                 }
                 if not set(config).issubset(allowed_config):
@@ -416,13 +419,6 @@ class AgentCommandInbox:
                         for key, value in env.items()
                     ):
                         raise ValueError("config.env must map strings to strings")
-                if "ports" in config:
-                    ports = config["ports"]
-                    if not isinstance(ports, list) or any(
-                        not isinstance(port, int) or isinstance(port, bool)
-                        or port < 1 or port > 65535 for port in ports
-                    ):
-                        raise ValueError("config.ports must contain valid TCP/UDP port numbers")
                 for field_name in ("cpu_millis", "memory_mb"):
                     if field_name in config and (
                         not isinstance(config[field_name], int)
