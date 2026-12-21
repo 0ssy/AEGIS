@@ -136,6 +136,14 @@ class BuildRepository:
         for name, definition in migrations.items():
             if name not in columns:
                 self._db.execute(f"ALTER TABLE builds ADD COLUMN {name} {definition}")
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_builds_status_lease_created "
+            "ON builds(status,lease_expires_at,created_at)"
+        )
+        self._db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_builds_scope_created "
+            "ON builds(scope,created_at)"
+        )
 
     @staticmethod
     def _fingerprint(request: BuildRequest) -> str:
