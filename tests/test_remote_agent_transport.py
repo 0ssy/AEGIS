@@ -1,0 +1,184 @@
+import json
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, AcknowledgementStatus
+from control_plane.node_agent import NodeAgent
+from control_plane.remote_agent_transport import (
+    CommandEnvelopeSigner, NodeCommandHTTPClient, NodeCommandHTTPServer,
+    NodeCommandReceiver, RemoteNodeInbox, SQLiteControllerFenceStore,
+    SQLiteSequenceStore,
+)
+from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider, ReplayGuard
+
+NOW=datetime(2026,12,21,17,0,tzinfo=timezone.utc)
+LEASE=(NOW+timedelta(seconds=30)).isoformat()
+
+class FakeRuntime:
+    def __init__(self): self.calls=[]
+    def start(self,*args): self.calls.append(("start",*args))
+    def stop(self,*args): self.calls.append(("stop",*args))
+    def restart(self,*args): self.calls.append(("restart",*args))
+    def inspect(self,*args): self.calls.append(("inspect",*args)); return {"running":True}
+
+def make_command(**overrides):
+    values=dict(
+        target_node_id="node-a",workload_id="web",workload_generation=1,
+        operation=AgentOperation.START_WORKLOAD,controller_id="controller-a",
+        controller_epoch=4,idempotency_key="idem-1",correlation_id="trace-1",
+        issued_at=(NOW-timedelta(seconds=1)).isoformat(),
+        deadline=(NOW+timedelta(minutes=1)).isoformat(),
+        payload={"artifact_id":"sha256:"+"a"*64,"runtime":"oci"},
+        command_id="cmd-1",
+    )
+    values.update(overrides)
+    return AgentCommand(**values)
+
+def make_certs(directory):
+    if not shutil.which("openssl"):
+        raise unittest.SkipTest("OpenSSL is required for the local mTLS integration test")
+    path=Path(directory)
+    def run(args):
+        subprocess.run(["openssl",*args],check=True,capture_output=True,text=True)
+    run(["req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(path/"ca.key"),
+         "-out",str(path/"ca.crt"),"-subj","/CN=AEGIS-Test-CA","-days","2"])
+    run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"server.key"),
+         "-out",str(path/"server.csr"),"-subj","/CN=localhost"])
+    (path/"server.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+    run(["x509","-req","-in",str(path/"server.csr"),"-CA",str(path/"ca.crt"),
+         "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"server.crt"),
+         "-days","2","-extfile",str(path/"server.ext")])
+    run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"client.key"),
+         "-out",str(path/"client.csr"),"-subj","/CN=AEGIS-Test-Controller"])
+    (path/"client.ext").write_text("extendedKeyUsage=clientAuth\n")
+    run(["x509","-req","-in",str(path/"client.csr"),"-CA",str(path/"ca.crt"),
+         "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"client.crt"),
+         "-days","2","-extfile",str(path/"client.ext")])
+    return path
+
+class TestRemoteCommandTransport(unittest.TestCase):
+    def setUp(self):
+        self.inbox=AgentCommandInbox(local_node_id="node-a")
+        self.fence=SQLiteControllerFenceStore(":memory:")
+        self.credentials=InMemoryCredentialProvider()
+        self.credential=AgentCredential("controller-a","key-1",b"controller-secret")
+        self.credentials.put(self.credential)
+        self.replay=ReplayGuard()
+        self.receiver=NodeCommandReceiver(
+            node_id="node-a",inbox=self.inbox,credentials=self.credentials,
+            fence_store=self.fence,replay_guard=self.replay,clock=lambda:NOW,
+        )
+    def tearDown(self):
+        self.inbox.close()
+        self.fence.close()
+
+    def envelope(self,command,sequence=1,nonce="nonce-1",message_id="message-1",lease=LEASE):
+        return CommandEnvelopeSigner().sign(
+            command,self.credential,nonce=nonce,message_id=message_id,
+            sequence=sequence,controller_lease_until=lease,
+        )
+
+    def test_signed_command_is_verified_and_durably_accepted(self):
+        result=self.receiver.receive(self.envelope(make_command()))
+        self.assertTrue(result.accepted)
+        self.assertFalse(result.duplicate)
+        self.assertEqual(self.inbox.pending()[0]["command_id"],"cmd-1")
+        self.assertEqual(self.fence.current(now=NOW),("controller-a",4))
+
+    def test_retry_uses_new_delivery_identity_but_same_command_id(self):
+        command=make_command()
+        first=self.receiver.receive(self.envelope(command,1,"nonce-a","message-a"))
+        second=self.receiver.receive(self.envelope(command,2,"nonce-b","message-b"))
+        self.assertFalse(first.duplicate)
+        self.assertTrue(second.duplicate)
+        self.assertEqual(len(self.inbox.pending()),1)
+
+    def test_replayed_envelope_is_rejected(self):
+        envelope=self.envelope(make_command())
+        self.receiver.receive(envelope)
+        with self.assertRaisesRegex(ValueError,"replayed|duplicate"):
+            self.receiver.receive(envelope)
+
+    def test_invalid_signature_is_rejected(self):
+        envelope=self.envelope(make_command())
+        bad=type(envelope)(
+            envelope.command,envelope.key_id,envelope.nonce,envelope.message_id,
+            envelope.sequence,envelope.controller_lease_until,"0"*64,
+        )
+        with self.assertRaisesRegex(PermissionError,"signature"):
+            self.receiver.receive(bad)
+
+    def test_stale_controller_epoch_is_rejected(self):
+        first=make_command()
+        self.receiver.receive(self.envelope(first,1,"n1","m1"))
+        newer=make_command(command_id="cmd-2",idempotency_key="idem-2",controller_epoch=5)
+        self.receiver.receive(self.envelope(newer,2,"n2","m2"))
+        stale=make_command(command_id="cmd-3",idempotency_key="idem-3",controller_epoch=4)
+        with self.assertRaisesRegex(PermissionError,"stale"):
+            self.receiver.receive(self.envelope(stale,3,"n3","m3"))
+
+    def test_expired_controller_lease_is_rejected(self):
+        expired=(NOW-timedelta(seconds=1)).isoformat()
+        with self.assertRaisesRegex(PermissionError,"lease has expired"):
+            self.receiver.receive(self.envelope(make_command(),lease=expired))
+
+    def test_wrong_target_node_is_rejected(self):
+        with self.assertRaisesRegex(PermissionError,"different node"):
+            self.receiver.receive(self.envelope(make_command(target_node_id="node-b")))
+
+    def test_remote_adapter_and_mtls_server_deliver_command_end_to_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs=make_certs(directory)
+            server=NodeCommandHTTPServer(
+                self.receiver,host="127.0.0.1",port=0,
+                server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
+                client_ca=str(certs/"ca.crt"),
+            )
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            sequences=SQLiteSequenceStore(":memory:")
+            try:
+                host,port=server.address
+                client=NodeCommandHTTPClient(
+                    f"https://127.0.0.1:{port}",server_ca=str(certs/"ca.crt"),
+                    client_cert=str(certs/"client.crt"),client_key=str(certs/"client.key"),
+                )
+                remote=RemoteNodeInbox(
+                    node_id="node-a",client=client,credential=self.credential,
+                    sequence_store=sequences,
+                    controller_lease=lambda:("controller-a",4,LEASE),
+                    clock=lambda:NOW,
+                )
+                command=make_command()
+                first=remote.accept(command,current_controller_id="controller-a",
+                    current_controller_epoch=4,now=NOW)
+                retry=remote.accept(command,current_controller_id="controller-a",
+                    current_controller_epoch=4,now=NOW)
+                self.assertTrue(first.accepted)
+                self.assertFalse(first.duplicate)
+                self.assertTrue(retry.duplicate)
+                agent=NodeAgent(
+                    node_id="node-a",inbox=self.inbox,runtime=FakeRuntime(),
+                    current_controller=lambda:self.fence.current(now=NOW),
+                    desired_generation=lambda workload:1,clock=lambda:NOW,
+                )
+                self.assertEqual(agent.run_once()[0].status,AcknowledgementStatus.SUCCEEDED)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                sequences.close()
+
+    def test_server_requires_https_on_client(self):
+        with self.assertRaisesRegex(ValueError,"HTTPS"):
+            NodeCommandHTTPClient(
+                "http://127.0.0.1:8080",server_ca="ca",client_cert="cert",client_key="key"
+            )
+
+if __name__=="__main__": unittest.main()
