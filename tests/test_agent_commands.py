@@ -155,6 +155,30 @@ class TestAgentCommandInbox(unittest.TestCase):
         )
         self.assertTrue(self.accept(valid).accepted)
 
+    def test_start_command_validates_network_and_port_contract(self):
+        valid=self.command(payload={
+            "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "runtime":"oci",
+            "config":{
+                "network_mode":"project",
+                "ports":[{"container_port":8080,"host_port":18080,"protocol":"tcp"}],
+            },
+        })
+        self.assertTrue(self.accept(valid).accepted)
+        invalid=self.command(
+            command_id="invalid-network",idempotency_key="invalid-network-idem",
+            payload={
+                "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "runtime":"oci",
+                "config":{
+                    "network_mode":"isolated",
+                    "ports":[{"container_port":8080,"host_port":18080}],
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+            self.accept(invalid)
+
     def test_non_start_commands_accept_only_optional_scope_metadata(self):
         for operation in (
             AgentOperation.STOP_WORKLOAD,
