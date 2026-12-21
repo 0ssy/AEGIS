@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from typing import Any, Callable, Mapping, Optional, Protocol
 from .agent_commands import (
@@ -341,6 +342,120 @@ class NodeAgent:
                     acknowledgement.command_id, str(exc), now=self.clock()
                 )
         return delivered
+
+
+
+class NodeAgentService:
+    """Supervised polling loop for commands, acknowledgements, and node heartbeats.
+
+    The service is intentionally independent of a particular init system. A systemd,
+    Windows Service, container supervisor, or test harness can own its lifecycle.
+    Workloads continue running when the control plane is unreachable; only control
+    traffic retries with bounded exponential backoff.
+    """
+
+    def __init__(
+        self,
+        *,
+        agent: NodeAgent,
+        heartbeat_sink: Callable[[NodeHeartbeat], Any],
+        poll_interval_seconds: float = 2.0,
+        heartbeat_interval_seconds: float = 15.0,
+        batch_size: int = 32,
+        capabilities: tuple[str, ...] = (),
+        health_provider: Optional[Callable[[], Mapping[str, Any]]] = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        on_error: Optional[Callable[[str, Exception], None]] = None,
+        max_retry_seconds: float = 60.0,
+    ):
+        if poll_interval_seconds <= 0 or heartbeat_interval_seconds <= 0:
+            raise ValueError("poll and heartbeat intervals must be positive")
+        if max_retry_seconds <= 0:
+            raise ValueError("max_retry_seconds must be positive")
+        if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
+        if not isinstance(capabilities, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in capabilities
+        ):
+            raise ValueError("capabilities must be a tuple of non-empty strings")
+        self.agent = agent
+        self.heartbeat_sink = heartbeat_sink
+        self.poll_interval_seconds = float(poll_interval_seconds)
+        self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
+        self.batch_size = batch_size
+        self.capabilities = capabilities
+        self.health_provider = health_provider or (lambda: {})
+        self.monotonic = monotonic
+        self.on_error = on_error
+        self.max_retry_seconds = float(max_retry_seconds)
+        self._last_heartbeat_success: Optional[float] = None
+        self._next_heartbeat_attempt = 0.0
+        self._heartbeat_failures = 0
+        self._tick_lock = threading.Lock()
+        self._stopped = threading.Event()
+
+    @property
+    def heartbeat_failures(self) -> int:
+        return self._heartbeat_failures
+
+    @property
+    def last_heartbeat_success(self) -> Optional[float]:
+        return self._last_heartbeat_success
+
+    def _report(self, component: str, exc: Exception) -> None:
+        if self.on_error is not None:
+            try:
+                self.on_error(component, exc)
+            except Exception:
+                # An observability callback must never terminate the node worker.
+                return
+
+    def tick(self) -> tuple[AgentRunResult, ...]:
+        """Perform one command-poll cycle and a heartbeat when due."""
+        if not self._tick_lock.acquire(blocking=False):
+            return ()
+        try:
+            try:
+                results = self.agent.run_once(limit=self.batch_size)
+            except Exception as exc:
+                self._report("command-poll", exc)
+                results = ()
+            now = self.monotonic()
+            if now >= self._next_heartbeat_attempt:
+                try:
+                    health = self.health_provider()
+                    if not isinstance(health, Mapping):
+                        raise ValueError("health provider must return a mapping")
+                    self.agent.send_heartbeat(
+                        self.heartbeat_sink,
+                        capabilities=self.capabilities,
+                        health=health,
+                    )
+                    self._last_heartbeat_success = now
+                    self._heartbeat_failures = 0
+                    self._next_heartbeat_attempt = now + self.heartbeat_interval_seconds
+                except Exception as exc:
+                    self._heartbeat_failures += 1
+                    delay = min(
+                        self.heartbeat_interval_seconds * (2 ** (self._heartbeat_failures - 1)),
+                        self.max_retry_seconds,
+                    )
+                    self._next_heartbeat_attempt = now + delay
+                    self._report("heartbeat", exc)
+            return results
+        finally:
+            self._tick_lock.release()
+
+    def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
+        """Run until the owner requests shutdown; errors do not kill the loop."""
+        stop = stop_event or self._stopped
+        while not stop.is_set():
+            self.tick()
+            stop.wait(self.poll_interval_seconds)
+
+    def stop(self) -> None:
+        """Request shutdown for a service running without an external stop event."""
+        self._stopped.set()
 
     def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
