@@ -6,7 +6,7 @@ Status: implemented as a durable acceptance boundary; workload execution is not 
 
 The command contract defines how the control plane can address one node with a versioned, declarative workload operation. The receiving node validates the request and durably records acceptance before any future executor is allowed to act.
 
-A successful acceptance means only that the instruction is stored for later processing. It does not mean a workload was started, stopped, restarted, inspected, or verified.
+A successful acceptance means only that the instruction is stored for later processing. The separate local NodeAgent execution layer rechecks the controller fence, command deadline, and desired workload generation before invoking the OCI runtime. It does not make command acceptance equivalent to execution. See NODE-AGENT-EXECUTION.md for runtime constraints and limitations.
 
 ## Contract
 
@@ -24,7 +24,7 @@ Each `AgentCommand` carries:
 
 Supported operations are `START_WORKLOAD`, `STOP_WORKLOAD`, `RESTART_WORKLOAD`, and `INSPECT_WORKLOAD`.
 
-For `START_WORKLOAD`, the current payload contract accepts an artifact identifier, an allow-listed runtime (`oci` or `python`), and optional bounded configuration. Configuration is limited to declarative environment values, ports, CPU/memory limits, restart policy, and normalized working directory. Other operations currently accept no payload. Shell commands, executable strings, unsupported configuration fields, and arbitrary operation names are rejected.
+For `START_WORKLOAD`, the current payload contract accepts an immutable SHA-256 OCI image ID, the `oci` runtime, and optional bounded configuration. Configuration is limited to declarative environment values, CPU/memory limits, restart policy, and normalized working directory. Other operations currently accept no payload. Shell commands, executable strings, unsupported configuration fields, mutable image tags, and arbitrary operation names are rejected.
 
 ## Acceptance guarantees
 
