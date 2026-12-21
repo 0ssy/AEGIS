@@ -155,6 +155,32 @@ class TestAgentCommandInbox(unittest.TestCase):
         )
         self.assertTrue(self.accept(valid).accepted)
 
+    def test_start_command_validates_version_pinned_secret_references(self):
+        valid=self.command(payload={
+            "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "runtime":"oci",
+            "config":{
+                "secret_refs":{
+                    "DB_PASSWORD":{"secret_id":"secret-1","version":3}
+                }
+            },
+        })
+        self.assertTrue(self.accept(valid).accepted)
+        invalid=self.command(
+            command_id="invalid-secret-ref",idempotency_key="invalid-secret-ref-idem",
+            payload={
+                "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "runtime":"oci",
+                "config":{
+                    "secret_refs":{
+                        "DB_PASSWORD":{"secret_id":"secret-1","version":True}
+                    }
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError,"secret reference"):
+            self.accept(invalid)
+
     def test_start_command_validates_network_and_port_contract(self):
         valid=self.command(payload={
             "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
