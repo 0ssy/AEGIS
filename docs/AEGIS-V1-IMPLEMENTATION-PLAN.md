@@ -161,7 +161,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #22 merged the leader-elected reconciliation service after 229 tests passed.
 - PR #23 merged mTLS remote command transport after 240 tests passed.
 - PR #24 merged durable remote execution acknowledgements after 251 tests passed.
-- Node heartbeat, per-node actual-state ingestion, desired-field comparison, and policy-governed restart of stopped workloads are implemented on the current feature branch; GitHub Actions passed all 266 tests. The remaining work is supervised heartbeat cadence, node lifecycle/health integration, and application readiness checks.
+- Node heartbeat, per-node actual-state ingestion, desired-field comparison, and policy-governed restart of stopped workloads are implemented on the current feature branch; GitHub Actions passed all 266 tests before the supervised-service increment.
+- A supervisor-neutral node-agent service loop now schedules heartbeats, polls commands, flushes acknowledgements, and retries heartbeat failures with bounded exponential backoff. Its new tests and final PR check are pending.
 
 ## Definition of done for a capability
 
