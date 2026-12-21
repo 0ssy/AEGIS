@@ -1,0 +1,155 @@
+"""Command-line client for the AEGIS local control-plane HTTP API."""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any, Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
+
+
+MAX_DEPLOYMENT_FILE_BYTES = 64 * 1024
+
+
+class CLIError(RuntimeError):
+    pass
+
+
+def validate_api_url(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise CLIError("API URL is required")
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise CLIError("API URL must be an absolute HTTP or HTTPS URL")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise CLIError("API URL must not contain credentials, query parameters, or fragments")
+    if parsed.scheme == "http":
+        host = parsed.hostname.lower()
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = host == "localhost"
+        if not is_loopback:
+            raise CLIError("unencrypted API connections are allowed only to loopback addresses")
+    return value.rstrip("/")
+
+
+class AegisAPIClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        token: Optional[str] = None,
+        timeout_seconds: float = 10.0,
+        opener=urlopen,
+    ):
+        self.base_url = validate_api_url(base_url)
+        if token is not None and (not isinstance(token, str) or not token):
+            raise CLIError("API token must be a non-empty string")
+        self.token = token
+        self.timeout_seconds = timeout_seconds
+        self.opener = opener
+
+    def request(self, method: str, path: str, body: Optional[dict[str, Any]] = None):
+        if path != "/healthz" and not self.token:
+            raise CLIError("AEGIS_API_TOKEN is required for control-plane operations")
+        headers = {"Accept": "application/json"}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        if self.token and path != "/healthz":
+            headers["Authorization"] = "Bearer " + self.token
+        request = Request(
+            self.base_url + path, data=data, headers=headers, method=method
+        )
+        try:
+            with self.opener(request, timeout=self.timeout_seconds) as response:
+                payload = response.read()
+                try:
+                    return response.status, json.loads(payload)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise CLIError("control plane returned a non-JSON response") from exc
+        except HTTPError as exc:
+            try:
+                detail = json.loads(exc.read())
+            except Exception:
+                detail = {"error": "HTTP request failed"}
+            raise CLIError(
+                f"control plane returned HTTP {exc.code}: "
+                + str(detail.get("error", "request failed"))
+            ) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise CLIError(f"cannot reach AEGIS control plane: {exc}") from exc
+
+    def health(self):
+        return self.request("GET", "/healthz")
+
+    def scopes(self):
+        return self.request("GET", "/v1/scopes")
+
+    def inspect(self, scope: str):
+        return self.request("GET", "/v1/scopes/" + quote(scope, safe=""))
+
+    def deploy_file(self, filename: str):
+        path = Path(filename)
+        try:
+            if path.stat().st_size > MAX_DEPLOYMENT_FILE_BYTES:
+                raise CLIError("deployment request file exceeds 64 KiB")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except CLIError:
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CLIError(f"cannot read deployment request JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise CLIError("deployment request file must contain a JSON object")
+        return self.request("POST", "/v1/deployments", payload)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aegis",
+        description="Operate a local AEGIS control plane.",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=os.environ.get("AEGIS_API_URL", "http://127.0.0.1:8765"),
+        help="Control-plane URL (default: AEGIS_API_URL or loopback)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("health", help="Check control-plane process health")
+    sub.add_parser("scopes", help="List project scopes")
+    inspect = sub.add_parser("inspect", help="Inspect desired/actual state and drift")
+    inspect.add_argument("scope")
+    deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
+    deploy.add_argument("request_file")
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    token = os.environ.get("AEGIS_API_TOKEN")
+    try:
+        client = AegisAPIClient(args.api_url, token=token)
+        if args.command == "health":
+            status, result = client.health()
+        elif args.command == "scopes":
+            status, result = client.scopes()
+        elif args.command == "inspect":
+            status, result = client.inspect(args.scope)
+        else:
+            status, result = client.deploy_file(args.request_file)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if status < 400 else 1
+    except CLIError as exc:
+        print(f"aegis: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
