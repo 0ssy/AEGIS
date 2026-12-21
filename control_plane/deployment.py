@@ -142,7 +142,7 @@ class DeploymentService:
             raise DeploymentError(
                 "local build artifacts cannot be deployed to remote nodes until artifact distribution is implemented"
             )
-        self._validate_generation(request, artifact_id=None)
+        self._validate_generation(request)
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             return DeploymentResult(
@@ -212,7 +212,7 @@ class DeploymentService:
             reason=None if delivered else "deployment command remains in the durable outbox",
         )
 
-    def _validate_generation(self, request: DeploymentRequest, artifact_id: Optional[str]) -> None:
+    def _validate_generation(self, request: DeploymentRequest) -> None:
         snapshot = self.repository.load_snapshot(request.build.scope)
         for item in snapshot.desired.resources:
             if (
@@ -225,10 +225,13 @@ class DeploymentService:
                     raise DeploymentConflictError("existing desired workload has an invalid generation")
                 if request.generation < previous:
                     raise DeploymentConflictError("deployment generation cannot move backwards")
-                if request.generation == previous and artifact_id is None:
-                    # The build output is not known yet. Equal generations are accepted
-                    # only if the post-build spec is identical in _upsert_desired.
-                    return
+                if request.generation == previous and (
+                    dict(item.spec.get("config", {})) != dict(request.config)
+                    or item.spec.get("readiness_probe") != request.readiness_probe
+                ):
+                    raise DeploymentConflictError(
+                        "changing a workload specification requires a higher generation"
+                    )
 
     def _upsert_desired(self, scope: str, resource_state: ResourceState) -> int:
         for attempt in range(self.max_state_retries):
