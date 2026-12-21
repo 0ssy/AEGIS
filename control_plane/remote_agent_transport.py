@@ -1,0 +1,575 @@
+"""Mutually authenticated HTTPS delivery for signed AEGIS node commands."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
+import hmac
+import json
+import secrets
+import shutil
+import socket
+import ssl
+import sqlite3
+import subprocess
+import threading
+from typing import Any, Callable, Mapping, Optional
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from .agent_commands import (
+    AgentCommand, AgentCommandAcknowledgement, AgentCommandInbox,
+    AgentOperation, CommandAcceptance,
+)
+from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
+
+
+class RemoteDeliveryError(RuntimeError):
+    pass
+
+
+class SQLiteControllerFenceStore:
+    """Persist the highest authenticated controller epoch and its lease expiry."""
+
+    def __init__(self, path: str, *, timeout_seconds: float = 5.0):
+        if not path or timeout_seconds <= 0:
+            raise ValueError("path and positive timeout are required")
+        self.connection = sqlite3.connect(
+            path, timeout=timeout_seconds, isolation_level=None,
+            check_same_thread=False,
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA busy_timeout=5000")
+        if path != ":memory:":
+            self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS controller_fence (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                controller_id TEXT NOT NULL,
+                epoch INTEGER NOT NULL,
+                lease_until TEXT NOT NULL
+            )
+            """
+        )
+        self._lock = threading.RLock()
+
+    def close(self):
+        with self._lock:
+            self.connection.close()
+
+    def accept(
+        self, controller_id: str, epoch: int, lease_until: str,
+        *, now: Optional[datetime] = None,
+    ) -> None:
+        current = self._now(now)
+        until = self._parse(lease_until)
+        if not controller_id.strip() or epoch < 1:
+            raise ValueError("controller identity and positive epoch are required")
+        if until <= current:
+            raise PermissionError("controller lease has expired")
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.connection.execute(
+                "SELECT * FROM controller_fence WHERE singleton=1"
+            ).fetchone()
+            if row is not None:
+                previous_epoch = int(row["epoch"])
+                if epoch < previous_epoch:
+                    raise PermissionError("stale controller epoch")
+                if epoch == previous_epoch and controller_id != row["controller_id"]:
+                    raise PermissionError("controller identity changed without an epoch increment")
+                if (
+                    epoch == previous_epoch
+                    and until < self._parse(row["lease_until"])
+                ):
+                    raise PermissionError("controller lease renewal regressed")
+            self.connection.execute(
+                """
+                INSERT INTO controller_fence(singleton,controller_id,epoch,lease_until)
+                VALUES(1,?,?,?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    controller_id=excluded.controller_id,
+                    epoch=excluded.epoch,
+                    lease_until=excluded.lease_until
+                """,
+                (controller_id, epoch, until.isoformat()),
+            )
+            self.connection.execute("COMMIT")
+        except Exception:
+            self.connection.execute("ROLLBACK")
+            raise
+
+    def current(self, *, now: Optional[datetime] = None) -> tuple[str, int]:
+        current = self._now(now)
+        row = self.connection.execute(
+            "SELECT * FROM controller_fence WHERE singleton=1"
+        ).fetchone()
+        if row is None or self._parse(row["lease_until"]) <= current:
+            raise PermissionError("no live authenticated controller lease")
+        return row["controller_id"], int(row["epoch"])
+
+    @staticmethod
+    def _now(value: Optional[datetime]) -> datetime:
+        current = value or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("timestamp must be timezone-aware")
+        return current.astimezone(timezone.utc)
+
+    @staticmethod
+    def _parse(value: str) -> datetime:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError("timestamp must include timezone")
+        return parsed.astimezone(timezone.utc)
+
+
+class SQLiteSequenceStore:
+    """Persistent per-target-node monotonic sequence numbers for command envelopes."""
+
+    def __init__(self, path: str):
+        if not path:
+            raise ValueError("path is required")
+        self.connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA busy_timeout=5000")
+        if path != ":memory:":
+            self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute(
+            "CREATE TABLE IF NOT EXISTS command_sequence(node_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL)"
+        )
+        self._lock = threading.RLock()
+
+    def close(self):
+        with self._lock:
+            self.connection.close()
+
+    def next(self, node_id: str) -> int:
+        if not node_id.strip():
+            raise ValueError("node_id is required")
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.connection.execute(
+                    "SELECT sequence FROM command_sequence WHERE node_id=?", (node_id,)
+                ).fetchone()
+                value = int(row["sequence"]) + 1 if row else 1
+                self.connection.execute(
+                    """
+                    INSERT INTO command_sequence(node_id,sequence) VALUES(?,?)
+                    ON CONFLICT(node_id) DO UPDATE SET sequence=excluded.sequence
+                    """,
+                    (node_id, value),
+                )
+                self.connection.execute("COMMIT")
+                return value
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
+
+
+@dataclass(frozen=True)
+class SignedCommandEnvelope:
+    command: AgentCommand
+    key_id: str
+    nonce: str
+    sequence: int
+    controller_lease_until: str
+    signature: str
+
+
+class CommandEnvelopeSigner:
+    """Canonical HMAC-SHA256 signer for controller-to-node commands."""
+
+    @staticmethod
+    def _body(
+        command: AgentCommand, key_id: str, nonce: str,
+        sequence: int, controller_lease_until: str,
+    ) -> bytes:
+        body = {
+            "command": {
+                "target_node_id": command.target_node_id,
+                "workload_id": command.workload_id,
+                "workload_generation": command.workload_generation,
+                "operation": command.operation.value,
+                "controller_id": command.controller_id,
+                "controller_epoch": command.controller_epoch,
+                "idempotency_key": command.idempotency_key,
+                "correlation_id": command.correlation_id,
+                "issued_at": command.issued_at,
+                "deadline": command.deadline,
+                "payload": dict(command.payload),
+                "command_id": command.command_id,
+                "schema_version": command.schema_version,
+            },
+            "key_id": key_id,
+            "nonce": nonce,
+            "sequence": sequence,
+            "controller_lease_until": controller_lease_until,
+        }
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+    def sign(
+        self, command: AgentCommand, credential: AgentCredential, *,
+        nonce: str, sequence: int, controller_lease_until: str,
+    ) -> SignedCommandEnvelope:
+        if credential.node_id != command.controller_id:
+            raise PermissionError("credential does not belong to the command controller")
+        digest = hmac.new(
+            credential.secret,
+            self._body(command, credential.key_id, nonce, sequence, controller_lease_until),
+            hashlib.sha256,
+        ).hexdigest()
+        return SignedCommandEnvelope(
+            command, credential.key_id, nonce, sequence,
+            controller_lease_until, digest,
+        )
+
+    def verify(self, envelope: SignedCommandEnvelope, credential: AgentCredential) -> bool:
+        expected = hmac.new(
+            credential.secret,
+            self._body(
+                envelope.command, envelope.key_id, envelope.nonce,
+                envelope.sequence, envelope.controller_lease_until,
+            ),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(expected, envelope.signature)
+
+
+class NodeCommandReceiver:
+    """Verify controller identity, replay, lease epoch, then durably accept a command."""
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        inbox: AgentCommandInbox,
+        credentials: CredentialProvider,
+        fence_store: SQLiteControllerFenceStore,
+        replay_guard: ReplayGuard,
+        signer: Optional[CommandEnvelopeSigner] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        max_clock_skew_seconds: int = 30,
+    ):
+        if inbox.local_node_id != node_id:
+            raise ValueError("receiver and inbox node identities must match")
+        if max_clock_skew_seconds < 0:
+            raise ValueError("max_clock_skew_seconds must not be negative")
+        self.node_id, self.inbox = node_id, inbox
+        self.credentials, self.fence_store, self.replay_guard = credentials, fence_store, replay_guard
+        self.signer = signer or CommandEnvelopeSigner()
+        self.clock, self.max_clock_skew_seconds = clock, max_clock_skew_seconds
+
+    def receive(self, envelope: SignedCommandEnvelope) -> CommandAcceptance:
+        command = envelope.command
+        now = self._now()
+        if command.target_node_id != self.node_id:
+            raise PermissionError("command targets a different node")
+        if not envelope.nonce.strip() or envelope.sequence < 1:
+            raise ValueError("nonce and positive sequence are required")
+        credential = self.credentials.get(command.controller_id, envelope.key_id)
+        if credential.revoked:
+            raise PermissionError("controller credential is revoked")
+        if credential.expires_at and self._parse(credential.expires_at) <= now:
+            raise PermissionError("controller credential is expired")
+        lease_until = self._parse(envelope.controller_lease_until)
+        deadline = self._parse(command.deadline)
+        issued = self._parse(command.issued_at)
+        if lease_until <= now:
+            raise PermissionError("controller lease has expired")
+        if deadline <= now:
+            raise PermissionError("command has expired")
+        if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
+            raise PermissionError("command issue time is too far in the future")
+        if deadline <= issued:
+            raise ValueError("command deadline must follow issue time")
+        if not self.signer.verify(envelope, credential):
+            raise PermissionError("controller command signature verification failed")
+        self.replay_guard.accept(
+            command.controller_id,
+            envelope.nonce,
+            expires_at=min(deadline, lease_until),
+            now=now,
+            message_id=command.command_id,
+            sequence=envelope.sequence,
+        )
+        self.fence_store.accept(
+            command.controller_id, command.controller_epoch,
+            envelope.controller_lease_until, now=now,
+        )
+        return self.inbox.accept(
+            command,
+            current_controller_id=command.controller_id,
+            current_controller_epoch=command.controller_epoch,
+            now=now,
+        )
+
+    def _now(self) -> datetime:
+        current = self.clock()
+        if current.tzinfo is None:
+            raise ValueError("receiver clock must be timezone-aware")
+        return current.astimezone(timezone.utc)
+
+    @staticmethod
+    def _parse(value: str) -> datetime:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("timestamps must be ISO-8601") from exc
+        if parsed.tzinfo is None:
+            raise ValueError("timestamps must include a timezone")
+        return parsed.astimezone(timezone.utc)
+
+
+class NodeCommandHTTPServer:
+    """HTTPS endpoint requiring a client certificate signed by a trusted CA."""
+
+    def __init__(
+        self,
+        receiver: NodeCommandReceiver,
+        *,
+        host: str,
+        port: int,
+        server_cert: str,
+        server_key: str,
+        client_ca: str,
+        max_body_bytes: int = 1024 * 1024,
+    ):
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        self.max_body_bytes = max_body_bytes
+        self.receiver = receiver
+
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                if self.path != "/v1/commands":
+                    self.send_error(404)
+                    return
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self.send_error(400)
+                    return
+                if length < 1 or length > outer.max_body_bytes:
+                    self.send_error(413 if length > outer.max_body_bytes else 400)
+                    return
+                try:
+                    raw = self.rfile.read(length)
+                    body = json.loads(raw)
+                    envelope = outer._envelope_from_body(body)
+                    result = outer.receiver.receive(envelope)
+                    response = {
+                        "command_id": result.command_id,
+                        "accepted": result.accepted,
+                        "duplicate": result.duplicate,
+                        "accepted_at": result.accepted_at,
+                        "acknowledgement": {
+                            "status": result.acknowledgement.status.value,
+                            "acknowledged_at": result.acknowledgement.acknowledged_at,
+                            "correlation_id": result.acknowledgement.correlation_id,
+                            "detail": result.acknowledgement.detail,
+                        },
+                    }
+                    self._json(200, response)
+                except PermissionError as exc:
+                    self._json(403, {"error": str(exc)[:1000]})
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._json(400, {"error": str(exc)[:1000]})
+                except Exception:
+                    self._json(500, {"error": "internal command receiver error"})
+
+            def _json(self, status: int, value: Mapping[str, Any]):
+                encoded = json.dumps(value, sort_keys=True).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                return
+
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def serve_forever(self):
+        self.server.serve_forever()
+
+    def shutdown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @staticmethod
+    def _envelope_from_body(body: Mapping[str, Any]) -> SignedCommandEnvelope:
+        command_data = body["command"]
+        command = AgentCommand(
+            target_node_id=command_data["target_node_id"],
+            workload_id=command_data["workload_id"],
+            workload_generation=int(command_data["workload_generation"]),
+            operation=AgentOperation(command_data["operation"]),
+            controller_id=command_data["controller_id"],
+            controller_epoch=int(command_data["controller_epoch"]),
+            idempotency_key=command_data["idempotency_key"],
+            correlation_id=command_data["correlation_id"],
+            issued_at=command_data["issued_at"],
+            deadline=command_data["deadline"],
+            payload=command_data["payload"],
+            command_id=command_data["command_id"],
+            schema_version=command_data["schema_version"],
+        )
+        return SignedCommandEnvelope(
+            command=command,
+            key_id=body["key_id"],
+            nonce=body["nonce"],
+            sequence=int(body["sequence"]),
+            controller_lease_until=body["controller_lease_until"],
+            signature=body["signature"],
+        )
+
+
+class NodeCommandHTTPClient:
+    """HTTPS client presenting a client certificate and verifying the node CA."""
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        server_ca: str,
+        client_cert: str,
+        client_key: str,
+        timeout_seconds: float = 10.0,
+    ):
+        if not base_url.startswith("https://"):
+            raise ValueError("remote node command transport requires HTTPS")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self.url = base_url.rstrip("/") + "/v1/commands"
+        self.timeout_seconds = timeout_seconds
+        self.context = ssl.create_default_context(cafile=server_ca)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(client_cert, client_key)
+
+    def send(self, envelope: SignedCommandEnvelope) -> Mapping[str, Any]:
+        body = {
+            "command": {
+                "target_node_id": envelope.command.target_node_id,
+                "workload_id": envelope.command.workload_id,
+                "workload_generation": envelope.command.workload_generation,
+                "operation": envelope.command.operation.value,
+                "controller_id": envelope.command.controller_id,
+                "controller_epoch": envelope.command.controller_epoch,
+                "idempotency_key": envelope.command.idempotency_key,
+                "correlation_id": envelope.command.correlation_id,
+                "issued_at": envelope.command.issued_at,
+                "deadline": envelope.command.deadline,
+                "payload": dict(envelope.command.payload),
+                "command_id": envelope.command.command_id,
+                "schema_version": envelope.command.schema_version,
+            },
+            "key_id": envelope.key_id,
+            "nonce": envelope.nonce,
+            "sequence": envelope.sequence,
+            "controller_lease_until": envelope.controller_lease_until,
+            "signature": envelope.signature,
+        }
+        request = Request(
+            self.url, data=json.dumps(body, sort_keys=True).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urlopen(request, context=self.context, timeout=self.timeout_seconds) as response:
+                return json.loads(response.read())
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            raise RemoteDeliveryError(f"node returned HTTP {exc.code}: {detail}") from exc
+        except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+            raise RemoteDeliveryError(f"remote node delivery failed: {exc}") from exc
+
+
+class RemoteNodeInbox:
+    """Adapter with the AgentCommandInbox.accept shape for OutboxDispatcher."""
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        client: NodeCommandHTTPClient,
+        credential: AgentCredential,
+        sequence_store: SQLiteSequenceStore,
+        controller_lease: Callable[[], tuple[str, int, str]],
+        signer: Optional[CommandEnvelopeSigner] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self.node_id, self.client = node_id, client
+        self.credential, self.sequence_store = credential, sequence_store
+        self.controller_lease = controller_lease
+        self.signer = signer or CommandEnvelopeSigner()
+        self.clock = clock
+
+    def accept(
+        self,
+        command: AgentCommand,
+        *,
+        current_controller_id: str,
+        current_controller_epoch: int,
+        now: Optional[datetime] = None,
+    ) -> CommandAcceptance:
+        if command.target_node_id != self.node_id:
+            raise PermissionError("remote inbox is bound to a different node")
+        controller_id, epoch, lease_until = self.controller_lease()
+        if (
+            controller_id != current_controller_id
+            or epoch != current_controller_epoch
+            or command.controller_id != controller_id
+            or command.controller_epoch != epoch
+        ):
+            raise PermissionError("remote command does not match the live controller fence")
+        current = now or self.clock()
+        if current.tzinfo is None:
+            raise ValueError("remote inbox clock must be timezone-aware")
+        if datetime.fromisoformat(lease_until) <= current.astimezone(timezone.utc):
+            raise PermissionError("controller lease has expired")
+        envelope = self.signer.sign(
+            command, self.credential,
+            nonce=secrets.token_urlsafe(24),
+            sequence=self.sequence_store.next(self.node_id),
+            controller_lease_until=lease_until,
+        )
+        response = self.client.send(envelope)
+        ack = response["acknowledgement"]
+        return CommandAcceptance(
+            command_id=response["command_id"],
+            accepted=bool(response["accepted"]),
+            duplicate=bool(response["duplicate"]),
+            accepted_at=response["accepted_at"],
+            acknowledgement=AgentCommandAcknowledgement(
+                command_id=response["command_id"],
+                node_id=self.node_id,
+                workload_id=command.workload_id,
+                workload_generation=command.workload_generation,
+                controller_epoch=command.controller_epoch,
+                status=__import__(
+                    "control_plane.agent_commands", fromlist=["AcknowledgementStatus"]
+                ).AcknowledgementStatus(ack["status"]),
+                acknowledged_at=ack["acknowledged_at"],
+                correlation_id=ack["correlation_id"],
+                detail=ack.get("detail"),
+            ),
+        )
