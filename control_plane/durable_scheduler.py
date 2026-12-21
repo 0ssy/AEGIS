@@ -122,6 +122,19 @@ class DurableSchedulerStore:
             raise FencingError("controller lease has expired")
         return row
 
+    def current_controller_lease(self) -> Optional[ControllerLease]:
+        """Return the current persisted controller lease, if one exists."""
+        row = self.connection.execute(
+            "SELECT * FROM controller_lease WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return ControllerLease(
+            controller_id=row["controller_id"],
+            epoch=int(row["epoch"]),
+            lease_until=row["lease_until"],
+        )
+
     def acquire_controller(self, controller_id: str, *, lease_seconds: float = 30, now: Optional[datetime] = None) -> ControllerLease:
         if not controller_id.strip() or lease_seconds <= 0:
             raise ValueError("controller_id and positive lease_seconds are required")
