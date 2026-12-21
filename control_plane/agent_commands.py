@@ -371,8 +371,6 @@ class AgentCommandInbox:
             raise ValueError("workload_generation and controller_epoch must be positive")
         issued = self._timestamp(command.issued_at, "issued_at")
         deadline = self._timestamp(command.deadline, "deadline")
-        if deadline <= now and not allow_expired_retry:
-            raise ValueError("command deadline has expired")
         if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
             raise ValueError("command issue time is too far in the future")
         if not isinstance(command.payload, Mapping):
