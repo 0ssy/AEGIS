@@ -7,7 +7,11 @@ from .deployment import (
 )
 from .http_api import APIError, AegisHTTPAPI
 from .local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
-from .secrets import (\n    SecretMetadata, SecretNotFoundError, SecretStoreError,\n    SecretVersionConflictError, SQLiteSecretStore,\n)\nfrom .builds import (
+from .secrets import (
+    SecretMetadata, SecretNotFoundError, SecretStoreError,
+    SecretVersionConflictError, SQLiteSecretStore,
+)
+from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
 )
