@@ -136,6 +136,8 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Product definition and scope](docs/product/PRODUCT_DEFINITION_v0.1.md)
 - [AEGIS v1 implementation plan](docs/AEGIS-V1-IMPLEMENTATION-PLAN.md)
 - [Control-plane integration and security boundaries](docs/CONTROL-PLANE-INTEGRATION.md)
+- [Node-agent command contract](docs/AGENT-COMMAND-CONTRACT.md)
+- [Local node-agent execution and OCI runtime](docs/NODE-AGENT-EXECUTION.md)
 
 ## Non-negotiable engineering principles
 
