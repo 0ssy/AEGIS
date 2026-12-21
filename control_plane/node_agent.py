@@ -16,6 +16,7 @@ from .agent_commands import (
 )
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
+from .remote_agent_transport import NodeHeartbeat
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -250,6 +251,50 @@ class NodeAgent:
             return results
         finally:
             self._lock.release()
+
+    def build_heartbeat(
+        self,
+        *,
+        capabilities: tuple[str, ...] = (),
+        health: Optional[Mapping[str, Any]] = None,
+    ) -> NodeHeartbeat:
+        """Build a signed-transport-ready heartbeat from the local runtime."""
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("node-agent clock must be timezone-aware")
+        observations = ()
+        list_workloads = getattr(self.runtime, "list_managed_workloads", None)
+        if callable(list_workloads):
+            observations = list_workloads(self.node_id)
+        grouped: dict[str, list[ResourceState]] = {}
+        for item in observations:
+            scope = item["scope"]
+            grouped.setdefault(scope, []).append(
+                ResourceState(item["resource"], item["spec"])
+            )
+        actual_states = tuple(
+            ActualState(
+                tuple(resources), scope=scope, observed_at=now.isoformat()
+            )
+            for scope, resources in sorted(grouped.items())
+        )
+        return NodeHeartbeat(
+            node_id=self.node_id,
+            sent_at=now.astimezone(timezone.utc).isoformat(),
+            capabilities=capabilities,
+            health=dict(health or {}),
+            actual_states=actual_states,
+        )
+
+    def send_heartbeat(
+        self,
+        sink: Callable[[NodeHeartbeat], Any],
+        *,
+        capabilities: tuple[str, ...] = (),
+        health: Optional[Mapping[str, Any]] = None,
+    ) -> Any:
+        """Send a heartbeat; the caller schedules this at its desired interval."""
+        return sink(self.build_heartbeat(capabilities=capabilities, health=health))
 
     def flush_acknowledgements(self, *, limit: int = 32) -> int:
         """Deliver persisted terminal results; failures remain queued for retry."""
