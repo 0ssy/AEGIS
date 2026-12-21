@@ -65,6 +65,7 @@ The deployment API returns the build record, desired revision, reconciliation de
 ## Security and limitations
 
 - Local deployment only: remote nodes are rejected until immutable artifacts can be securely distributed to their OCI runtimes.
+- The deployment service creates only AEGIS-owned workload resources; it never silently adopts an external or adopted resource. Adoption requires a separate explicit ownership workflow.
 - Every mutating reconciliation action remains subject to the controller's explicit authorization policy.
 - The node agent revalidates the controller fence and desired generation immediately before execution.
 - No remote registry, image replication, build provenance/signing, traffic switching, rollout promotion, rollback, or old-generation cleanup is included.
