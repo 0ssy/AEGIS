@@ -6,6 +6,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from types import SimpleNamespace
 
+from cryptography.fernet import Fernet
+from control_plane.secrets import SQLiteSecretStore
+
 from control_plane.builds import BuildRecord, BuildStatus
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
@@ -51,9 +54,10 @@ class TestAegisHTTPAPI(unittest.TestCase):
             scope="project-a",observed_at=NOW.isoformat(),
         ))
         self.deployment = FakeDeploymentService()
+        self.secret_store = SQLiteSecretStore(":memory:",Fernet.generate_key())
         self.api = AegisHTTPAPI(
             repository=self.repository,deployment_service=self.deployment,
-            bearer_token=TOKEN,port=0,
+            secret_store=self.secret_store,bearer_token=TOKEN,port=0,
         )
         self.thread = threading.Thread(target=self.api.serve_forever,daemon=True)
         self.thread.start()
@@ -63,6 +67,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.api.shutdown()
         self.api.server_close()
         self.thread.join(timeout=2)
+        self.secret_store.close()
         self.repository.close()
 
     def request(self,path,*,method="GET",body=None,token=TOKEN):
@@ -146,6 +151,42 @@ class TestAegisHTTPAPI(unittest.TestCase):
         status,body=self.request("/v1/scopes/a%2Fb")
         self.assertEqual(status,400)
         self.assertIn("scope path",body["error"])
+
+    def test_secret_api_stores_values_but_returns_metadata_only(self):
+        value="secret-value-never-return-it"
+        status,body=self.request(
+            "/v1/secrets",method="POST",
+            body={"scope":"project-a","name":"db-password","value":value},
+        )
+        self.assertEqual(status,201)
+        self.assertNotIn(value,json.dumps(body))
+        metadata=body["secret"]
+        self.assertEqual(metadata["version"],1)
+        status,listed=self.request("/v1/secrets?scope=project-a")
+        self.assertEqual(status,200)
+        self.assertEqual(listed["secrets"][0]["secret_id"],metadata["secret_id"])
+        self.assertNotIn(value,json.dumps(listed))
+        self.assertEqual(
+            self.secret_store.resolve("project-a",metadata["secret_id"],1),value
+        )
+
+    def test_secret_api_rotates_versions_and_deletes_by_project(self):
+        first=self.secret_store.put("project-a","api-key","first")
+        self.secret_store.put("project-a","api-key","second")
+        self.assertEqual(
+            self.secret_store.resolve("project-a",first.secret_id,1),"first"
+        )
+        status,body=self.request(
+            "/v1/secrets/"+first.secret_id+"?scope=project-a",method="DELETE"
+        )
+        self.assertEqual(status,200)
+        self.assertTrue(body["deleted"])
+        self.assertEqual(self.secret_store.list_metadata("project-a"),())
+
+    def test_secret_api_requires_scope_for_metadata_listing(self):
+        status,body=self.request("/v1/secrets")
+        self.assertEqual(status,400)
+        self.assertIn("scope",body["error"])
 
     def test_unknown_route_returns_404(self):
         status,body=self.request("/v1/not-a-route")
