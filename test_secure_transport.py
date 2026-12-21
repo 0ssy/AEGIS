@@ -133,6 +133,26 @@ class TestSecureNodeAgentTransport(unittest.TestCase):
     def test_credential_repr_does_not_expose_secret(self):
         self.assertNotIn(self.credential.secret.hex(), repr(self.credential))
 
+    def test_rejects_message_timestamp_too_far_in_future(self):
+        future_message = self.message.__class__(
+            **{**self.message.__dict__, "sent_at": "2026-01-01T00:01:00+00:00"}
+        )
+        with self.assertRaisesRegex(PermissionError, "too far in the future"):
+            self.transport.receive(self.envelope(message=future_message))
+
+    def test_sqlite_replay_guard_fails_closed_at_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guard = SQLiteReplayGuard(
+                str(Path(directory) / "replay.sqlite3"), max_entries=1
+            )
+            expiry = self.clock() + timedelta(minutes=5)
+            try:
+                guard.accept("node-1", "first", expires_at=expiry, now=self.clock())
+                with self.assertRaises(ReplayCacheFullError):
+                    guard.accept("node-1", "second", expires_at=expiry, now=self.clock())
+            finally:
+                guard.close()
+
     def test_expiry_is_strict_at_current_time(self):
         self.assertTrue(self.transport._expired(self.clock().isoformat()))
 
