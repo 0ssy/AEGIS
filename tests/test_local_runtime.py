@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import unittest
@@ -99,6 +100,24 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.runtime.close()
         self.assertTrue(self.runtime._closed)
 
+    def test_scheduler_lease_access_is_serialized_across_runtime_threads(self):
+        self.runtime.start()
+
+        def renew():
+            for _ in range(40):
+                self.runtime.reconciliation_service.run_once()
+
+        def read():
+            for _ in range(120):
+                lease = self.runtime.scheduler.current_controller_lease()
+                self.assertIsNotNone(lease)
+                self.assertGreater(lease.epoch, 0)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renew_future = pool.submit(renew)
+            read_future = pool.submit(read)
+            renew_future.result(timeout=10)
+            read_future.result(timeout=10)
 
 if __name__ == "__main__":
     unittest.main()
