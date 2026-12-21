@@ -13,6 +13,7 @@ from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
+from .state_store import PersistedStateSnapshot, SQLiteStateRepository, StateRevision, StateRevisionConflict
 from .placement import (
     DeterministicScheduler,
     DispatchResult,
