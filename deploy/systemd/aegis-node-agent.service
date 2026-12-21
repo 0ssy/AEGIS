@@ -1,0 +1,24 @@
+[Unit]
+Description=AEGIS Node Agent
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=aegis
+Group=aegis
+EnvironmentFile=/etc/aegis/node-agent.env
+WorkingDirectory=/opt/aegis
+ExecStart=/usr/bin/python3 -m control_plane.node_agent_daemon --config /etc/aegis/node-agent.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/aegis
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
