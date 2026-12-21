@@ -17,6 +17,11 @@ from .state_store import OutboxLease, OutboxLeaseError, PersistedStateSnapshot, 
 from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .reconciliation_controller import ReconciliationBatch, ReconciliationController, ReconciliationDecision
 from .reconciliation_service import ReconciliationCycleResult, ReconciliationService
+from .remote_agent_transport import (
+    CommandEnvelopeSigner, NodeCommandHTTPClient, NodeCommandHTTPServer,
+    NodeCommandReceiver, RemoteDeliveryError, RemoteNodeInbox,
+    SignedCommandEnvelope, SQLiteControllerFenceStore, SQLiteSequenceStore,
+)
 from .placement import (
     DeterministicScheduler,
     DispatchResult,
@@ -63,6 +68,9 @@ __all__ = [
     "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",
     "OutboxDispatcher", "ReconciliationBatch", "ReconciliationController",
     "ReconciliationDecision", "ReconciliationCycleResult", "ReconciliationService",
+    "CommandEnvelopeSigner", "NodeCommandHTTPClient", "NodeCommandHTTPServer",
+    "NodeCommandReceiver", "RemoteDeliveryError", "RemoteNodeInbox",
+    "SignedCommandEnvelope", "SQLiteControllerFenceStore", "SQLiteSequenceStore",
     "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
 ]
