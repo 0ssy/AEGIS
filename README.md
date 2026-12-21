@@ -1,29 +1,56 @@
-
 # AEGIS
-### Distributed Cloud Intelligence & Reliability Platform
 
-AEGIS is a cloud reliability and infrastructure intelligence platform designed to monitor distributed systems, detect abnormal behaviour, investigate incidents, identify potential root causes, and support controlled recovery.
+### Self-hostable, intelligent application infrastructure platform
 
-The project explores how telemetry, anomaly detection, incident correlation, and automated operational workflows can work together to improve infrastructure reliability and developer experience.
+AEGIS is a local-first infrastructure platform for building, deploying, running, securing, observing, and recovering applications across local machines, self-managed servers, clusters, external infrastructure providers, and future AEGIS-managed compute.
 
-## Project Status
+AEGIS v1 is one integrated product. Distributed infrastructure, developer workflows, intelligent operations, provider integrations, and managed hosting are all part of its product scope. They are developed through engineering milestones, not split into unrelated future products.
 
-AEGIS is under active development.
+The platform is designed to remain useful without a mandatory paid cloud provider or external AI API. Provider-specific capabilities must remain explicit; AEGIS does not claim every backend supports the same operations.
 
-- Phase 1 — Cloud Foundations: Local development foundation established; AWS infrastructure deployment remains pending.
-- Phase 2 — Telemetry Infrastructure: Local implementation completed and tested.
-- Phase 3 — Intelligence: Deterministic intelligence is implemented; the control-plane AI advisory boundary is now integrated and provider-optional.
-- Phase 4 — Automated Recovery: Planned.
-- Phase 5 — Security and Reliability: Planned.
-- Phase 6 — Production-Style Deployment: Planned.
+## Current status
 
-**Important:** The current implementation runs locally. AWS services listed in the roadmap have not yet been deployed.
+AEGIS is actively under development. The repository contains working foundations, not yet a complete production hosting platform.
 
-The repository-native control plane is implemented in `control_plane/`. It defines versioned command, event, query, lifecycle, and resource-ownership contracts, and composes the existing modules through the Observe-to-Remember lifecycle. `intelligence/ai_advisor.py` is an optional advisory integration: AI output is evidence only and cannot approve or execute remediation. See `docs/CONTROL-PLANE-INTEGRATION.md` for the boundary and configuration.
+### Implemented foundations
+
+- Local host telemetry collection, ingestion, queueing, processing, and SQLite persistence.
+- Anomaly detection, incident correlation, root-cause analysis, remediation planning, approval controls, and bounded execution.
+- A repository-native control plane with versioned commands, events, queries, resource ownership, desired/actual state, and deterministic drift classification.
+- Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
+- File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
+- HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
+- Deterministic multi-node placement, in-memory node-local desired/actual workload tracking, and bounded dispatch orchestration.
+- SQLite controller epochs, workload leases, fencing, and dispatch records. A file-backed database can persist local coordination state; the default in-memory configuration is for tests and development.
+- GitHub Actions compilation and unit-test workflow.
+
+### Not yet implemented as production capabilities
+
+- A production node-agent daemon and remote workload execution runtime.
+- Distributed consensus or production multi-host scheduler failover.
+- Production credential issuance, rotation infrastructure, mutual TLS, and a network transport server.
+- Persistent workload desired/actual state and end-to-end control-plane-independent reconciliation.
+- Production container/build executors, application deployment, rollout, rollback, and artifact registry.
+- Service discovery, network policy enforcement, ingress, and provider-backed networking.
+- Persistent volume provisioning, backup, snapshots, and restoration adapters.
+- Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
+- Complete developer dashboard, public API, CLI, and SDKs.
+- External provider catalogue, marketplace, and AEGIS-operated managed hosting.
+
+These capabilities remain part of AEGIS v1's integrated scope. They must not be described as complete until implementation and acceptance tests demonstrate them.
 
 ## Architecture
 
-The current local telemetry pipeline:
+AEGIS is organized around four logical planes:
+
+1. **Experience plane:** dashboard, CLI, public API, SDKs, and developer/operator workflows.
+2. **Control plane:** identity, projects, resource registry, desired state, policy, scheduling, deployment coordination, provider management, observability, intelligence, and audit.
+3. **Execution plane:** node agents, workload runtimes, build executors, networking/storage agents, health monitors, and recovery executors.
+4. **Infrastructure/provider plane:** local machines, self-managed servers, clusters, external providers, and future AEGIS-managed compute.
+
+The initial control plane is a modular application. Distributed execution agents and explicit provider/runtime adapters form the boundaries around infrastructure operations. Components should become separate services only when measured reliability, scaling, or isolation requirements justify it.
+
+## Existing local telemetry pipeline
 
 ```text
 Python Monitoring Agent
@@ -44,61 +71,21 @@ Telemetry Processor
 SQLite Telemetry Store
 ```
 
-Telemetry is collected from the host machine, transmitted to the ingestion service, queued for processing, and stored for later analysis.
+The original telemetry and intelligence foundations remain part of the expanded platform; they are not being discarded or replaced.
 
-## Implemented Components
+## Repository layout
 
-### Monitoring Agent
-- CPU utilisation
-- Memory utilisation
-- Disk utilisation
-- Process information
-- Machine and operating system information
-- Local JSONL telemetry logging
-- HTTP telemetry transmission
-- Retry handling
+- `agents/` — host telemetry collection.
+- `backend/` — ingestion, queueing, processing, and persistence.
+- `intelligence/` — anomaly detection, incident correlation, root-cause analysis, and advisory reasoning.
+- `remediation/` — remediation planning, approval, execution boundaries, and audit support.
+- `control_plane/` — contracts, orchestration, node identity, persistence, placement, secure message envelopes, and scheduler coordination.
+- `tests/` — regression and subsystem tests.
+- `docs/` — product definition, architecture, implementation plan, and integration boundaries.
 
-### Ingestion Infrastructure
-- Local HTTP ingestion server
-- Telemetry validation
-- Event identification
-- Message queue integration
+Root-level imports for placement, secure transport, and scheduler coordination are retained as compatibility shims. New code should import these APIs from `control_plane`.
 
-### Processing Infrastructure
-- Lambda-compatible Python processor
-- Persistent SQLite message queue
-- Queue worker
-- Message acknowledgement and retry handling
-
-### Telemetry Storage
-- SQLite persistence
-- Machine-based queries
-- Recent telemetry queries
-- Pagination
-- Time-range queries
-- Indexed database fields
-
-### Intelligence and Remediation
-The repository also contains initial implementations of:
-- Anomaly detection
-- Incident correlation
-- Root-cause analysis
-- Remediation workflows
-- Approval control
-- Execution handling
-
-These components will be reviewed and developed further in their respective roadmap phases.
-
-## Technology Stack
-
-- Python
-- SQLite
-- HTTP
-- psutil
-- JSON / JSONL
-- unittest
-
-## Running Locally
+## Local development
 
 Create and activate a virtual environment:
 
@@ -107,10 +94,10 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-Install the monitoring dependency:
+Install dependencies:
 
 ```powershell
-pip install psutil
+python -m pip install -r requirements.txt
 ```
 
 Start the ingestion server:
@@ -119,13 +106,13 @@ Start the ingestion server:
 python backend/ingestion_server.py
 ```
 
-In a second terminal, activate the same virtual environment and start the worker:
+In a second terminal, start the queue worker:
 
 ```powershell
 python backend/queue_worker.py
 ```
 
-In a third terminal, configure the ingestion endpoint and run the monitoring agent:
+In a third terminal, run the monitoring agent:
 
 ```powershell
 $env:AEGIS_INGESTION_URL="http://127.0.0.1:8765/telemetry"
@@ -134,64 +121,31 @@ python agents/python-agent/monitor.py
 
 ## Tests
 
-Run the complete test suite:
+Run the complete suite from the repository root:
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m unittest discover -v
 ```
 
-Latest recorded result: **99 tests passed**.
+The same compile and test checks run in GitHub Actions for pushes and pull requests.
 
-## Original Development Roadmap
+## Product and engineering documentation
 
-### Phase 1 — Cloud Foundations
-- Create and secure an AWS account.
-- Learn IAM, VPC, EC2 and S3.
-- Set up Terraform.
-- Deploy a basic Python application.
-- Configure CloudWatch.
+- [Product definition and scope](docs/product/PRODUCT_DEFINITION_v0.1.md)
+- [AEGIS v1 implementation plan](docs/AEGIS-V1-IMPLEMENTATION-PLAN.md)
+- [Control-plane integration and security boundaries](docs/CONTROL-PLANE-INTEGRATION.md)
 
-### Phase 2 — Telemetry Infrastructure
-- Build the Python monitoring agent.
-- Collect system metrics.
-- Send events through API Gateway.
-- Process events with Lambda.
-- Introduce SQS and DynamoDB.
+## Non-negotiable engineering principles
 
-### Phase 3 — Intelligence
-- Build anomaly detection algorithms.
-- Create service dependency graphs.
-- Implement incident correlation.
-- Generate root-cause hypotheses.
-
-### Phase 4 — Automated Recovery
-- Create remediation workflows.
-- Integrate EventBridge.
-- Implement approval mechanisms.
-- Verify recovery automatically.
-
-### Phase 5 — Security and Reliability
-- Implement least-privilege IAM.
-- Add encryption and audit logs.
-- Test failure scenarios.
-- Introduce dead-letter queues.
-- Test disaster recovery.
-
-### Phase 6 — Production-Style Deployment
-- Build the React dashboard.
-- Implement authentication.
-- Configure CI/CD.
-- Add automated tests.
-- Deploy a complete demonstration environment.
-
-## Development Principle
-
-AEGIS is intended to work above cloud infrastructure providers rather than recreate their underlying services.
-
-Its long-term direction is to make infrastructure operations more understandable, observable, predictable, and reliable.
+- Local-first operation; no mandatory paid cloud or paid AI API.
+- Running workloads should not require continuous control-plane availability.
+- Resource registration, adoption, and authority are distinct.
+- Intelligence cannot grant itself permission to act.
+- Provider/runtime limitations must be visible.
+- Existing data and supported workloads should remain exportable.
+- Failure, recovery, and security behavior must be tested rather than assumed.
+- No production capability is claimed without reproducible evidence.
 
 ## License
 
 License to be determined.
-```
-

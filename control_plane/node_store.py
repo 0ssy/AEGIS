@@ -13,6 +13,7 @@ import os
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from threading import RLock
 from typing import Any, Mapping
 
 from .contracts import CONTRACT_VERSION, Ownership
@@ -51,6 +52,10 @@ class NodeStateStore:
         finally:
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)
+
+    def open_registry(self) -> "PersistentNodeRegistry":
+        """Open a registry that persists each accepted mutation atomically."""
+        return PersistentNodeRegistry(self)
 
     def load(self) -> NodeRegistry:
         """Load a registry snapshot, rejecting unsupported or malformed state."""
@@ -106,7 +111,13 @@ class NodeStateStore:
                 capabilities=capabilities,
                 ownership=Ownership(str(raw.get("ownership", Ownership.EXTERNAL.value))),
                 trust_state=NodeTrustState(str(raw.get("trust_state", NodeTrustState.PENDING.value))),
-                health=NodeHealth(str(raw.get("health", NodeHealth.UNKNOWN.value))),
+                # A heartbeat proves liveness only at its observation time.
+                # Never restore ONLINE across a control-plane restart.
+                health=(
+                    NodeHealth.OFFLINE
+                    if str(raw.get("health", NodeHealth.UNKNOWN.value)) == NodeHealth.ONLINE.value
+                    else NodeHealth(str(raw.get("health", NodeHealth.UNKNOWN.value)))
+                ),
                 last_heartbeat=raw.get("last_heartbeat"),
                 generation=int(raw.get("generation", 0)),
                 metadata=dict(raw.get("metadata", {})),
@@ -114,3 +125,52 @@ class NodeStateStore:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("malformed node state record") from exc
+
+
+
+class PersistentNodeRegistry:
+    """NodeRegistry-compatible facade that commits mutations before publishing them.
+
+    Each mutation is applied to a staged registry snapshot. The new snapshot
+    becomes visible only after the atomic state-store write succeeds, so a
+    failed persistence operation cannot leave memory claiming a change that
+    was not committed to disk.
+    """
+
+    def __init__(self, store: NodeStateStore, registry: NodeRegistry | None = None) -> None:
+        self._store = store
+        self._registry = registry if registry is not None else store.load()
+        self._lock = RLock()
+
+    def _mutate(self, operation: str, *args: Any, **kwargs: Any) -> NodeRecord:
+        with self._lock:
+            staged = NodeRegistry()
+            for record in self._registry.list():
+                staged.restore(record)
+            result = getattr(staged, operation)(*args, **kwargs)
+            self._store.save(staged)
+            self._registry = staged
+            return result
+
+    def register(self, *args: Any, **kwargs: Any) -> NodeRecord:
+        return self._mutate("register", *args, **kwargs)
+
+    def approve(self, node_id: str) -> NodeRecord:
+        return self._mutate("approve", node_id)
+
+    def revoke(self, node_id: str) -> NodeRecord:
+        return self._mutate("revoke", node_id)
+
+    def heartbeat(self, node_id: str, *, identity_fingerprint: str) -> NodeRecord:
+        return self._mutate("heartbeat", node_id, identity_fingerprint=identity_fingerprint)
+
+    def mark_offline(self, node_id: str) -> NodeRecord:
+        return self._mutate("mark_offline", node_id)
+
+    def get(self, node_id: str) -> NodeRecord:
+        with self._lock:
+            return self._registry.get(node_id)
+
+    def list(self) -> tuple[NodeRecord, ...]:
+        with self._lock:
+            return self._registry.list()

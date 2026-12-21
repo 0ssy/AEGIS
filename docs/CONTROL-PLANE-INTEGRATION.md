@@ -1,36 +1,77 @@
 # AEGIS control-plane integration
 
-This repository now contains the first implementation slice of Architecture v0.1. The existing local modules remain intact and are composed through `control_plane.orchestrator.AegisControlPlane`.
+This document describes the current repository implementation and its explicit limitations. It is not a claim that AEGIS is already a production distributed runtime.
 
-## Implemented lifecycle
+## Control-plane lifecycle
 
-The control plane emits versioned events across the repository-native lifecycle:
+`control_plane.orchestrator.AegisControlPlane` composes existing telemetry and intelligence modules through the following lifecycle:
 
 `Observe -> Normalize -> Detect -> Investigate -> Decide -> Plan -> Authorize -> Act -> Verify -> Remember`
 
-The current `process()` path implements the non-destructive stages through planning. Authorization and action are explicit in `authorize_and_act()`, which delegates to the existing approval controller and execution engine. The execution engine remains the final safety boundary and still rejects unapproved, duplicate, or unsupported actions.
+The `process()` path performs observation, normalization, detection, investigation, advisory reasoning, and planning. Authorization and action remain explicit and delegate to the existing approval controller and execution engine. Intelligence output cannot approve itself or bypass the execution allow-list.
+
+## Core contracts
+
+`control_plane.contracts` defines `Command`, `Event`, `Query`, `ResourceRef`, `Ownership`, and `LifecycleStage`. The current contract version is `1.1`.
+
+Commands carry actor, target, authorization context, idempotency key, correlation ID, causation ID, command ID, and creation time. Events carry version, correlation and causation context, event ID, and occurrence time.
+
+Ownership values are `AEGIS`, `ADOPTED`, and `EXTERNAL`. Registration does not imply adoption; adoption does not grant unlimited authority.
+
+## Node identity and persistence
+
+- `NodeRegistry` enforces explicit approval before trusted heartbeats and rejects mismatched identities.
+- `NodeStateStore` stores versioned JSON snapshots using atomic file replacement.
+- `PersistentNodeRegistry` stages each mutation and publishes it only after the snapshot is successfully saved.
+- A node restored from disk is not considered online merely because its last persisted record said ONLINE. It is restored OFFLINE and must send fresh health evidence.
+
+The JSON store is a single-process local persistence foundation. It is not replicated storage or a multi-controller transactional database.
+
+## Agent message boundary and signed envelopes
+
+`NodeAgentTransportBoundary` validates message shape, contract version, trusted node identity, increasing sequence, duplicate message IDs, and an injected authenticator.
+
+`control_plane.secure_transport` adds HMAC-SHA256 signed envelopes, credential expiry/revocation checks, and nonce replay protection. The replay cache is bounded and fails closed at capacity rather than evicting still-valid nonces. Credential secrets are hidden from object representations.
+
+Important limitations:
+
+- The current credential provider is in-memory and intended for development/testing. No production secret-at-rest/key-management adapter is included.
+- The default replay guard is in-memory. `SQLiteReplayGuard` can persist nonce/expiry records, message IDs, and per-node monotonic sequence state across process restarts when configured with a file-backed database.
+- HMAC envelopes do not provide confidentiality, mutual TLS, key distribution, or a socket/network server.
+- The transport does not execute remote commands.
+- Production key issuance, rotation, storage, transport security, and node-side authorization remain required work.
+
+## Placement and orchestration
+
+`control_plane.placement` provides deterministic capability-aware placement and bounded dispatch orchestration. It tracks reservations and per-node desired/actual workload sets in memory. It does not start processes or containers itself; a caller-supplied dispatch function represents that boundary.
+
+The local placement foundation includes retry after a failed node dispatch, heartbeat-based failure marking, duplicate suppression within one process, and per-node reconnect delta calculation. It is not yet durable workload reconciliation or production multi-node execution.
+
+## Durable scheduler coordination
+
+`control_plane.durable_scheduler.DurableSchedulerStore` uses SQLite transactions for controller leases, monotonic controller epochs, workload leases, fencing checks, and dispatch records.
+
+- Use a file path for local persistence across process restarts.
+- The default `:memory:` database is intended for tests and development.
+- Live workload leases cannot be moved to another node by reacquiring them.
+- A dispatch record must match the active workload lease target.
+- Expired leases can be queried for recovery.
+
+This is a local coordination primitive, not distributed consensus, multi-host leader election, or proof of exactly-once remote execution. Agent-side fencing and workload-generation semantics still need to be designed and tested.
 
 ## AI integration boundary
 
-`intelligence.ai_advisor.AIAdvisor` is an optional advisory provider. It receives an incident and the deterministic root-cause analysis, and returns validated advisory evidence. It cannot record approvals, execute remediation, issue shell commands, or bypass the existing execution allow-list.
+`intelligence.ai_advisor.AIAdvisor` is optional advisory functionality. It receives incident and deterministic root-cause evidence. It cannot record approvals, execute remediation, issue shell commands, or bypass the execution allow-list.
 
-By default, AEGIS uses the deterministic local analysis and records the provider as `deterministic`. To enable an OpenAI-compatible advisory endpoint explicitly, configure:
+The default mode is deterministic and local. An external advisory endpoint is optional and must never become a control-plane availability dependency.
 
-```text
-AEGIS_AI_ENABLED=1
-AEGIS_AI_ENDPOINT=https://example.invalid/v1/advice
-AEGIS_AI_API_KEY=...
-AEGIS_AI_MODEL=aegis-advisor
-```
+## Current next engineering work
 
-If the provider is unavailable, malformed, or times out, AEGIS falls back to the deterministic result. This keeps the platform local-first and prevents AI availability from becoming a control-plane dependency.
+1. Replace in-memory credential and replay state with a durable, protected credential/replay design before production transport.
+2. Define node-agent command/acknowledgement contracts, including operation IDs, workload generations, controller fencing tokens, deadlines, and cancellation.
+3. Implement a node-side executor with an allow-listed workload lifecycle.
+4. Persist desired/actual workload state and make reconciliation restart-safe.
+5. Integrate persistent node state and scheduler state into a single startup/shutdown lifecycle.
+6. Add end-to-end tests for process restarts, duplicate delivery, partitions, stale controller epochs, and node reconnection.
 
-## Ownership and contracts
-
-`control_plane.contracts` defines `Command`, `Event`, `Query`, `ResourceRef`, `Ownership`, and `LifecycleStage`. The contracts are provider-neutral and versioned (`1.0`) so future HTTP, queue, AWS, or node-agent adapters can exchange the same logical messages.
-
-Resource ownership is explicit: `AEGIS`, `ADOPTED`, or `EXTERNAL`. The current local telemetry resources are externally observed unless they are explicitly adopted by a future provider adapter.
-
-## Current boundary
-
-The repository now has a real integration seam for the AI/intelligence layer, but it is not yet a fully autonomous recovery platform. Cloud provider adapters, persistent event storage, distributed node-agent command execution, verification policies, and production authentication remain subsequent increments. The safety posture is intentionally conservative: intelligence advises, authorization approves, and the existing execution engine controls action.
+Networking, storage, developer deployment workflows, provider adapters, and managed hosting remain in the integrated AEGIS v1 scope and will be built on these contracts.
