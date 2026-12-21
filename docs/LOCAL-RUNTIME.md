@@ -10,6 +10,8 @@ Status: implemented bootstrap for one local control-plane and one local OCI node
 - One or more existing directories reserved for application build contexts.
 - A high-entropy API bearer token (at least 32 characters).
 
+The runtime uses a private temporary directory under the data directory for short-lived secret env files and removes stale files older than one hour after it acquires the controller lease.
+
 The local runtime uses file-backed SQLite databases for desired/actual state, build records, scheduler leases, and the node command inbox.
 
 ## Start on Windows PowerShell
@@ -44,7 +46,7 @@ Optional environment variables:
 
 - AEGIS_API_PORT (default 8765)
 - AEGIS_OCI_RUNTIME (default docker)
-- AEGIS_CONTROLLER_ID (default aegis-local-{node_id})
+- AEGIS_CONTROLLER_ID (optional base name; runtime appends process and instance identifiers to prevent two local processes from sharing one controller identity)
 - AEGIS_LOG_LEVEL (default INFO)
 
 The API binds only to 127.0.0.1. The token is read from the environment and must not be committed to source control. The data directory is created with owner-only permissions where the operating system supports them.
