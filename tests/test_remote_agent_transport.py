@@ -11,6 +11,10 @@ from urllib.request import Request, urlopen
 
 from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, AcknowledgementStatus
 from control_plane.node_agent import NodeAgent
+from control_plane.outbox import OutboxDispatcher
+from control_plane.contracts import Ownership, ResourceRef
+from control_plane.state import DesiredState, ResourceState
+from control_plane.state_store import SQLiteStateRepository
 from control_plane.remote_agent_transport import (
     CommandEnvelopeSigner, NodeCommandHTTPClient, NodeCommandHTTPServer,
     NodeCommandReceiver, RemoteNodeInbox, SQLiteControllerFenceStore,
@@ -174,6 +178,61 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
                 sequences.close()
+
+    def test_outbox_dispatches_over_mtls_to_remote_node_agent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs=make_certs(directory)
+            server=NodeCommandHTTPServer(
+                self.receiver,host="127.0.0.1",port=0,
+                server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
+                client_ca=str(certs/"ca.crt"),
+            )
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            sequences=SQLiteSequenceStore(":memory:")
+            repository=SQLiteStateRepository(":memory:")
+            try:
+                repository.replace_desired(DesiredState(
+                    (ResourceState(
+                        ResourceRef("web","workload","local",Ownership.AEGIS,{"node_id":"node-a"}),
+                        {"generation":1},
+                    ),),scope="project-a",observed_at=NOW.isoformat(),
+                ))
+                host,port=server.address
+                client=NodeCommandHTTPClient(
+                    f"https://127.0.0.1:{port}",server_ca=str(certs/"ca.crt"),
+                    client_cert=str(certs/"client.crt"),client_key=str(certs/"client.key"),
+                )
+                remote=RemoteNodeInbox(
+                    node_id="node-a",client=client,credential=self.credential,
+                    sequence_store=sequences,
+                    controller_lease=lambda:("controller-a",4,LEASE),
+                    clock=lambda:NOW,
+                )
+                command=make_command()
+                repository.enqueue_commands(
+                    "project-a",expected_desired_revision=1,expected_actual_revision=0,
+                    commands=(command,),now=NOW,
+                )
+                dispatcher=OutboxDispatcher(
+                    repository,current_controller=lambda:("controller-a",4),clock=lambda:NOW
+                )
+                delivered=dispatcher.dispatch_once(
+                    "controller-worker",inbox_for_node=lambda node:remote
+                )
+                self.assertEqual(delivered[0].status,"DELIVERED")
+                self.assertEqual(repository.outbox_records()[0]["status"],"DELIVERED")
+                agent=NodeAgent(
+                    node_id="node-a",inbox=self.inbox,runtime=FakeRuntime(),
+                    current_controller=lambda:self.fence.current(now=NOW),
+                    desired_generation=lambda workload:1,clock=lambda:NOW,
+                )
+                self.assertEqual(agent.run_once()[0].status,AcknowledgementStatus.SUCCEEDED)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                sequences.close()
+                repository.close()
 
     def test_server_requires_https_on_client(self):
         with self.assertRaisesRegex(ValueError,"HTTPS"):
