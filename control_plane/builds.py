@@ -281,7 +281,7 @@ class BuildRepository:
     def mark_failed(
         self, build_id: str, error: str, *, worker_id: str, now: datetime
     ) -> BuildRecord:
-        safe_error = (error or "build failed")[:500]
+        safe_error = str(error or "build failed")[:500]
         with self._lock:
             cursor = self._db.execute(
                 """UPDATE builds SET status=?,error=?,completed_at=?,
