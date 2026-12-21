@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from typing import Any, Callable, Mapping, Optional, Protocol
+from .artifacts import ArtifactManifest
 from .agent_commands import (
     AcknowledgementStatus, AgentCommandAcknowledgement,
     AgentCommandInbox, AgentOperation,
@@ -698,7 +699,12 @@ class NodeAgent:
                         raise RuntimeExecutionError(
                             "workload requires an artifact bundle but this node has no artifact loader"
                         )
-                    self.artifact_loader(artifact_manifest)
+                    manifest = ArtifactManifest.from_dict(artifact_manifest)
+                    if manifest.artifact_id != payload.get("artifact_id"):
+                        raise RuntimeExecutionError(
+                            "artifact bundle image ID does not match the workload image"
+                        )
+                    self.artifact_loader(manifest.to_dict())
                 config = payload.get("config", {})
                 secret_refs = config.get("secret_refs", {}) if isinstance(config, Mapping) else {}
                 if secret_refs:
