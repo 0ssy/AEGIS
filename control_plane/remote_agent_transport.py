@@ -815,17 +815,17 @@ class NodeHeartbeatReceiver:
                 if item.resource.metadata.get("node_id") != heartbeat.node_id:
                     raise PermissionError("actual resource is not owned by reporting node")
             grouped[state.scope] = resources
+        inserted = self.repository.record_node_heartbeat(
+            heartbeat.node_id, sequence=envelope.sequence,
+            sent_at=sent_at.isoformat(), capabilities=heartbeat.capabilities,
+            health=heartbeat.health or {}, now=now,
+        )
         scopes = set(self.repository.list_scopes()) | set(grouped)
         for scope in sorted(scopes):
             self.repository.merge_actual_for_node(
                 scope, heartbeat.node_id, grouped.get(scope, ()),
                 observed_at=sent_at.isoformat(),
             )
-        inserted = self.repository.record_node_heartbeat(
-            heartbeat.node_id, sequence=envelope.sequence,
-            sent_at=sent_at.isoformat(), capabilities=heartbeat.capabilities,
-            health=heartbeat.health or {}, now=now,
-        )
         return HeartbeatReceipt(
             heartbeat.node_id, envelope.sequence, True, not inserted
         )
