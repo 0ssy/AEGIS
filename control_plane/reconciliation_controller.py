@@ -168,6 +168,11 @@ class ReconciliationController:
                 return self._plain(scope, drift, "BLOCKED", False, "changed spec requires a strictly newer workload generation")
             operation = AgentOperation.START_WORKLOAD
             generation, payload, reason = self._start_payload(drift.desired, resource, scope)
+        elif drift.kind == "NOT_READY":
+            return self._plain(
+                scope, drift, "WAIT_READINESS", False,
+                "workload is running but its required OCI healthcheck is not healthy",
+            )
         elif drift.kind == "UNHEALTHY":
             desired_generation = drift.desired.get("generation")
             generation = drift.actual.get("generation")
@@ -178,7 +183,7 @@ class ReconciliationController:
             ):
                 return self._plain(scope, drift, "BLOCKED", False, "unhealthy workload generation does not match desired generation")
             operation = AgentOperation.RESTART_WORKLOAD
-            reason = "stopped managed workload can be restarted after policy approval"
+            reason = "unhealthy managed workload can be restarted after policy approval"
         elif drift.kind == "UNEXPECTED":
             operation = AgentOperation.STOP_WORKLOAD
             generation = drift.actual.get("generation")
@@ -253,10 +258,16 @@ class ReconciliationController:
             return None, {}, "desired workload is missing immutable artifact or runtime"
         if runtime != "oci" or not isinstance(config, Mapping):
             return None, {}, "desired workload runtime or config is unsupported"
-        return generation, {
+        readiness_probe = spec.get("readiness_probe")
+        if readiness_probe is not None and readiness_probe != "oci_healthcheck":
+            return None, {}, "desired workload readiness_probe is unsupported"
+        payload = {
             "artifact_id": artifact_id, "runtime": runtime,
             "config": dict(config), "scope": scope,
-        }, "desired workload can be started"
+        }
+        if readiness_probe is not None:
+            payload["readiness_probe"] = readiness_probe
+        return generation, payload, "desired workload can be started"
 
     @staticmethod
     def _find_resource(target: ResourceRef, resources: tuple[ResourceState, ...]) -> Optional[ResourceState]:
