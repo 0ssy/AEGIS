@@ -18,6 +18,8 @@ AEGIS is actively under development. The repository contains working foundations
 - Anomaly detection, incident correlation, root-cause analysis, remediation planning, approval controls, and bounded execution.
 - A repository-native control plane with versioned commands, events, queries, resource ownership, desired/actual state, and deterministic drift classification.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
+- Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, and persisted acknowledgements.
+- A local single-worker node agent with execution-time fence/generation checks and a Docker CLI adapter for immutable local OCI images. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
 - File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
 - HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
 - Deterministic multi-node placement, in-memory node-local desired/actual workload tracking, and bounded dispatch orchestration.
@@ -26,11 +28,11 @@ AEGIS is actively under development. The repository contains working foundations
 
 ### Not yet implemented as production capabilities
 
-- A production node-agent daemon and remote workload execution runtime.
+- A production background node-agent daemon, remote command delivery, cross-process command claiming, and production workload execution lifecycle.
 - Distributed consensus or production multi-host scheduler failover.
 - Production credential issuance, rotation infrastructure, mutual TLS, and a network transport server.
 - Persistent workload desired/actual state and end-to-end control-plane-independent reconciliation.
-- Production container/build executors, application deployment, rollout, rollback, and artifact registry.
+- Production build executors, application deployment, rollout, rollback, artifact registry, image distribution, and runtime lifecycle reconciliation. The current Docker adapter is local-only and requires preloaded immutable images.
 - Service discovery, network policy enforcement, ingress, and provider-backed networking.
 - Persistent volume provisioning, backup, snapshots, and restoration adapters.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
@@ -79,7 +81,7 @@ The original telemetry and intelligence foundations remain part of the expanded 
 - `backend/` — ingestion, queueing, processing, and persistence.
 - `intelligence/` — anomaly detection, incident correlation, root-cause analysis, and advisory reasoning.
 - `remediation/` — remediation planning, approval, execution boundaries, and audit support.
-- `control_plane/` — contracts, orchestration, node identity, persistence, placement, secure message envelopes, and scheduler coordination.
+- `control_plane/` — contracts, orchestration, node identity, persistence, placement, secure message envelopes, scheduler coordination, command inbox, and local node-agent runtime.
 - `tests/` — regression and subsystem tests.
 - `docs/` — product definition, architecture, implementation plan, and integration boundaries.
 
@@ -134,6 +136,8 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Product definition and scope](docs/product/PRODUCT_DEFINITION_v0.1.md)
 - [AEGIS v1 implementation plan](docs/AEGIS-V1-IMPLEMENTATION-PLAN.md)
 - [Control-plane integration and security boundaries](docs/CONTROL-PLANE-INTEGRATION.md)
+- [Node-agent command contract](docs/AGENT-COMMAND-CONTRACT.md)
+- [Local node-agent execution and OCI runtime](docs/NODE-AGENT-EXECUTION.md)
 
 ## Non-negotiable engineering principles
 

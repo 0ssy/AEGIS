@@ -1,0 +1,229 @@
+"""Tests for the versioned node-agent command acceptance boundary."""
+
+from datetime import datetime, timedelta, timezone
+import tempfile
+import unittest
+from pathlib import Path
+
+from control_plane.agent_commands import (
+    AcknowledgementStatus,
+    AgentCommand,
+    AgentCommandInbox,
+    AgentCommandAcknowledgement,
+    AgentOperation,
+    CommandInboxFullError,
+    IdempotencyConflictError,
+)
+
+
+class TestAgentCommandInbox(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        self.inbox = AgentCommandInbox(
+            local_node_id="node-a", max_pending=10
+        )
+
+    def tearDown(self):
+        self.inbox.close()
+
+    def command(self, **overrides):
+        values = {
+            "target_node_id": "node-a",
+            "workload_id": "web",
+            "workload_generation": 1,
+            "operation": AgentOperation.START_WORKLOAD,
+            "controller_id": "controller-a",
+            "controller_epoch": 4,
+            "idempotency_key": "idem-1",
+            "correlation_id": "trace-1",
+            "issued_at": (self.now - timedelta(seconds=1)).isoformat(),
+            "deadline": (self.now + timedelta(seconds=30)).isoformat(),
+            "payload": {"artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci"},
+            "command_id": "command-1",
+        }
+        values.update(overrides)
+        return AgentCommand(**values)
+
+    def accept(self, command):
+        return self.inbox.accept(
+            command,
+            current_controller_id="controller-a",
+            current_controller_epoch=4,
+            now=self.now,
+        )
+
+    def test_acceptance_is_durable_and_returns_acceptance_not_execution(self):
+        result = self.accept(self.command())
+        self.assertTrue(result.accepted)
+        self.assertFalse(result.duplicate)
+        self.assertEqual(result.acknowledgement.status, AcknowledgementStatus.ACCEPTED)
+        self.assertIn("execution has not started", result.acknowledgement.detail)
+        self.assertEqual(self.inbox.get("command-1")["operation"], "START_WORKLOAD")
+
+    def test_same_command_retry_is_idempotent(self):
+        self.accept(self.command())
+        retry = self.accept(self.command())
+        self.assertTrue(retry.duplicate)
+        self.assertEqual(len(self.inbox.pending()), 1)
+
+    def test_accepted_command_retry_remains_idempotent_after_deadline(self):
+        command = self.command()
+        self.accept(command)
+        retry = self.inbox.accept(
+            command,
+            current_controller_id="controller-a",
+            current_controller_epoch=4,
+            now=self.now + timedelta(minutes=1),
+        )
+        self.assertTrue(retry.duplicate)
+
+    def test_reused_idempotency_key_with_changed_content_is_rejected(self):
+        self.accept(self.command())
+        changed = self.command(command_id="command-2", payload={
+            "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "runtime": "oci"
+        })
+        with self.assertRaises(IdempotencyConflictError):
+            self.accept(changed)
+
+    def test_reused_command_id_with_changed_content_is_rejected(self):
+        self.accept(self.command())
+        changed = self.command(workload_generation=2)
+        with self.assertRaises(IdempotencyConflictError):
+            self.accept(changed)
+
+    def test_wrong_target_node_is_rejected(self):
+        with self.assertRaises(PermissionError):
+            self.accept(self.command(target_node_id="node-b"))
+
+    def test_stale_controller_epoch_is_rejected(self):
+        with self.assertRaises(PermissionError):
+            self.accept(self.command(controller_epoch=3))
+
+    def test_expired_command_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.accept(self.command(deadline=(self.now - timedelta(seconds=1)).isoformat()))
+
+    def test_future_issued_at_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.accept(self.command(issued_at=(self.now + timedelta(minutes=2)).isoformat()))
+
+    def test_unsupported_runtime_and_arbitrary_shell_payload_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "allow-listed"):
+            self.accept(self.command(payload={"artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "shell"}))
+        with self.assertRaisesRegex(ValueError, "only config is optional"):
+            self.accept(self.command(payload={"command": "rm -rf /"}))
+
+    def test_start_config_rejects_executable_fields_and_accepts_declarative_limits(self):
+        with self.assertRaisesRegex(ValueError, "executable fields"):
+            self.accept(self.command(payload={
+                "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci",
+                "config": {"command": "sh -c 'unsafe'"},
+            }))
+        valid = self.command(
+            command_id="configured-1", idempotency_key="configured-idem",
+            payload={
+                "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "oci",
+                "config": {
+                    "env": {"APP_MODE": "production"},
+                    "cpu_millis": 500,
+                    "memory_mb": 256,
+                    "restart_policy": "on-failure",
+                },
+            },
+        )
+        self.assertTrue(self.accept(valid).accepted)
+
+    def test_stop_restart_inspect_do_not_accept_payloads(self):
+        for operation in (
+            AgentOperation.STOP_WORKLOAD,
+            AgentOperation.RESTART_WORKLOAD,
+            AgentOperation.INSPECT_WORKLOAD,
+        ):
+            command = self.command(
+                command_id=f"{operation.value}-1",
+                idempotency_key=f"{operation.value}-idem",
+                operation=operation,
+                payload={},
+            )
+            self.assertTrue(self.accept(command).accepted)
+
+    def test_inbox_capacity_fails_closed(self):
+        self.inbox.close()
+        self.inbox = AgentCommandInbox(local_node_id="node-a", max_pending=1)
+        self.accept(self.command())
+        with self.assertRaises(CommandInboxFullError):
+            self.accept(self.command(
+                command_id="command-2", idempotency_key="idem-2"
+            ))
+
+    def test_terminal_acknowledgement_releases_pending_capacity(self):
+        self.inbox.close()
+        self.inbox = AgentCommandInbox(local_node_id="node-a", max_pending=1)
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="web", workload_generation=1, controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+            detail="verified",
+        )
+        self.assertTrue(self.inbox.acknowledge(ack))
+        self.assertFalse(self.inbox.acknowledge(ack))
+        retry = self.accept(command)
+        self.assertTrue(retry.duplicate)
+        self.assertEqual(retry.acknowledgement.status, AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(self.inbox.pending(), ())
+        next_command = self.command(
+            command_id="command-2", idempotency_key="idem-2",
+            workload_id="worker",
+        )
+        self.assertTrue(self.accept(next_command).accepted)
+
+    def test_acknowledgement_must_match_command_identity(self):
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="different-workload", workload_generation=1,
+            controller_epoch=4, status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+        )
+        with self.assertRaises(PermissionError):
+            self.inbox.acknowledge(ack)
+
+    def test_acceptance_cannot_be_overwritten_by_terminal_ack(self):
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="web", workload_generation=1, controller_epoch=4,
+            status=AcknowledgementStatus.ACCEPTED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+        )
+        with self.assertRaises(ValueError):
+            self.inbox.acknowledge(ack)
+
+    def test_file_backed_inbox_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "commands.sqlite3")
+            first = AgentCommandInbox(path, local_node_id="node-a")
+            first.accept(
+                self.command(), current_controller_id="controller-a",
+                current_controller_epoch=4, now=self.now,
+            )
+            first.close()
+            second = AgentCommandInbox(path, local_node_id="node-a")
+            try:
+                duplicate = second.accept(
+                    self.command(), current_controller_id="controller-a",
+                    current_controller_epoch=4, now=self.now,
+                )
+                self.assertTrue(duplicate.duplicate)
+                self.assertEqual(len(second.pending()), 1)
+            finally:
+                second.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

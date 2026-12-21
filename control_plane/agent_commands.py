@@ -1,0 +1,460 @@
+"""Versioned, durable command acceptance for AEGIS node agents.
+
+This module defines a narrow control-plane-to-agent contract and a durable
+acceptance inbox. It deliberately does not execute workloads, invoke shells,
+or interpret arbitrary command strings. Execution is a separate capability.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone, timedelta
+from enum import Enum
+import hashlib
+import json
+import re
+import sqlite3
+from typing import Any, Mapping, Optional
+import uuid
+
+
+COMMAND_SCHEMA_VERSION = "1.0"
+
+
+class AgentOperation(str, Enum):
+    START_WORKLOAD = "START_WORKLOAD"
+    STOP_WORKLOAD = "STOP_WORKLOAD"
+    RESTART_WORKLOAD = "RESTART_WORKLOAD"
+    INSPECT_WORKLOAD = "INSPECT_WORKLOAD"
+
+
+class AcknowledgementStatus(str, Enum):
+    ACCEPTED = "ACCEPTED"
+    REJECTED = "REJECTED"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+
+@dataclass(frozen=True)
+class AgentCommand:
+    """Declarative instruction addressed to exactly one registered node."""
+
+    target_node_id: str
+    workload_id: str
+    workload_generation: int
+    operation: AgentOperation
+    controller_id: str
+    controller_epoch: int
+    idempotency_key: str
+    correlation_id: str
+    issued_at: str
+    deadline: str
+    payload: Mapping[str, Any] = field(default_factory=dict)
+    command_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    schema_version: str = COMMAND_SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class AgentCommandAcknowledgement:
+    """Agent evidence for command acceptance or a later execution outcome."""
+
+    command_id: str
+    node_id: str
+    workload_id: str
+    workload_generation: int
+    controller_epoch: int
+    status: AcknowledgementStatus
+    acknowledged_at: str
+    correlation_id: str
+    detail: Optional[str] = None
+    schema_version: str = COMMAND_SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class CommandAcceptance:
+    command_id: str
+    accepted: bool
+    duplicate: bool
+    accepted_at: str
+    acknowledgement: AgentCommandAcknowledgement
+
+
+class CommandInboxFullError(RuntimeError):
+    """Raised when the bounded inbox is full; commands are never silently lost."""
+
+
+class IdempotencyConflictError(ValueError):
+    """Raised when an existing idempotency identity is reused for new content."""
+
+
+class AgentCommandInbox:
+    """SQLite-backed, bounded inbox that validates before durable acceptance.
+
+    The caller must supply the current controller identity and epoch from its
+    trusted control-plane lease store. The inbox does not establish leadership
+    itself. A successful result means *accepted for later processing*, not
+    executed or successfully deployed.
+    """
+
+    def __init__(
+        self,
+        path: str = ":memory:",
+        *,
+        local_node_id: str,
+        max_pending: int = 10000,
+        max_clock_skew_seconds: int = 30,
+        timeout_seconds: float = 5.0,
+    ) -> None:
+        if not local_node_id.strip():
+            raise ValueError("local_node_id is required")
+        if max_pending < 1 or max_clock_skew_seconds < 0 or timeout_seconds <= 0:
+            raise ValueError("invalid inbox limits")
+        self.local_node_id = local_node_id
+        self.max_pending = max_pending
+        self.max_clock_skew_seconds = max_clock_skew_seconds
+        self.connection = sqlite3.connect(
+            path, timeout=timeout_seconds, isolation_level=None,
+            check_same_thread=False,
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA busy_timeout = 5000")
+        if path != ":memory:":
+            self.connection.execute("PRAGMA journal_mode = WAL")
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agent_command (
+                command_id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                workload_id TEXT NOT NULL,
+                workload_generation INTEGER NOT NULL,
+                controller_id TEXT NOT NULL,
+                controller_epoch INTEGER NOT NULL,
+                operation TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                schema_version TEXT NOT NULL DEFAULT '1.0',
+                issued_at TEXT NOT NULL DEFAULT '',
+                deadline TEXT NOT NULL DEFAULT '',
+                accepted_at TEXT NOT NULL,
+                correlation_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'ACCEPTED',
+                acknowledged_at TEXT,
+                ack_detail TEXT,
+                UNIQUE(node_id, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_command_node
+                ON agent_command(node_id, accepted_at);
+            """
+        )
+        # Additive migration keeps inbox files created by an earlier 1.0
+        # development build readable without discarding accepted commands.
+        columns = {
+            row["name"] for row in self.connection.execute(
+                "PRAGMA table_info(agent_command)"
+            ).fetchall()
+        }
+        for name, declaration in (
+            ("schema_version", "TEXT NOT NULL DEFAULT '1.0'"),
+            ("issued_at", "TEXT NOT NULL DEFAULT ''"),
+            ("deadline", "TEXT NOT NULL DEFAULT ''"),
+            ("correlation_id", "TEXT NOT NULL DEFAULT ''"),
+            ("status", "TEXT NOT NULL DEFAULT 'ACCEPTED'"),
+            ("acknowledged_at", "TEXT"),
+            ("ack_detail", "TEXT"),
+        ):
+            if name not in columns:
+                self.connection.execute(
+                    f"ALTER TABLE agent_command ADD COLUMN {name} {declaration}"
+                )
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def accept(
+        self,
+        command: AgentCommand,
+        *,
+        current_controller_id: str,
+        current_controller_epoch: int,
+        now: Optional[datetime] = None,
+    ) -> CommandAcceptance:
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        current = current.astimezone(timezone.utc)
+        self._validate(command, current)
+        if command.target_node_id != self.local_node_id:
+            raise PermissionError("command is addressed to a different node")
+        if (
+            command.controller_id != current_controller_id
+            or command.controller_epoch != current_controller_epoch
+        ):
+            raise PermissionError("command controller fence is stale or invalid")
+
+        fingerprint = self._fingerprint(command)
+        accepted_at = current.isoformat()
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            by_id = self.connection.execute(
+                "SELECT * FROM agent_command WHERE command_id = ?",
+                (command.command_id,),
+            ).fetchone()
+            by_key = self.connection.execute(
+                "SELECT * FROM agent_command WHERE node_id = ? AND idempotency_key = ?",
+                (command.target_node_id, command.idempotency_key),
+            ).fetchone()
+            existing = by_id or by_key
+            if existing is not None:
+                if existing["fingerprint"] != fingerprint:
+                    raise IdempotencyConflictError(
+                        "command identity was already used for different content"
+                    )
+                self.connection.execute("COMMIT")
+                return self._result(
+                    command, existing["accepted_at"], duplicate=True,
+                    status=AcknowledgementStatus(existing["status"]),
+                    acknowledged_at=existing["acknowledged_at"],
+                    detail=existing["ack_detail"],
+                )
+
+            deadline = self._timestamp(command.deadline, "deadline")
+            issued = self._timestamp(command.issued_at, "issued_at")
+            if deadline <= current:
+                raise ValueError("command deadline has expired")
+            if deadline <= issued:
+                raise ValueError("command deadline must follow issued_at")
+
+            pending = self.connection.execute(
+                "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
+                (self.local_node_id,),
+            ).fetchone()[0]
+            if int(pending) >= self.max_pending:
+                raise CommandInboxFullError("agent command inbox is full")
+
+            self.connection.execute(
+                """
+                INSERT INTO agent_command(
+                    command_id,node_id,idempotency_key,fingerprint,workload_id,
+                    workload_generation,controller_id,controller_epoch,operation,
+                    payload_json,schema_version,issued_at,deadline,accepted_at,correlation_id
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    command.command_id, command.target_node_id,
+                    command.idempotency_key, fingerprint, command.workload_id,
+                    command.workload_generation, command.controller_id,
+                    command.controller_epoch, command.operation.value,
+                    json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
+                    command.schema_version, command.issued_at, command.deadline,
+                    accepted_at, command.correlation_id,
+                ),
+            )
+            self.connection.execute("COMMIT")
+            return self._result(command, accepted_at, duplicate=False)
+        except Exception:
+            self.connection.execute("ROLLBACK")
+            raise
+
+    def get(self, command_id: str) -> Optional[dict[str, Any]]:
+        row = self.connection.execute(
+            "SELECT * FROM agent_command WHERE command_id = ?", (command_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result.pop("payload_json"))
+        return result
+
+    def acknowledge(self, acknowledgement: AgentCommandAcknowledgement) -> bool:
+        """Persist a terminal execution outcome; return False for an exact retry."""
+        if acknowledgement.schema_version != COMMAND_SCHEMA_VERSION:
+            raise ValueError("unsupported acknowledgement schema version")
+        if acknowledgement.status == AcknowledgementStatus.ACCEPTED:
+            raise ValueError("acceptance is recorded by accept(), not acknowledge()")
+        if not isinstance(acknowledgement.status, AcknowledgementStatus):
+            raise ValueError("acknowledgement status is not allow-listed")
+        if acknowledgement.node_id != self.local_node_id:
+            raise PermissionError("acknowledgement is addressed to a different node")
+        if not acknowledgement.command_id.strip():
+            raise ValueError("command_id is required")
+        stamp = self._timestamp(acknowledgement.acknowledged_at, "acknowledged_at")
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.connection.execute(
+                "SELECT * FROM agent_command WHERE command_id = ?",
+                (acknowledgement.command_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("acknowledgement references an unknown command")
+            expected = (
+                row["node_id"], row["workload_id"], int(row["workload_generation"]),
+                int(row["controller_epoch"]), row["correlation_id"],
+            )
+            received = (
+                acknowledgement.node_id, acknowledgement.workload_id,
+                acknowledgement.workload_generation, acknowledgement.controller_epoch,
+                acknowledgement.correlation_id,
+            )
+            if expected != received:
+                raise PermissionError("acknowledgement identity does not match the accepted command")
+            if row["status"] != AcknowledgementStatus.ACCEPTED.value:
+                same = (
+                    row["status"] == acknowledgement.status.value
+                    and row["acknowledged_at"] == stamp.isoformat()
+                    and row["ack_detail"] == acknowledgement.detail
+                )
+                if same:
+                    self.connection.execute("COMMIT")
+                    return False
+                raise ValueError("command already has a different terminal acknowledgement")
+            self.connection.execute(
+                "UPDATE agent_command SET status = ?, acknowledged_at = ?, ack_detail = ? WHERE command_id = ?",
+                (acknowledgement.status.value, stamp.isoformat(), acknowledgement.detail,
+                 acknowledgement.command_id),
+            )
+            self.connection.execute("COMMIT")
+            return True
+        except Exception:
+            self.connection.execute("ROLLBACK")
+            raise
+
+    def pending(self) -> tuple[dict[str, Any], ...]:
+        rows = self.connection.execute(
+            "SELECT command_id FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED' ORDER BY accepted_at, command_id",
+            (self.local_node_id,),
+        ).fetchall()
+        return tuple(item for row in rows if (item := self.get(row["command_id"])) is not None)
+
+    def _result(
+        self, command: AgentCommand, accepted_at: str, *, duplicate: bool,
+        status: AcknowledgementStatus = AcknowledgementStatus.ACCEPTED,
+        acknowledged_at: Optional[str] = None,
+        detail: Optional[str] = None,
+    ) -> CommandAcceptance:
+        acknowledgement = AgentCommandAcknowledgement(
+            command_id=command.command_id,
+            node_id=self.local_node_id,
+            workload_id=command.workload_id,
+            workload_generation=command.workload_generation,
+            controller_epoch=command.controller_epoch,
+            status=status,
+            acknowledged_at=acknowledged_at or accepted_at,
+            correlation_id=command.correlation_id,
+            detail=detail or (
+                "durably accepted; execution has not started"
+                if status == AcknowledgementStatus.ACCEPTED else None
+            ),
+        )
+        return CommandAcceptance(
+            command_id=command.command_id,
+            accepted=True,
+            duplicate=duplicate,
+            accepted_at=accepted_at,
+            acknowledgement=acknowledgement,
+        )
+
+    def _validate(self, command: AgentCommand, now: datetime) -> None:
+        if command.schema_version != COMMAND_SCHEMA_VERSION:
+            raise ValueError("unsupported agent command schema version")
+        required = (
+            "command_id", "target_node_id", "workload_id", "controller_id",
+            "idempotency_key", "correlation_id",
+        )
+        for name in required:
+            value = getattr(command, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        if not isinstance(command.operation, AgentOperation):
+            raise ValueError("operation is not allow-listed")
+        if command.workload_generation < 1 or command.controller_epoch < 1:
+            raise ValueError("workload_generation and controller_epoch must be positive")
+        issued = self._timestamp(command.issued_at, "issued_at")
+        deadline = self._timestamp(command.deadline, "deadline")
+        if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
+            raise ValueError("command issue time is too far in the future")
+        if not isinstance(command.payload, Mapping):
+            raise ValueError("command payload must be an object")
+        self._validate_payload(command.operation, command.payload)
+
+    @staticmethod
+    def _timestamp(value: str, field_name: str) -> datetime:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field_name} must be ISO-8601") from exc
+        if parsed.tzinfo is None:
+            raise ValueError(f"{field_name} must include a timezone")
+        return parsed.astimezone(timezone.utc)
+
+    @staticmethod
+    def _validate_payload(operation: AgentOperation, payload: Mapping[str, Any]) -> None:
+        if operation == AgentOperation.START_WORKLOAD:
+            allowed = {"artifact_id", "runtime", "config"}
+            required = {"artifact_id", "runtime"}
+            if not required.issubset(payload) or not set(payload).issubset(allowed):
+                raise ValueError("START_WORKLOAD requires artifact_id and runtime; only config is optional")
+            if not isinstance(payload["artifact_id"], str) or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", payload["artifact_id"]
+            ):
+                raise ValueError("artifact_id must be a sha256 OCI image ID")
+            if payload["runtime"] not in {"oci"}:
+                raise ValueError("runtime is not allow-listed")
+            if "config" in payload:
+                config = payload["config"]
+                if not isinstance(config, Mapping):
+                    raise ValueError("config must be an object")
+                allowed_config = {
+                    "env", "cpu_millis", "memory_mb",
+                    "restart_policy", "working_directory",
+                }
+                if not set(config).issubset(allowed_config):
+                    raise ValueError("config contains unsupported or executable fields")
+                if "env" in config:
+                    env = config["env"]
+                    if not isinstance(env, Mapping) or any(
+                        not isinstance(key, str) or not isinstance(value, str)
+                        for key, value in env.items()
+                    ):
+                        raise ValueError("config.env must map strings to strings")
+                for field_name in ("cpu_millis", "memory_mb"):
+                    if field_name in config and (
+                        not isinstance(config[field_name], int)
+                        or isinstance(config[field_name], bool)
+                        or config[field_name] < 1
+                    ):
+                        raise ValueError(f"config.{field_name} must be a positive integer")
+                if "restart_policy" in config and config["restart_policy"] not in {
+                    "never", "on-failure", "always"
+                }:
+                    raise ValueError("config.restart_policy is not allow-listed")
+                if "working_directory" in config and (
+                    not isinstance(config["working_directory"], str)
+                    or not config["working_directory"].startswith("/")
+                    or ".." in config["working_directory"].split("/")
+                ):
+                    raise ValueError("config.working_directory must be an absolute normalized path")
+                if len(json.dumps(config)) > 16384:
+                    raise ValueError("config exceeds the 16 KiB contract limit")
+        elif payload:
+            raise ValueError(f"{operation.value} does not accept a payload")
+
+    @staticmethod
+    def _fingerprint(command: AgentCommand) -> str:
+        body = {
+            "schema_version": command.schema_version,
+            "command_id": command.command_id,
+            "target_node_id": command.target_node_id,
+            "workload_id": command.workload_id,
+            "workload_generation": command.workload_generation,
+            "operation": command.operation.value,
+            "controller_id": command.controller_id,
+            "controller_epoch": command.controller_epoch,
+            "idempotency_key": command.idempotency_key,
+            "correlation_id": command.correlation_id,
+            "issued_at": command.issued_at,
+            "deadline": command.deadline,
+            "payload": dict(command.payload),
+        }
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
