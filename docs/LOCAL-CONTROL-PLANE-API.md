@@ -1,0 +1,61 @@
+# Local Control-Plane HTTP API
+
+Status: implemented as a loopback-only authenticated HTTP interface over the existing control-plane services. This is a local operator API, not an Internet-facing multi-tenant gateway.
+
+## Security boundary
+
+- The server accepts only loopback IP addresses. It refuses 0.0.0.0, LAN addresses, and public interfaces because this server does not terminate TLS.
+- Every control-plane route except GET /healthz requires a bearer token of at least 32 characters.
+- Tokens are compared using a constant-time comparison.
+- Request bodies are size-limited and must be JSON objects.
+- The handler does not log request headers or payloads and does not expose internal exception details.
+- State responses redact values under config.env.
+- The deployment endpoint rejects plaintext environment variables until AEGIS has a dedicated secret-reference and secret-delivery subsystem.
+- Build contexts and Dockerfiles are still validated by LocalOCIBuilder; the API does not add arbitrary shell or command execution.
+
+Do not expose this server directly to a network. For remote nodes, use the existing mutually authenticated agent transport; a future remote operator gateway must add TLS, identity, authorization scopes, rate limits, and audit policy.
+
+## Routes
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | /healthz | Process health; no authentication |
+| GET | /v1/scopes | List persisted project scopes |
+| GET | /v1/scopes/{scope} | Read desired/actual state, revisions, and drift |
+| POST | /v1/deployments | Build and submit a local deployment |
+
+The deployment request accepts scope, context_path, workload_id, node_id, generation, and config. Optional fields are dockerfile, build_id, and readiness_probe.
+
+The API deliberately rejects unknown fields and plaintext config.env. The deployment service continues to enforce local-node-only placement, generation monotonicity, explicit ownership, policy authorization, and controller fencing.
+
+A successful 202 means the node inbox accepted the deployment command; it does not mean the application is healthy or receiving traffic. Inspect the scope endpoint and node observations for actual state.
+
+## Embedding
+
+The HTTP server is dependency-injected so the application bootstrap owns database paths, node trust, controller leases, and authorization policy:
+
+```python
+import os
+from control_plane import AegisHTTPAPI
+
+api = AegisHTTPAPI(
+    repository=state_repository,
+    deployment_service=deployment_service,
+    bearer_token=os.environ["AEGIS_API_TOKEN"],
+    host="127.0.0.1",
+    port=8765,
+)
+try:
+    api.serve_forever()
+finally:
+    api.server_close()
+```
+
+Generate a high-entropy token and provide it through a secret manager or protected environment. Never commit it to source control.
+
+## Not included yet
+
+- No built-in process manager, executable CLI, browser dashboard, or production bootstrap profile.
+- No remote operator access, TLS listener, user accounts, RBAC, per-project API scopes, rate limiting, or API key rotation.
+- No secret-reference backend; plaintext environment values are intentionally blocked at this boundary.
+- No remote build contexts, remote artifact distribution, multi-node deployment, traffic routing, progressive rollout, or rollback.
