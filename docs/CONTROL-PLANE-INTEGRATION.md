@@ -35,8 +35,8 @@ The JSON store is a single-process local persistence foundation. It is not repli
 
 Important limitations:
 
-- The current credential provider is in-memory and intended for development/testing.
-- Replay protection is in-memory and does not survive process restart.
+- The current credential provider is in-memory and intended for development/testing. No production secret-at-rest/key-management adapter is included.
+- The default replay guard is in-memory. `SQLiteReplayGuard` can persist nonce/expiry records across process restarts when configured with a file-backed database.
 - HMAC envelopes do not provide confidentiality, mutual TLS, key distribution, or a socket/network server.
 - The transport does not execute remote commands.
 - Production key issuance, rotation, storage, transport security, and node-side authorization remain required work.
