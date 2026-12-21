@@ -24,6 +24,7 @@ from .secure_transport import (
     ReplayCacheFullError,
     ReplayGuard,
     SecureNodeAgentTransport,
+    SQLiteReplayGuard,
     SignedAgentEnvelope,
     new_credential,
 )
@@ -45,6 +46,6 @@ __all__ = [
     "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
     "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
-    "ResourceState", "SecureNodeAgentTransport", "SignedAgentEnvelope", "WorkloadLease",
+    "ResourceState", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
 ]
