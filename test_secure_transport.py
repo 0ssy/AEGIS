@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 from control_plane import (
@@ -12,6 +14,7 @@ from control_plane.secure_transport import (
     InMemoryCredentialProvider,
     ReplayCacheFullError,
     ReplayGuard,
+    SQLiteReplayGuard,
     SecureNodeAgentTransport,
     new_credential,
 )
@@ -99,6 +102,33 @@ class TestSecureNodeAgentTransport(unittest.TestCase):
             now=current,
         )
         self.assertEqual(set(guard._seen), {("node-1", "new")})
+
+    def test_sqlite_replay_guard_rejects_nonce_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "replay.sqlite3")
+            expiry = self.clock() + timedelta(minutes=5)
+            first = SQLiteReplayGuard(path)
+            first.accept("node-1", "persisted", expires_at=expiry, now=self.clock())
+            first.close()
+
+            reopened = SQLiteReplayGuard(path)
+            try:
+                with self.assertRaisesRegex(ValueError, "replayed"):
+                    reopened.accept(
+                        "node-1", "persisted",
+                        expires_at=expiry, now=self.clock(),
+                    )
+            finally:
+                reopened.close()
+
+    def test_sqlite_replay_guard_requires_expiry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guard = SQLiteReplayGuard(str(Path(directory) / "replay.sqlite3"))
+            try:
+                with self.assertRaisesRegex(ValueError, "require expires_at"):
+                    guard.accept("node-1", "nonce", now=self.clock())
+            finally:
+                guard.close()
 
     def test_credential_repr_does_not_expose_secret(self):
         self.assertNotIn(self.credential.secret.hex(), repr(self.credential))
