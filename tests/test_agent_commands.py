@@ -66,6 +66,17 @@ class TestAgentCommandInbox(unittest.TestCase):
         self.assertTrue(retry.duplicate)
         self.assertEqual(len(self.inbox.pending()), 1)
 
+    def test_accepted_command_retry_remains_idempotent_after_deadline(self):
+        command = self.command()
+        self.accept(command)
+        retry = self.inbox.accept(
+            command,
+            current_controller_id="controller-a",
+            current_controller_epoch=4,
+            now=self.now + timedelta(minutes=1),
+        )
+        self.assertTrue(retry.duplicate)
+
     def test_reused_idempotency_key_with_changed_content_is_rejected(self):
         self.accept(self.command())
         changed = self.command(command_id="command-2", payload={
