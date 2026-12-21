@@ -3,12 +3,16 @@ import unittest
 from pathlib import Path
 from datetime import datetime, timezone
 
+from control_plane import SQLiteStateRepository as PublicSQLiteStateRepository
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository, StateRevisionConflict
 
 
 class TestSQLiteStateRepository(unittest.TestCase):
+    def test_repository_is_exported_from_control_plane(self):
+        self.assertIs(PublicSQLiteStateRepository, SQLiteStateRepository)
+
     def setUp(self):
         self.now = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc).isoformat()
         self.repository = SQLiteStateRepository()
