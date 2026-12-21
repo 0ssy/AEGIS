@@ -30,6 +30,21 @@ The API deliberately rejects unknown fields and plaintext config.env. The deploy
 
 A successful 202 means the node inbox accepted the deployment command; it does not mean the application is healthy or receiving traffic. Inspect the scope endpoint and node observations for actual state.
 
+## Deployment network configuration
+
+The deployment config supports `network_mode` and `ports`:
+
+```json
+{
+  "network_mode": "project",
+  "ports": [
+    {"container_port": 8080, "host_port": 18080, "protocol": "tcp"}
+  ]
+}
+```
+
+Workloads default to `network_mode: isolated` (Docker network=none). Project mode creates an AEGIS-owned internal bridge network scoped to the project and node. Optional host port mappings are bound only to 127.0.0.1. Ports are rejected unless project networking is enabled. This does not expose services to the LAN or public Internet.
+
 ## Embedding
 
 The HTTP server is dependency-injected so the application bootstrap owns database paths, node trust, controller leases, and authorization policy:
