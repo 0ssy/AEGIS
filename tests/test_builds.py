@@ -96,6 +96,21 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertIn("outside configured allowed roots", record.error)
         self.assertEqual(self.runner.calls, [])
 
+    def test_windows_absolute_and_backslash_dockerfile_paths_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "safe path"):
+            self.request(dockerfile=r"..\\outside\\Dockerfile")
+        with self.assertRaisesRegex(ValueError, "safe path"):
+            self.request(dockerfile=r"C:\\outside\\Dockerfile")
+
+    def test_non_finite_builder_timeout_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "finite and positive"):
+            LocalOCIBuilder(
+                allowed_roots=(str(self.root),),
+                executable="/usr/bin/docker",
+                timeout_seconds=float("inf"),
+                runner=self.runner,
+            )
+
     def test_dockerfile_path_traversal_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "safe path"):
             self.request(dockerfile="../Dockerfile")
