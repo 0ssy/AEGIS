@@ -23,7 +23,7 @@ AEGIS is actively under development. The repository contains working foundations
 - A leader-elected local reconciliation service loop that renews controller leases, scans persisted scopes, stages fenced commands, and dispatches through the durable outbox; stopped managed workloads can be restarted under explicit policy.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
-- A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- A runnable self-hosted node-agent daemon with supervised polling, execution-time fence/generation checks, SQLite-backed command claims, durable acknowledgement retries, scheduled heartbeats, and a Docker CLI adapter for immutable local OCI images.
 - Mutually authenticated HTTPS command, execution-acknowledgement, and node-heartbeat channels with HMAC-signed envelopes, replay protection, persistent controller fencing, durable node-side acknowledgement retries, and per-node actual-state ingestion. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
 - File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
 - HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
@@ -148,6 +148,7 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Durable command outbox](docs/DURABLE-COMMAND-OUTBOX.md)
 - [Leader-elected reconciliation service](docs/RECONCILIATION-SERVICE.md)
 - [Remote node command transport](docs/REMOTE-NODE-TRANSPORT.md)
+- [Node-agent daemon deployment](docs/NODE-AGENT-DAEMON.md)
 
 ## Non-negotiable engineering principles
 
