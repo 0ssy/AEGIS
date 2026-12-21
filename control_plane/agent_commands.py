@@ -141,6 +141,9 @@ class AgentCommandInbox:
                 status TEXT NOT NULL DEFAULT 'ACCEPTED',
                 acknowledged_at TEXT,
                 ack_detail TEXT,
+                claimed_by TEXT,
+                claim_until TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(node_id, idempotency_key)
             );
             CREATE INDEX IF NOT EXISTS idx_agent_command_node
@@ -162,6 +165,9 @@ class AgentCommandInbox:
             ("status", "TEXT NOT NULL DEFAULT 'ACCEPTED'"),
             ("acknowledged_at", "TEXT"),
             ("ack_detail", "TEXT"),
+            ("claimed_by", "TEXT"),
+            ("claim_until", "TEXT"),
+            ("attempts", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in columns:
                 self.connection.execute(
@@ -213,9 +219,17 @@ class AgentCommandInbox:
                 self.connection.execute("COMMIT")
                 return self._result(
                     command, existing["accepted_at"], duplicate=True,
-                    status=AcknowledgementStatus(existing["status"]),
-                    acknowledged_at=existing["acknowledged_at"],
-                    detail=existing["ack_detail"],
+                    status=(
+                        AcknowledgementStatus.ACCEPTED
+                        if existing["status"] == "PROCESSING"
+                        else AcknowledgementStatus(existing["status"])
+                    ),
+                    acknowledged_at=existing["acknowledged_at"] or existing["accepted_at"],
+                    detail=(
+                        "command is already claimed for execution"
+                        if existing["status"] == "PROCESSING"
+                        else existing["ack_detail"]
+                    ),
                     correlation_id=existing["correlation_id"],
                 )
 
@@ -227,7 +241,7 @@ class AgentCommandInbox:
                 raise ValueError("command deadline must follow issued_at")
 
             pending = self.connection.execute(
-                "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
+                "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status IN ('ACCEPTED','PROCESSING')",
                 (self.local_node_id,),
             ).fetchone()[0]
             if int(pending) >= self.max_pending:
@@ -267,8 +281,13 @@ class AgentCommandInbox:
         result["payload"] = json.loads(result.pop("payload_json"))
         return result
 
-    def acknowledge(self, acknowledgement: AgentCommandAcknowledgement) -> bool:
-        """Persist a terminal execution outcome; return False for an exact retry."""
+    def acknowledge(
+        self,
+        acknowledgement: AgentCommandAcknowledgement,
+        *,
+        worker_id: Optional[str] = None,
+    ) -> bool:
+        """Persist a terminal outcome, requiring the live claim owner when claimed."""
         if acknowledgement.schema_version != COMMAND_SCHEMA_VERSION:
             raise ValueError("unsupported acknowledgement schema version")
         if acknowledgement.status == AcknowledgementStatus.ACCEPTED:
@@ -299,7 +318,11 @@ class AgentCommandInbox:
             )
             if expected != received:
                 raise PermissionError("acknowledgement identity does not match the accepted command")
-            if row["status"] != AcknowledgementStatus.ACCEPTED.value:
+            if row["status"] in {
+                AcknowledgementStatus.SUCCEEDED.value,
+                AcknowledgementStatus.FAILED.value,
+                AcknowledgementStatus.REJECTED.value,
+            }:
                 same = (
                     row["status"] == acknowledgement.status.value
                     and row["acknowledged_at"] == stamp.isoformat()
@@ -309,10 +332,26 @@ class AgentCommandInbox:
                     self.connection.execute("COMMIT")
                     return False
                 raise ValueError("command already has a different terminal acknowledgement")
+            if worker_id is None:
+                if row["status"] != "ACCEPTED":
+                    raise PermissionError("a live processing claim is required for this acknowledgement")
+            else:
+                if (
+                    row["status"] != "PROCESSING"
+                    or row["claimed_by"] != worker_id
+                    or row["claim_until"] is None
+                    or row["claim_until"] <= stamp.isoformat()
+                ):
+                    raise PermissionError("worker does not hold a live command claim")
             self.connection.execute(
-                "UPDATE agent_command SET status = ?, acknowledged_at = ?, ack_detail = ? WHERE command_id = ?",
-                (acknowledgement.status.value, stamp.isoformat(), acknowledgement.detail,
-                 acknowledgement.command_id),
+                """
+                UPDATE agent_command
+                SET status=?, acknowledged_at=?, ack_detail=?,
+                    claimed_by=NULL, claim_until=NULL
+                WHERE command_id=?
+                """,
+                (acknowledgement.status.value, stamp.isoformat(),
+                 acknowledgement.detail, acknowledgement.command_id),
             )
             self.connection.execute("COMMIT")
             return True
@@ -320,9 +359,63 @@ class AgentCommandInbox:
             self.connection.execute("ROLLBACK")
             raise
 
+    def claim_pending(
+        self,
+        worker_id: str,
+        *,
+        limit: int = 32,
+        lease_seconds: int = 300,
+        now: Optional[datetime] = None,
+    ) -> tuple[dict[str, Any], ...]:
+        """Atomically claim accepted or expired in-flight commands for one worker."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id is required")
+        if limit < 1 or lease_seconds < 1:
+            raise ValueError("limit and lease_seconds must be positive")
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        current = current.astimezone(timezone.utc)
+        current_text = current.isoformat()
+        lease_until = (current + timedelta(seconds=lease_seconds)).isoformat()
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            rows = self.connection.execute(
+                """
+                SELECT command_id FROM agent_command
+                WHERE node_id = ? AND (
+                    status = 'ACCEPTED'
+                    OR (status = 'PROCESSING' AND claim_until <= ?)
+                )
+                ORDER BY accepted_at, command_id LIMIT ?
+                """,
+                (self.local_node_id, current_text, limit),
+            ).fetchall()
+            claimed = []
+            for row in rows:
+                self.connection.execute(
+                    """
+                    UPDATE agent_command
+                    SET status='PROCESSING', claimed_by=?, claim_until=?, attempts=attempts+1
+                    WHERE command_id=?
+                    """,
+                    (worker_id, lease_until, row["command_id"]),
+                )
+                item = self.get(row["command_id"])
+                if item is not None:
+                    item["attempts"] = int(item["attempts"]) + 1
+                    item["claimed_by"] = worker_id
+                    item["claim_until"] = lease_until
+                    claimed.append(item)
+            self.connection.execute("COMMIT")
+            return tuple(claimed)
+        except Exception:
+            self.connection.execute("ROLLBACK")
+            raise
+
     def pending(self) -> tuple[dict[str, Any], ...]:
         rows = self.connection.execute(
-            "SELECT command_id FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED' ORDER BY accepted_at, command_id",
+            "SELECT command_id FROM agent_command WHERE node_id = ? AND status IN ('ACCEPTED','PROCESSING') ORDER BY accepted_at, command_id",
             (self.local_node_id,),
         ).fetchall()
         return tuple(item for row in rows if (item := self.get(row["command_id"])) is not None)
