@@ -321,7 +321,8 @@ class DockerCLIAdapter:
             if environment:
                 descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-")
                 try:
-                    os.fchmod(descriptor, 0o600)
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(descriptor, 0o600)
                     with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
                         for key, value in sorted(environment.items()):
                             handle.write(f"{key}={value}\n")
