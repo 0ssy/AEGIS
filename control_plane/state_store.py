@@ -133,6 +133,15 @@ class SQLiteStateRepository:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_ack_node_time
                 ON agent_acknowledgement(node_id, acknowledged_at);
+            CREATE TABLE IF NOT EXISTS node_heartbeat (
+                node_id TEXT PRIMARY KEY,
+                sequence INTEGER NOT NULL,
+                sent_at TEXT NOT NULL,
+                capabilities_json TEXT NOT NULL,
+                health_json TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                received_at TEXT NOT NULL
+            );
             """
         )
 
@@ -239,6 +248,122 @@ class SQLiteStateRepository:
             except Exception:
                 self._db.execute("ROLLBACK")
                 raise
+
+    def merge_actual_for_node(
+        self,
+        scope: str,
+        node_id: str,
+        resources: tuple[ResourceState, ...],
+        *,
+        observed_at: str,
+        max_retries: int = 3,
+    ) -> int:
+        """Replace one node's actual resources while preserving every other node."""
+        self._validate_scope(scope)
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id is required")
+        if not isinstance(resources, tuple):
+            raise ValueError("resources must be a tuple")
+        for item in resources:
+            if item.resource.metadata.get("node_id") != node_id:
+                raise ValueError("reported actual resource must identify its reporting node")
+        for attempt in range(max_retries):
+            snapshot = self.load_snapshot(scope)
+            preserved = tuple(
+                item for item in snapshot.actual.resources
+                if item.resource.metadata.get("node_id") != node_id
+            )
+            combined = preserved + resources
+            try:
+                return self.record_actual(
+                    ActualState(combined, scope=scope, observed_at=observed_at),
+                    expected_revision=snapshot.revision.actual_revision,
+                )
+            except StateRevisionConflict:
+                if attempt + 1 >= max_retries:
+                    raise
+        raise StateRevisionConflict("actual-state merge retries exhausted")
+
+    def record_node_heartbeat(
+        self,
+        node_id: str,
+        *,
+        sequence: int,
+        sent_at: str,
+        capabilities: tuple[str, ...] = (),
+        health: Optional[Mapping[str, Any]] = None,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id is required")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+            raise ValueError("heartbeat sequence must be a positive integer")
+        sent = self._timestamp(sent_at, "sent_at")
+        if not isinstance(capabilities, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in capabilities
+        ):
+            raise ValueError("capabilities must be a tuple of non-empty strings")
+        health_value = dict(health or {})
+        encoded_capabilities = json.dumps(capabilities, separators=(",", ":"))
+        encoded_health = json.dumps(health_value, sort_keys=True, separators=(",", ":"))
+        fingerprint = hashlib.sha256(
+            json.dumps({
+                "node_id": node_id, "sequence": sequence, "sent_at": sent,
+                "capabilities": encoded_capabilities, "health": encoded_health,
+            }, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        received = self._aware_now(now).isoformat()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._db.execute(
+                    "SELECT sequence,fingerprint FROM node_heartbeat WHERE node_id=?",
+                    (node_id,),
+                ).fetchone()
+                if existing is not None:
+                    previous_sequence = int(existing["sequence"])
+                    if sequence < previous_sequence:
+                        raise ValueError("stale heartbeat sequence")
+                    if sequence == previous_sequence:
+                        if existing["fingerprint"] != fingerprint:
+                            raise ValueError("heartbeat sequence reused with different content")
+                        self._db.execute("COMMIT")
+                        return False
+                self._db.execute(
+                    """
+                    INSERT INTO node_heartbeat(
+                        node_id,sequence,sent_at,capabilities_json,health_json,
+                        fingerprint,received_at
+                    ) VALUES(?,?,?,?,?,?,?)
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        sequence=excluded.sequence,sent_at=excluded.sent_at,
+                        capabilities_json=excluded.capabilities_json,
+                        health_json=excluded.health_json,
+                        fingerprint=excluded.fingerprint,received_at=excluded.received_at
+                    """,
+                    (
+                        node_id, sequence, sent, encoded_capabilities,
+                        encoded_health, fingerprint, received,
+                    ),
+                )
+                self._db.execute("COMMIT")
+                return True
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def node_heartbeats(self) -> tuple[dict[str, Any], ...]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM node_heartbeat ORDER BY node_id"
+            ).fetchall()
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["capabilities"] = json.loads(item.pop("capabilities_json"))
+                item["health"] = json.loads(item.pop("health_json"))
+                result.append(item)
+            return tuple(result)
 
     def load_snapshot(self, scope: str) -> PersistedStateSnapshot:
         self._validate_scope(scope)
