@@ -216,6 +216,16 @@ class DeploymentService:
         snapshot = self.repository.load_snapshot(request.build.scope)
         for item in snapshot.desired.resources:
             if (
+                item.resource.resource_id == request.workload_id
+                and not (
+                    item.resource.provider == "local"
+                    and item.resource.resource_type == "workload"
+                )
+            ):
+                raise DeploymentConflictError(
+                    "workload_id collides with another resource identity in this project"
+                )
+            if (
                 item.resource.provider == "local"
                 and item.resource.resource_type == "workload"
                 and item.resource.resource_id == request.workload_id
