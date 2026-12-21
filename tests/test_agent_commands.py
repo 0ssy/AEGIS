@@ -155,7 +155,7 @@ class TestAgentCommandInbox(unittest.TestCase):
         )
         self.assertTrue(self.accept(valid).accepted)
 
-    def test_stop_restart_inspect_do_not_accept_payloads(self):
+    def test_non_start_commands_accept_only_optional_scope_metadata(self):
         for operation in (
             AgentOperation.STOP_WORKLOAD,
             AgentOperation.RESTART_WORKLOAD,
@@ -165,9 +165,17 @@ class TestAgentCommandInbox(unittest.TestCase):
                 command_id=f"{operation.value}-1",
                 idempotency_key=f"{operation.value}-idem",
                 operation=operation,
-                payload={},
+                payload={"scope":"project-a"},
             )
             self.assertTrue(self.accept(command).accepted)
+            invalid = self.command(
+                command_id=f"{operation.value}-invalid",
+                idempotency_key=f"{operation.value}-invalid-idem",
+                operation=operation,
+                payload={"scope":"project-a","command":"unsafe"},
+            )
+            with self.assertRaisesRegex(ValueError,"optional non-empty scope"):
+                self.accept(invalid)
 
     def test_inbox_capacity_fails_closed(self):
         self.inbox.close()
