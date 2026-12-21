@@ -19,7 +19,7 @@ from .reconciliation_controller import ReconciliationBatch, ReconciliationContro
 from .reconciliation_service import ReconciliationCycleResult, ReconciliationService
 from .remote_agent_transport import (
     AcknowledgementEnvelopeSigner, AcknowledgementReceipt,
-    CommandEnvelopeSigner, ControlPlaneAcknowledgementHTTPServer,
+    CommandEnvelopeSigner, ControlPlaneAcknowledgementHTTPServer, ControlPlaneAgentHTTPServer,
     ControlPlaneHeartbeatHTTPServer, HeartbeatEnvelopeSigner, HeartbeatReceipt,
     NodeAcknowledgementHTTPClient, NodeAcknowledgementReceiver,
     NodeCommandHTTPClient, NodeCommandHTTPServer, NodeCommandReceiver,
@@ -75,7 +75,7 @@ __all__ = [
     "OutboxDispatcher", "ReconciliationBatch", "ReconciliationController",
     "ReconciliationDecision", "ReconciliationCycleResult", "ReconciliationService",
     "AcknowledgementEnvelopeSigner", "AcknowledgementReceipt",
-    "CommandEnvelopeSigner", "ControlPlaneAcknowledgementHTTPServer",
+    "CommandEnvelopeSigner", "ControlPlaneAcknowledgementHTTPServer", "ControlPlaneAgentHTTPServer",
     "NodeAcknowledgementHTTPClient", "NodeAcknowledgementReceiver",
     "SignedAcknowledgementEnvelope", "ControlPlaneHeartbeatHTTPServer",
     "HeartbeatEnvelopeSigner", "HeartbeatReceipt", "NodeHeartbeat",
