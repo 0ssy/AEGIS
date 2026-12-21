@@ -125,19 +125,33 @@ class DockerCLIAdapter:
         self._run(args)
         self._run(["start", name])
 
-    def stop(self, node_id: str, workload_id: str, generation: int) -> None:
+    def _owned(self, node_id: str, workload_id: str, generation: int):
         name = self._name(node_id, workload_id, generation)
-        if self._inspect(name) is not None:
+        item = self._inspect(name)
+        if item is None:
+            return name, None
+        labels = item.get("Config", {}).get("Labels") or {}
+        expected = {
+            "io.aegis.managed": "true", "io.aegis.node": node_id,
+            "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
+        }
+        if any(labels.get(key) != value for key, value in expected.items()):
+            raise RuntimeExecutionError("Refusing to operate on a container not owned by this workload")
+        return name, item
+
+    def stop(self, node_id: str, workload_id: str, generation: int) -> None:
+        name, item = self._owned(node_id, workload_id, generation)
+        if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
 
     def restart(self, node_id: str, workload_id: str, generation: int) -> None:
-        name = self._name(node_id, workload_id, generation)
-        if self._inspect(name) is None:
+        name, item = self._owned(node_id, workload_id, generation)
+        if item is None:
             raise RuntimeExecutionError("Workload does not exist")
         self._run(["restart", "--time", "10", name])
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
-        item = self._inspect(self._name(node_id, workload_id, generation))
+        _, item = self._owned(node_id, workload_id, generation)
         if item is None:
             return {"exists": False, "running": False}
         return {"exists": True, "running": bool(item.get("State", {}).get("Running")),
