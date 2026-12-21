@@ -36,6 +36,7 @@ def _environment_config():
         "node_id": node_id,
         "build_roots": roots,
         "api_token": token,
+        "secret_key": os.environ.get("AEGIS_SECRET_KEY") or None,
         "api_port": port,
         "oci_executable": os.environ.get("AEGIS_OCI_RUNTIME", "docker"),
         "controller_id": os.environ.get("AEGIS_CONTROLLER_ID") or None,

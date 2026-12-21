@@ -1,7 +1,11 @@
 import json
+import os
+import stat
+import tempfile
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import Mock
 
 from control_plane.agent_commands import (
@@ -92,6 +96,67 @@ class TestNodeAgent(unittest.TestCase):
         )
         result=agent.run_once()
         self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+
+    def test_node_resolves_project_secret_refs_only_at_execution_time(self):
+        refs={"DB_PASSWORD":{"secret_id":"secret-1","version":2}}
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":refs},
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            desired_generation_for_scope=lambda workload,scope:3,
+            secret_resolver=lambda scope,requested: {
+                "DB_PASSWORD":"resolved-secret"
+            },
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        execution_payload=self.runtime.calls[0][-1]
+        self.assertEqual(execution_payload["secret_values"],{
+            "DB_PASSWORD":"resolved-secret"
+        })
+        persisted=self.inbox.get("cmd-START_WORKLOAD")["payload"]
+        self.assertNotIn("secret_values",persisted)
+        self.assertNotIn("resolved-secret",json.dumps(persisted))
+
+    def test_secret_refs_fail_closed_without_node_secret_resolver(self):
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":{
+                "DB_PASSWORD":{"secret_id":"secret-1","version":1}
+            }},
+        })
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.FAILED)
+        self.assertEqual(self.runtime.calls,[])
+
+    def test_secret_resolver_rejects_multiline_environment_values(self):
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":{
+                "DB_PASSWORD":{"secret_id":"secret-1","version":1}
+            }},
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            secret_resolver=lambda scope,refs:{"DB_PASSWORD":"first\nsecond"},
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.FAILED)
         self.assertEqual(self.runtime.calls,[])
 
     def test_rechecks_desired_generation(self):
@@ -359,6 +424,71 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 },
             )
         self.assertEqual(self.runner.call_count,2)
+
+    def test_secret_values_use_short_lived_env_file_not_process_arguments(self):
+        calls=[]
+        secret="super-sensitive-runtime-value"
+        env_paths=[]
+        def runner(command,**kwargs):
+            calls.append(command)
+            if "create" in command:
+                index=command.index("--env-file")+1
+                env_path=command[index]
+                env_paths.append(env_path)
+                self.assertTrue(Path(env_path).exists())
+                self.assertEqual(Path(env_path).read_text(encoding="utf-8"),"DB_PASSWORD="+secret+"\n")
+                self.assertEqual(stat.S_IMODE(os.stat(env_path).st_mode),0o600)
+                self.assertNotIn(secret," ".join(command))
+            if command[1:3]==["container","inspect"]:
+                return subprocess.CompletedProcess(command,1,stdout="",stderr="no such object")
+            return subprocess.CompletedProcess(command,0,stdout="ok",stderr="")
+        with tempfile.TemporaryDirectory() as secret_dir:
+            adapter=DockerCLIAdapter(
+                executable="/usr/bin/docker",runner=runner,secret_tmp_dir=secret_dir
+            )
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+            {
+                "artifact_id":"sha256:"+"a"*64,
+                "runtime":"oci",
+                "config":{
+                    "secret_refs":{"DB_PASSWORD":{"secret_id":"secret-1","version":1}}
+                },
+                "secret_values":{"DB_PASSWORD":secret},
+            },
+        )
+            self.assertEqual(len(env_paths),1)
+            self.assertEqual(Path(env_paths[0]).parent,Path(secret_dir))
+            self.assertFalse(Path(env_paths[0]).exists())
+            create=next(command for command in calls if "create" in command)
+            self.assertIn("io.aegis.secret-refs=", " ".join(create))
+
+    def test_observed_state_never_contains_resolved_secret_values(self):
+        refs={"DB_PASSWORD":{"secret_id":"secret-1","version":2}}
+        item={
+            "Id":"container-id","Image":"sha256:"+"a"*64,
+            "Config":{
+                "Image":"sha256:"+"a"*64,
+                "Labels":{
+                    "io.aegis.managed":"true","io.aegis.node":"node-a",
+                    "io.aegis.scope":"project-a","io.aegis.workload":"web",
+                    "io.aegis.generation":"3",
+                    "io.aegis.secret-refs":json.dumps(refs,sort_keys=True,separators=(",",":")),
+                },
+                "Env":["DB_PASSWORD=do-not-persist","APP_MODE=production"],
+            },
+            "HostConfig":{"NetworkMode":"none","NanoCpus":1000000000,"Memory":536870912,
+                "RestartPolicy":{"Name":"no"},"PortBindings":{}},
+            "State":{"Running":True,"Status":"running"},
+        }
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout="container-id\n",stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr=""),
+        ]
+        actual=self.adapter.list_managed_workloads("node-a")[0]["spec"]["config"]
+        self.assertEqual(actual["secret_refs"],refs)
+        self.assertEqual(actual["env"],{"APP_MODE":"production"})
+        self.assertNotIn("do-not-persist",json.dumps(actual))
 
     def test_container_identity_isolated_by_project_scope(self):
         first=self.adapter._name("node-a","web",3,"project-a")

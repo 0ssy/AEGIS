@@ -7,6 +7,10 @@ from .deployment import (
 )
 from .http_api import APIError, AegisHTTPAPI
 from .local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
+from .secrets import (
+    SecretMetadata, SecretNotFoundError, SecretStoreError,
+    SecretVersionConflictError, SQLiteSecretStore,
+)
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -69,6 +73,8 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
+    "SecretVersionConflictError", "SQLiteSecretStore",
     "LocalControlPlaneRuntime", "LocalRuntimeError",
     "APIError", "AegisHTTPAPI",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",

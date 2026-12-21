@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -41,14 +43,29 @@ class DockerCLIAdapter:
     ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
     RESTART = {"never": "no", "on-failure": "on-failure", "always": "always"}
 
-    def __init__(self, executable: str = "docker", *, timeout_seconds: float = 30.0,
-                 runner: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+    def __init__(
+        self,
+        executable: str = "docker",
+        *,
+        timeout_seconds: float = 30.0,
+        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+        secret_tmp_dir: Optional[str] = None,
+    ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
             raise RuntimeExecutionError(f"OCI runtime executable not found: {executable}")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
+        if secret_tmp_dir is not None:
+            if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
+                raise ValueError("secret_tmp_dir must be a non-empty path")
+            os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(secret_tmp_dir, 0o700)
+            except OSError:
+                pass
+        self.secret_tmp_dir = secret_tmp_dir
 
     @staticmethod
     def _name(
@@ -216,6 +233,36 @@ class DockerCLIAdapter:
         }
         if scope is not None:
             labels["io.aegis.scope"] = scope
+        secret_refs = config.get("secret_refs", {})
+        secret_values = payload.get("secret_values", {})
+        if not isinstance(secret_refs, Mapping) or not isinstance(secret_values, Mapping):
+            raise ValueError("secret references and resolved values must be objects")
+        if set(secret_refs) != set(secret_values):
+            if secret_refs or secret_values:
+                raise ValueError("resolved secret values must exactly match declared secret references")
+        if any(
+            not isinstance(key, str) or not self.ENV_NAME.fullmatch(key)
+            for key in secret_refs
+        ):
+            raise ValueError("secret reference environment names are invalid")
+        if set(secret_refs).intersection(config.get("env", {})):
+            raise ValueError("an environment variable cannot have both plaintext and secret values")
+        for key, reference in secret_refs.items():
+            if (
+                not isinstance(reference, Mapping)
+                or set(reference) != {"secret_id", "version"}
+                or not isinstance(reference.get("secret_id"), str)
+                or not reference["secret_id"].strip()
+                or not isinstance(reference.get("version"), int)
+                or isinstance(reference.get("version"), bool)
+                or reference["version"] < 1
+            ):
+                raise ValueError("secret reference is malformed")
+        secret_refs_json = json.dumps(secret_refs, sort_keys=True, separators=(",", ":"))
+        if len(secret_refs_json) > 8192:
+            raise ValueError("secret reference metadata exceeds the supported size")
+        if secret_refs:
+            labels["io.aegis.secret-refs"] = secret_refs_json
         readiness_probe = payload.get("readiness_probe")
         if readiness_probe is not None:
             if readiness_probe != "oci_healthcheck":
@@ -268,12 +315,47 @@ class DockerCLIAdapter:
         env = config.get("env", {})
         if not isinstance(env, Mapping):
             raise ValueError("env must be an object")
-        for key, value in sorted(env.items()):
-            if not isinstance(key, str) or not self.ENV_NAME.fullmatch(key) or not isinstance(value, str):
-                raise ValueError("invalid environment variable")
-            args.extend(["--env", f"{key}={value}"])
+        environment = dict(env)
+        for key, value in secret_values.items():
+            if (
+                not isinstance(key, str) or not self.ENV_NAME.fullmatch(key)
+                or not isinstance(value, str)
+                or any(char in value for char in ("\x00", "\r", "\n"))
+            ):
+                raise ValueError("resolved secret environment values must be valid single-line strings")
+            environment[key] = value
+        for key, value in environment.items():
+            if (
+                not isinstance(key, str) or not self.ENV_NAME.fullmatch(key)
+                or not isinstance(value, str)
+                or any(char in value for char in ("\\x00", "\\r", "\\n"))
+            ):
+                raise ValueError("environment values must be valid single-line strings")
         args.append(image)
-        self._run(args)
+        env_file = None
+        try:
+            if environment:
+                descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-", dir=self.secret_tmp_dir)
+                try:
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(descriptor, 0o600)
+                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                        for key, value in sorted(environment.items()):
+                            handle.write(f"{key}={value}\n")
+                except Exception:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+                    raise
+                args.extend(["--env-file", env_file])
+            self._run(args)
+        finally:
+            if env_file is not None:
+                try:
+                    os.unlink(env_file)
+                except FileNotFoundError:
+                    pass
         self._run(["start", name])
 
     def _owned(
@@ -372,11 +454,20 @@ class DockerCLIAdapter:
             config = item.get("Config", {})
             health = state.get("Health") or {}
             host = item.get("HostConfig", {})
+            raw_secret_refs = labels.get("io.aegis.secret-refs", "{}")
+            try:
+                secret_refs = json.loads(raw_secret_refs)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeExecutionError("Malformed AEGIS secret-reference labels") from exc
+            if not isinstance(secret_refs, dict):
+                raise RuntimeExecutionError("Malformed AEGIS secret-reference labels")
             env = {}
             for entry in config.get("Env") or ():
                 if isinstance(entry, str) and "=" in entry:
                     key, value = entry.split("=", 1)
-                    env[key] = value
+                    # Never persist resolved secret values into observed state.
+                    if key not in secret_refs:
+                        env[key] = value
             restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
             restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
             network_value = host.get("NetworkMode", "none")
@@ -419,6 +510,8 @@ class DockerCLIAdapter:
                 "network_mode": network_mode,
                 "ports": actual_ports,
             }
+            if secret_refs:
+                actual_config["secret_refs"] = secret_refs
             if config.get("WorkingDir"):
                 actual_config["working_directory"] = config["WorkingDir"]
             running = bool(state.get("Running"))
@@ -457,6 +550,7 @@ class NodeAgent:
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
                  desired_generation_for_scope: Optional[Callable[[str, str], Optional[int]]] = None,
+                 secret_resolver: Optional[Callable[[str, Mapping[str, Any]], Mapping[str, str]]] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
                  claim_lease_seconds: int = 300,
@@ -468,9 +562,12 @@ class NodeAgent:
             raise ValueError("claim_lease_seconds must be a positive integer")
         if desired_generation_for_scope is not None and not callable(desired_generation_for_scope):
             raise ValueError("desired_generation_for_scope must be callable")
+        if secret_resolver is not None and not callable(secret_resolver):
+            raise ValueError("secret_resolver must be callable")
         self.current_controller = current_controller
         self.desired_generation = desired_generation
         self.desired_generation_for_scope = desired_generation_for_scope
+        self.secret_resolver = secret_resolver
         self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
@@ -590,11 +687,31 @@ class NodeAgent:
                     raise PermissionError("inspect command targets a future workload generation")
             args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
+                execution_payload = dict(payload)
+                config = payload.get("config", {})
+                secret_refs = config.get("secret_refs", {}) if isinstance(config, Mapping) else {}
+                if secret_refs:
+                    if not isinstance(scope, str) or self.secret_resolver is None:
+                        raise RuntimeExecutionError(
+                            "workload declares secret references but this node has no configured secret resolver"
+                        )
+                    secret_values = self.secret_resolver(scope, secret_refs)
+                    if not isinstance(secret_values, Mapping) or set(secret_values) != set(secret_refs):
+                        raise RuntimeExecutionError("secret resolver returned an incomplete environment mapping")
+                    for env_name, secret_value in secret_values.items():
+                        if (
+                            not isinstance(secret_value, str)
+                            or any(char in secret_value for char in ("\x00", "\r", "\n"))
+                        ):
+                            raise RuntimeExecutionError(
+                                "resolved environment secrets must be single-line strings without NUL bytes"
+                            )
+                    execution_payload["secret_values"] = dict(secret_values)
                 scoped_start = getattr(self.runtime, "start_scoped", None)
                 if isinstance(scope, str) and callable(scoped_start):
-                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, payload)
+                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, execution_payload)
                 else:
-                    self.runtime.start(*args, payload)
+                    self.runtime.start(*args, execution_payload)
             elif op == AgentOperation.STOP_WORKLOAD:
                 scoped_stop = getattr(self.runtime, "stop_scoped", None)
                 if isinstance(scope, str) and callable(scoped_stop):

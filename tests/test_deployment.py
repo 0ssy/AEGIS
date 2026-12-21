@@ -102,6 +102,56 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 config={"restart_policy":[]},
             )
 
+    def test_deployment_rejects_secret_refs_without_a_secret_store_before_build(self):
+        request=self.request(config={
+            "secret_refs":{"DATABASE_PASSWORD":{"secret_id":"secret-1","version":1}}
+        })
+        with self.assertRaisesRegex(DeploymentError,"no secret store"):
+            self.service.deploy(request)
+        self.assertEqual(self.runner.calls,[])
+        self.assertEqual(self.state_repository.load_snapshot("project-a").desired.resources,())
+
+    def test_deployment_validates_secret_refs_before_build(self):
+        calls=[]
+        service=DeploymentService(
+            build_service=self.build_service,repository=self.state_repository,
+            reconciliation=self.controller,local_node_id="node-a",
+            current_controller=lambda:("controller-a",3),
+            inbox_for_node=lambda node:self.inbox,clock=lambda:NOW,
+            secret_validator=lambda scope,refs:calls.append((scope,dict(refs))),
+        )
+        result=service.deploy(self.request(config={
+            "secret_refs":{"DATABASE_PASSWORD":{"secret_id":"secret-1","version":2}}
+        }))
+        self.assertEqual(result.status,DeploymentStatus.DISPATCHED)
+        self.assertEqual(calls[0][0],"project-a")
+        self.assertEqual(calls[0][1]["DATABASE_PASSWORD"]["version"],2)
+
+    def test_deployment_accepts_version_pinned_secret_references(self):
+        request=self.request(config={
+            "secret_refs":{
+                "DATABASE_PASSWORD":{"secret_id":"secret-123","version":2}
+            }
+        })
+        self.assertEqual(request.config["secret_refs"],{
+            "DATABASE_PASSWORD":{"secret_id":"secret-123","version":2}
+        })
+        self.assertNotIn("DATABASE_PASSWORD",request.config["env"])
+
+    def test_deployment_rejects_invalid_or_conflicting_secret_references(self):
+        invalid=[
+            {"secret_refs":{"bad/name":{"secret_id":"secret-1","version":1}}},
+            {"secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":0}}},
+            {"secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":True}}},
+            {
+                "env":{"PASSWORD":"plaintext"},
+                "secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":1}},
+            },
+        ]
+        for config in invalid:
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                self.request(config=config)
+
     def test_deployment_normalizes_isolated_network_defaults(self):
         request = self.request(config={"memory_mb":256})
         self.assertEqual(request.config["network_mode"],"isolated")

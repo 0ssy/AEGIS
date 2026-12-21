@@ -14,7 +14,7 @@ import json
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
 from .deployment import (
@@ -77,6 +77,7 @@ class AegisHTTPAPI:
         repository: SQLiteStateRepository,
         deployment_service: DeploymentService,
         bearer_token: str,
+        secret_store: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -95,6 +96,7 @@ class AegisHTTPAPI:
             raise ValueError("max_body_bytes must be at least 1024")
         self.repository = repository
         self.deployment_service = deployment_service
+        self.secret_store = secret_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -153,6 +155,40 @@ class AegisHTTPAPI:
                     self._send(401, {"error": "unauthorized"})
                     return
                 try:
+                    if path == "/v1/secrets":
+                        if api.secret_store is None:
+                            raise APIError(503, "project secret storage is not configured")
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        if method == "GET":
+                            scope_values = query.get("scope", [])
+                            if len(scope_values) != 1 or not scope_values[0]:
+                                raise APIError(400, "exactly one scope query parameter is required")
+                            metadata = api.secret_store.list_metadata(scope_values[0])
+                            self._send(200, {"secrets": [_json_value(item) for item in metadata]})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            if set(payload) != {"scope", "name", "value"}:
+                                raise APIError(400, "secret creation requires exactly scope, name, and value")
+                            try:
+                                metadata = api.secret_store.put(
+                                    payload["scope"], payload["name"], payload["value"]
+                                )
+                            except (KeyError, TypeError, ValueError) as exc:
+                                raise APIError(400, str(exc)) from exc
+                            self._send(201, {"secret": _json_value(metadata)})
+                            return
+                    if method == "DELETE" and path.startswith("/v1/secrets/"):
+                        if api.secret_store is None:
+                            raise APIError(503, "project secret storage is not configured")
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        scope_values = query.get("scope", [])
+                        secret_id = unquote(path[len("/v1/secrets/"):])
+                        if not secret_id or "/" in secret_id or len(scope_values) != 1 or not scope_values[0]:
+                            raise APIError(400, "secret ID and exactly one scope query parameter are required")
+                        deleted = api.secret_store.delete(scope_values[0], secret_id)
+                        self._send(200 if deleted else 404, {"deleted": deleted})
+                        return
                     if method == "GET" and path == "/v1/scopes":
                         self._send(200, {"scopes": list(api.repository.list_scopes())})
                         return
@@ -259,7 +295,7 @@ class AegisHTTPAPI:
                 self._send(405, {"error": "method not allowed"})
 
             def do_DELETE(self):
-                self._send(405, {"error": "method not allowed"})
+                self._dispatch("DELETE")
 
         self.server = ThreadingHTTPServer((host, port), Handler)
         # Do not abandon in-flight deployment handlers while their SQLite

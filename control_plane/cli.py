@@ -96,6 +96,31 @@ class AegisAPIClient:
     def inspect(self, scope: str):
         return self.request("GET", "/v1/scopes/" + quote(scope, safe=""))
 
+    def put_secret_file(self, scope: str, name: str, filename: str):
+        path = Path(filename)
+        try:
+            if path.stat().st_size > MAX_DEPLOYMENT_FILE_BYTES:
+                raise CLIError("secret file exceeds 64 KiB")
+            value = path.read_text(encoding="utf-8")
+        except CLIError:
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            raise CLIError(f"cannot read secret file: {exc}") from exc
+        return self.request(
+            "POST", "/v1/secrets",
+            {"scope": scope, "name": name, "value": value},
+        )
+
+    def list_secrets(self, scope: str):
+        return self.request("GET", "/v1/secrets?scope=" + quote(scope, safe=""))
+
+    def delete_secret(self, scope: str, secret_id: str):
+        return self.request(
+            "DELETE",
+            "/v1/secrets/" + quote(secret_id, safe="")
+            + "?scope=" + quote(scope, safe=""),
+        )
+
     def deploy_file(self, filename: str):
         path = Path(filename)
         try:
@@ -128,6 +153,15 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("scope")
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
+    secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
+    secret_put.add_argument("scope")
+    secret_put.add_argument("name")
+    secret_put.add_argument("value_file")
+    secret_list = sub.add_parser("secret-list", help="List project secret metadata")
+    secret_list.add_argument("scope")
+    secret_delete = sub.add_parser("secret-delete", help="Delete a project secret and all stored versions")
+    secret_delete.add_argument("scope")
+    secret_delete.add_argument("secret_id")
     return parser
 
 
@@ -142,8 +176,14 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.scopes()
         elif args.command == "inspect":
             status, result = client.inspect(args.scope)
-        else:
+        elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
+        elif args.command == "secret-put":
+            status, result = client.put_secret_file(args.scope, args.name, args.value_file)
+        elif args.command == "secret-list":
+            status, result = client.list_secrets(args.scope)
+        else:
+            status, result = client.delete_secret(args.scope, args.secret_id)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if status < 400 else 1
     except CLIError as exc:

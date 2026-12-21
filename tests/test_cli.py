@@ -65,6 +65,36 @@ class TestAegisCLIClient(unittest.TestCase):
         client.inspect("team/project")
         self.assertTrue(opener.call_args.args[0].full_url.endswith("/v1/scopes/team%2Fproject"))
 
+    def test_secret_put_reads_value_from_file_and_posts_structured_request(self):
+        opener=Mock(return_value=FakeResponse(b'{"secret":{"version":1}}'))
+        client=AegisAPIClient(
+            "http://127.0.0.1:8765",token="secret-token",opener=opener
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"secret.txt"
+            path.write_text("sensitive-value",encoding="utf-8")
+            status,result=client.put_secret_file("project-a","db-password",str(path))
+        self.assertEqual(status,200)
+        request=opener.call_args.args[0]
+        self.assertEqual(request.method,"POST")
+        self.assertEqual(json.loads(request.data)["value"],"sensitive-value")
+
+    def test_secret_list_and_delete_url_encode_project_and_secret_ids(self):
+        opener=Mock(return_value=FakeResponse())
+        client=AegisAPIClient(
+            "http://127.0.0.1:8765",token="secret-token",opener=opener
+        )
+        client.list_secrets("team/project")
+        self.assertTrue(opener.call_args.args[0].full_url.endswith(
+            "/v1/secrets?scope=team%2Fproject"
+        ))
+        client.delete_secret("team/project","secret/id")
+        request=opener.call_args.args[0]
+        self.assertEqual(request.method,"DELETE")
+        self.assertTrue(request.full_url.endswith(
+            "/v1/secrets/secret%2Fid?scope=team%2Fproject"
+        ))
+
     def test_deployment_file_must_be_json_object(self):
         opener=Mock(return_value=FakeResponse())
         client=AegisAPIClient(

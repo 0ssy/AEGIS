@@ -1,7 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 import tempfile
+import time
 import threading
 import unittest
+
+from cryptography.fernet import Fernet
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -57,6 +61,28 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             self.assertEqual(response.status,200)
             self.assertIn(b'"status":"ok"',response.read())
 
+    def test_two_local_runtimes_cannot_share_one_controller_identity(self):
+        self.runtime.start()
+        second=LocalControlPlaneRuntime(
+            data_dir=str(self.root/"state"),
+            node_id="node-local",
+            build_roots=(str(self.root),),
+            api_token="test-token-"+"x"*40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+        )
+        try:
+            self.assertNotEqual(self.runtime.controller_id,second.controller_id)
+            with self.assertRaises(Exception):
+                second.start()
+        finally:
+            second.close()
+        self.assertEqual(
+            self.runtime.reconciliation_service.current_lease()[0],
+            self.runtime.controller_id,
+        )
+
     def test_scope_aware_generation_resolver_reads_only_requested_project(self):
         self.runtime.start()
         for scope,generation in (("project-a",2),("project-b",7)):
@@ -71,6 +97,46 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.assertEqual(resolver("web","project-a"),2)
         self.assertEqual(resolver("web","project-b"),7)
         self.assertIsNone(resolver("missing","project-a"))
+
+    def test_optional_encrypted_secret_store_is_wired_to_node_agent(self):
+        runtime=LocalControlPlaneRuntime(
+            data_dir=str(self.root/"secret-runtime"),
+            node_id="node-secrets",
+            build_roots=(str(self.root),),
+            api_token="test-token-"+"x"*40,
+            secret_key=Fernet.generate_key().decode("ascii"),
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+        )
+        try:
+            metadata=runtime.secret_store.put("project-a","db-password","encrypted-value")
+            self.assertEqual(
+                runtime.node_agent.secret_resolver(
+                    "project-a",{"DB_PASSWORD":{
+                        "secret_id":metadata.secret_id,"version":metadata.version
+                    }}
+                ),
+                {"DB_PASSWORD":"encrypted-value"},
+            )
+            self.assertIs(runtime.api.secret_store,runtime.secret_store)
+        finally:
+            runtime.close()
+
+    def test_startup_cleanup_removes_only_old_secret_temp_files(self):
+        temp_dir=Path(self.runtime.secret_tmp_dir)
+        temp_dir.mkdir(parents=True,exist_ok=True)
+        stale=temp_dir/"aegis-env-stale"
+        fresh=temp_dir/"aegis-env-fresh"
+        unrelated=temp_dir/"notes.txt"
+        for path in (stale,fresh,unrelated):
+            path.write_text("temporary",encoding="utf-8")
+        old=time.time()-7200
+        os.utime(stale,(old,old))
+        self.runtime._cleanup_stale_secret_env_files()
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertTrue(unrelated.exists())
 
     def test_runtime_refuses_remote_command_delivery(self):
         with self.assertRaisesRegex(LocalRuntimeError,"remote node"):

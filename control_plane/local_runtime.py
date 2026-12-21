@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import threading
+import time
+import uuid
 from typing import Any, Callable, Optional
 
 from .agent_commands import AgentCommandInbox
@@ -23,6 +25,7 @@ from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
 from .state_store import SQLiteStateRepository
+from .secrets import SQLiteSecretStore
 
 
 class LocalRuntimeError(RuntimeError):
@@ -39,6 +42,7 @@ class LocalControlPlaneRuntime:
         node_id: str,
         build_roots: tuple[str, ...],
         api_token: str,
+        secret_key: Optional[str] = None,
         api_port: int = 8765,
         oci_executable: str = "docker",
         builder: Any = None,
@@ -59,7 +63,10 @@ class LocalControlPlaneRuntime:
         if not callable(clock):
             raise ValueError("clock must be callable")
         self.node_id = node_id
-        self.controller_id = controller_id or f"aegis-local-{node_id}"
+        controller_name = controller_id or f"aegis-local-{node_id}"
+        # Each runtime instance gets a distinct controller identity, even when
+        # two processes or test instances target the same local node.
+        self.controller_id = f"{controller_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -73,11 +80,17 @@ class LocalControlPlaneRuntime:
         self.inbox = AgentCommandInbox(
             str(self.data_dir / "node-inbox.sqlite"), local_node_id=node_id
         )
+        self.secret_store = (
+            SQLiteSecretStore(str(self.data_dir / "secrets.sqlite"), secret_key)
+            if secret_key else None
+        )
         self.builder = builder or LocalOCIBuilder(
             allowed_roots=build_roots, executable=oci_executable
         )
+        self.secret_tmp_dir = str(self.data_dir / "tmp")
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
-            executable=oci_executable
+            executable=oci_executable,
+            secret_tmp_dir=self.secret_tmp_dir,
         )
         self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
 
@@ -126,6 +139,25 @@ class LocalControlPlaneRuntime:
                 raise LocalRuntimeError("desired workload has an invalid generation")
             return generation
 
+        def resolve_secrets(scope: str, references):
+            if self.secret_store is None:
+                raise LocalRuntimeError("project secrets are not configured on this node")
+            return {
+                env_name: self.secret_store.resolve(
+                    scope, reference["secret_id"], reference["version"]
+                )
+                for env_name, reference in references.items()
+            }
+
+        def validate_secret_refs(scope: str, references):
+            if self.secret_store is None:
+                raise LocalRuntimeError("project secrets are not configured on this node")
+            for reference in references.values():
+                if not self.secret_store.has_version(
+                    scope, reference["secret_id"], reference["version"]
+                ):
+                    raise LocalRuntimeError("referenced project secret version does not exist")
+
         self.node_agent = NodeAgent(
             node_id=node_id,
             inbox=self.inbox,
@@ -133,6 +165,7 @@ class LocalControlPlaneRuntime:
             current_controller=current_controller,
             desired_generation=lambda workload_id: None,
             desired_generation_for_scope=desired_generation,
+            secret_resolver=resolve_secrets if self.secret_store is not None else None,
             acknowledgement_sink=self.repository.record_agent_acknowledgement,
             clock=clock,
         )
@@ -156,11 +189,13 @@ class LocalControlPlaneRuntime:
             current_controller=current_controller,
             inbox_for_node=self._inbox_for_node,
             clock=clock,
+            secret_validator=validate_secret_refs if self.secret_store is not None else None,
         )
         self.api = AegisHTTPAPI(
             repository=self.repository,
             deployment_service=self.deployment_service,
             bearer_token=api_token,
+            secret_store=self.secret_store,
             host="127.0.0.1",
             port=api_port,
         )
@@ -193,6 +228,24 @@ class LocalControlPlaneRuntime:
                 observed_at=heartbeat.sent_at,
             )
 
+    def _cleanup_stale_secret_env_files(self) -> None:
+        if not os.path.isdir(self.secret_tmp_dir):
+            return
+        cutoff = time.time() - 3600
+        try:
+            for entry in os.scandir(self.secret_tmp_dir):
+                if (
+                    entry.name.startswith("aegis-env-")
+                    and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff
+                ):
+                    try:
+                        os.unlink(entry.path)
+                    except FileNotFoundError:
+                        pass
+        except OSError as exc:
+            self._report("secret-temp-cleanup", exc)
+
     def _report(self, component: str, exc: Exception) -> None:
         # Keep background threads alive; an optional caller callback receives
         # structured component/error information for its own logging system.
@@ -215,6 +268,7 @@ class LocalControlPlaneRuntime:
                 return
             # Acquire the controller lease before exposing deployment routes.
             self.reconciliation_service.run_once()
+            self._cleanup_stale_secret_env_files()
             self._threads = [
                 threading.Thread(
                     target=self.node_agent_service.run_forever,
@@ -270,6 +324,8 @@ class LocalControlPlaneRuntime:
                 )
             self.api.server_close()
             self.inbox.close()
+            if self.secret_store is not None:
+                self.secret_store.close()
             self.scheduler.close()
             self.build_repository.close()
             self.repository.close()

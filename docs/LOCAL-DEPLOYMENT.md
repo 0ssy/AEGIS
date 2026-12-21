@@ -62,6 +62,33 @@ result = deployment.deploy(DeploymentRequest(
 
 The deployment API returns the build record, desired revision, reconciliation decision, and outbox delivery evidence. A DISPATCHED result means the node inbox accepted the command; it does not mean the application is ready. Readiness is established by a later heartbeat and OCI healthcheck observation.
 
+## Project-scoped secret references
+
+The encrypted secret store is enabled when the local runtime has a persistent `AEGIS_SECRET_KEY`. Create or rotate a secret through the API or CLI; the returned metadata includes a stable secret ID and version, never the value.
+
+A workload references an exact version:
+
+```json
+{
+  "secret_refs": {
+    "DATABASE_PASSWORD": {
+      "secret_id": "secret-id",
+      "version": 2
+    }
+  }
+}
+```
+
+- Secret values are encrypted with Fernet before SQLite persistence. The encryption key is external to the database and must be backed up separately.
+- Secret references are scoped to the deployment project and pin an exact version. Rotation creates a new version; deploying the new version requires a higher workload generation.
+- The deployment service validates that every referenced secret version exists in the project before starting the image build or changing desired state. The node agent resolves it again at execution time.
+- Secret values are resolved on the target node immediately before container creation. They are not written to the durable command outbox or AEGIS actual-state records.
+- The Docker adapter writes environment values to a short-lived owner-only env file, passes only its path to the Docker CLI, and removes the file after container creation.
+- Docker still stores environment values in container metadata. A host administrator with Docker daemon access can inspect them; this mechanism is encrypted-at-rest storage plus safer local handoff, not a hardware-backed secret isolation boundary.
+- Environment secret values must be single-line strings. Multiline/file-mounted secrets are not supported.
+- Deleting a secret removes its versions; a later container recreation referencing a deleted version fails closed. Existing running containers are not automatically restarted.
+- Secret key rotation, remote-node secret replication, external KMS integration, and secret mounts are not implemented.
+
 ## Local project networking
 
 Workloads are network-isolated by default. The normalized deployment config accepts:

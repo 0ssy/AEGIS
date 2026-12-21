@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
+import re
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
@@ -66,7 +67,7 @@ class DeploymentRequest:
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy",
-            "working_directory", "network_mode", "ports",
+            "working_directory", "network_mode", "ports", "secret_refs",
         }
         config = dict(self.config)
         if not set(config).issubset(allowed):
@@ -134,6 +135,32 @@ class DeploymentRequest:
             })
         if normalized_ports and network_mode != "project":
             raise ValueError("config.ports requires network_mode=project")
+        secret_refs = config.get("secret_refs", {})
+        if not isinstance(secret_refs, Mapping):
+            raise ValueError("config.secret_refs must map environment names to secret references")
+        normalized_secret_refs = {}
+        for env_name, reference in secret_refs.items():
+            if not isinstance(env_name, str) or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", env_name
+            ):
+                raise ValueError("config.secret_refs contains an invalid environment name")
+            if env_name in config.get("env", {}):
+                raise ValueError("an environment name cannot have both a plaintext value and a secret reference")
+            if (
+                not isinstance(reference, Mapping)
+                or set(reference) != {"secret_id", "version"}
+                or not isinstance(reference.get("secret_id"), str)
+                or not reference["secret_id"].strip()
+                or len(reference["secret_id"]) > 128
+                or not isinstance(reference.get("version"), int)
+                or isinstance(reference.get("version"), bool)
+                or reference["version"] < 1
+            ):
+                raise ValueError("each secret reference requires secret_id and positive version")
+            normalized_secret_refs[env_name] = {
+                "secret_id": reference["secret_id"],
+                "version": reference["version"],
+            }
         # Persist explicit defaults so desired and observed runtime specs compare
         # deterministically during reconciliation.
         normalized = {
@@ -144,6 +171,8 @@ class DeploymentRequest:
             "network_mode": network_mode,
             "ports": normalized_ports,
         }
+        if normalized_secret_refs:
+            normalized["secret_refs"] = normalized_secret_refs
         if "working_directory" in config:
             normalized["working_directory"] = config["working_directory"]
         object.__setattr__(self, "config", normalized)
@@ -173,6 +202,7 @@ class DeploymentService:
         inbox_for_node: Callable[[str], AgentCommandInbox],
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_state_retries: int = 3,
+        secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -193,7 +223,10 @@ class DeploymentService:
         self.current_controller = current_controller
         self.inbox_for_node = inbox_for_node
         self.clock = clock
+        if secret_validator is not None and not callable(secret_validator):
+            raise ValueError("secret_validator must be callable")
         self.max_state_retries = max_state_retries
+        self.secret_validator = secret_validator
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -210,6 +243,18 @@ class DeploymentService:
             or controller_epoch < 1
         ):
             raise DeploymentError("deployment requires a valid active controller identity and epoch")
+        secret_refs = request.config.get("secret_refs", {})
+        if secret_refs:
+            if self.secret_validator is None:
+                raise DeploymentError(
+                    "deployment references project secrets but no secret store is configured"
+                )
+            try:
+                self.secret_validator(request.build.scope, secret_refs)
+            except Exception as exc:
+                raise DeploymentError(
+                    "deployment references a missing or unavailable project secret version"
+                ) from exc
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             return DeploymentResult(

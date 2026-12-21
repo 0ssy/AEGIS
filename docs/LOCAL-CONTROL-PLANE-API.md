@@ -26,6 +26,28 @@ Do not expose this server directly to a network. For remote nodes, use the exist
 
 The deployment request accepts scope, context_path, workload_id, node_id, generation, and config. Optional fields are dockerfile, build_id, and readiness_probe.
 
+## Encrypted project secrets
+
+Secret endpoints are enabled only when the local runtime is started with `AEGIS_SECRET_KEY`. The key must be a Fernet key generated out-of-band and kept separately from the SQLite data directory.
+
+Create or rotate a secret by sending a JSON object containing `scope`, `name`, and `value`. The response returns only secret metadata and a version number; the value is never returned. Listing returns metadata only. Deletion removes the secret and its stored versions.
+
+Deployment config may refer to a pinned version:
+
+```json
+{
+  "secret_refs": {
+    "DATABASE_PASSWORD": {
+      "secret_id": "secret-id-from-secret-put",
+      "version": 1
+    }
+  }
+}
+```
+
+Secret values are encrypted before SQLite persistence. The node agent resolves the exact project-scoped version immediately before creating a workload. Values are not put in the command outbox or AEGIS actual-state records. The Docker daemon still stores container environment values in its container metadata; administrators with access to the daemon can inspect them. This is not equivalent to an isolated hardware-backed secret facility.
+
+
 The API deliberately rejects unknown fields and plaintext config.env. The deployment service continues to enforce local-node-only placement, generation monotonicity, explicit ownership, policy authorization, and controller fencing.
 
 A successful 202 means the node inbox accepted the deployment command; it does not mean the application is healthy or receiving traffic. Inspect the scope endpoint and node observations for actual state.
@@ -79,6 +101,9 @@ python -m control_plane.cli health
 python -m control_plane.cli scopes
 python -m control_plane.cli inspect project-alpha
 python -m control_plane.cli deploy .\\deployment.json
+python -m control_plane.cli secret-put project-alpha DATABASE_PASSWORD .\\database-password.txt
+python -m control_plane.cli secret-list project-alpha
+python -m control_plane.cli secret-delete project-alpha <secret-id>
 ```
 
 The CLI never accepts the bearer token as a command-line argument, restricts unencrypted HTTP to loopback, supports HTTPS for a future TLS gateway, URL-encodes scope names, and limits deployment request files to 64 KiB. It sends only structured JSON deployment requests; arbitrary shell commands are not supported.
