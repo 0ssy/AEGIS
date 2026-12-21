@@ -173,6 +173,26 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertEqual(first[0].lease_owner, "worker-a")
         self.assertEqual(second, ())
 
+    def test_build_claim_is_exclusive_across_repository_connections(self):
+        path = str(self.root / "shared-builds.sqlite")
+        first_repository = BuildRepository(path)
+        second_repository = BuildRepository(path)
+        try:
+            first_repository.create(self.request(), now=NOW)
+            first_claim = first_repository.claim_pending(
+                "worker-a", now=NOW, lease_seconds=30, limit=1
+            )
+            second_claim = second_repository.claim_pending(
+                "worker-b", now=NOW + timedelta(seconds=1),
+                lease_seconds=30, limit=1,
+            )
+            self.assertEqual(len(first_claim),1)
+            self.assertEqual(second_claim,())
+            self.assertEqual(second_repository.get("build-001").lease_owner,"worker-a")
+        finally:
+            first_repository.close()
+            second_repository.close()
+
     def test_expired_build_lease_can_be_reclaimed_and_fences_old_worker(self):
         self.repository.create(self.request(), now=NOW)
         first = self.repository.claim_pending(
