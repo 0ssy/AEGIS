@@ -51,8 +51,15 @@ class DockerCLIAdapter:
         self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
 
     @staticmethod
-    def _name(node: str, workload: str, generation: int) -> str:
-        raw = f"{node}|{workload}|{generation}".encode()
+    def _name(
+        node: str, workload: str, generation: int, scope: Optional[str] = None
+    ) -> str:
+        # Keep the legacy no-scope identity stable while separating projects
+        # that intentionally reuse the same workload ID and generation.
+        raw = (
+            f"{node}|{workload}|{generation}" if scope is None
+            else f"{node}|{scope}|{workload}|{generation}"
+        ).encode()
         return "aegis-" + hashlib.sha256(raw).hexdigest()[:24]
 
     def _run(self, args: list[str], check: bool = True):
@@ -78,21 +85,38 @@ class DockerCLIAdapter:
             raise RuntimeExecutionError("Malformed OCI inspect response") from exc
 
     def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None:
+        self._start(node_id, workload_id, generation, payload, scope=payload.get("scope"))
+
+    def start_scoped(
+        self, node_id: str, scope: str, workload_id: str,
+        generation: int, payload: Mapping[str, Any],
+    ) -> None:
+        self._validate_scope(scope)
+        self._start(node_id, workload_id, generation, payload, scope=scope)
+
+    @staticmethod
+    def _validate_scope(scope: str) -> None:
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("scope must be a non-empty string")
+
+    def _start(
+        self, node_id: str, workload_id: str, generation: int,
+        payload: Mapping[str, Any], *, scope: Optional[str],
+    ) -> None:
         image = payload.get("artifact_id")
         if not isinstance(image, str) or not self.DIGEST.fullmatch(image):
             raise ValueError("artifact_id must be a sha256 image ID")
         config = payload.get("config", {})
         if not isinstance(config, Mapping):
             raise ValueError("config must be an object")
-        name = self._name(node_id, workload_id, generation)
+        if scope is not None:
+            self._validate_scope(scope)
+        name = self._name(node_id, workload_id, generation, scope)
         labels = {
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
-        scope = payload.get("scope")
         if scope is not None:
-            if not isinstance(scope, str) or not scope.strip():
-                raise ValueError("scope must be a non-empty string")
             labels["io.aegis.scope"] = scope
         readiness_probe = payload.get("readiness_probe")
         if readiness_probe is not None:
@@ -141,8 +165,13 @@ class DockerCLIAdapter:
         self._run(args)
         self._run(["start", name])
 
-    def _owned(self, node_id: str, workload_id: str, generation: int):
-        name = self._name(node_id, workload_id, generation)
+    def _owned(
+        self, node_id: str, workload_id: str, generation: int,
+        scope: Optional[str] = None,
+    ):
+        if scope is not None:
+            self._validate_scope(scope)
+        name = self._name(node_id, workload_id, generation, scope)
         item = self._inspect(name)
         if item is None:
             return name, None
@@ -151,17 +180,29 @@ class DockerCLIAdapter:
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
+        if scope is not None:
+            expected["io.aegis.scope"] = scope
         if any(labels.get(key) != value for key, value in expected.items()):
             raise RuntimeExecutionError("Refusing to operate on a container not owned by this workload")
         return name, item
 
     def stop(self, node_id: str, workload_id: str, generation: int) -> None:
-        name, item = self._owned(node_id, workload_id, generation)
+        self.stop_scoped(node_id, None, workload_id, generation)
+
+    def stop_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> None:
+        name, item = self._owned(node_id, workload_id, generation, scope)
         if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
 
     def restart(self, node_id: str, workload_id: str, generation: int) -> None:
-        name, item = self._owned(node_id, workload_id, generation)
+        self.restart_scoped(node_id, None, workload_id, generation)
+
+    def restart_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> None:
+        name, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
         if item.get("State", {}).get("Running"):
@@ -170,7 +211,12 @@ class DockerCLIAdapter:
             self._run(["start", name])
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
-        _, item = self._owned(node_id, workload_id, generation)
+        return self.inspect_scoped(node_id, None, workload_id, generation)
+
+    def inspect_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> Mapping[str, Any]:
+        _, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             return {"exists": False, "running": False}
         state = item.get("State", {})
