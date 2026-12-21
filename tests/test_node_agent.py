@@ -435,7 +435,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 env_path=command[index]
                 env_paths.append(env_path)
                 self.assertTrue(Path(env_path).exists())
-                self.assertEqual(Path(env_path).read_text(encoding="utf-8"),"DB_PASSWORD="+secret+"\\n")
+                self.assertEqual(Path(env_path).read_text(encoding="utf-8"),"DB_PASSWORD="+secret+"\n")
                 self.assertEqual(stat.S_IMODE(os.stat(env_path).st_mode),0o600)
                 self.assertNotIn(secret," ".join(command))
             if command[1:3]==["container","inspect"]:
@@ -477,7 +477,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
             "State":{"Running":True,"Status":"running"},
         }
         self.runner.side_effect=[
-            subprocess.CompletedProcess([],0,stdout="container-id\\n",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="container-id\n",stderr=""),
             subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr=""),
         ]
         actual=self.adapter.list_managed_workloads("node-a")[0]["spec"]["config"]
