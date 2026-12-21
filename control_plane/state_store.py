@@ -269,6 +269,10 @@ class SQLiteStateRepository:
         for item in resources:
             if item.resource.metadata.get("node_id") != node_id:
                 raise ValueError("reported actual resource must identify its reporting node")
+            if item.resource.resource_type != "workload" or item.resource.ownership not in {
+                Ownership.AEGIS, Ownership.ADOPTED
+            }:
+                raise ValueError("node actual-state merge accepts only AEGIS-managed or adopted workloads")
         for attempt in range(max_retries):
             snapshot = self.load_snapshot(scope)
             preserved = tuple(
