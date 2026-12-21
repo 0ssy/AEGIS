@@ -7,6 +7,7 @@ from .agent_commands import (
     CommandInboxFullError, IdempotencyConflictError,
 )
 from .agent_protocol import AcceptedAgentMessage, NodeAgentMessage, NodeAgentTransportBoundary
+from .node_agent import AgentRunResult, DockerCLIAdapter, NodeAgent, RuntimeExecutionError, WorkloadRuntime
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
 from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
@@ -45,7 +46,8 @@ from .durable_scheduler import (
 __all__ = [
     "AcceptedAgentMessage", "AcknowledgementStatus", "ActualState", "AgentCommand",
     "AgentCommandAcknowledgement", "AgentCommandInbox", "AgentOperation", "CommandAcceptance",
-    "CommandInboxFullError", "IdempotencyConflictError", "AegisControlPlane", "AgentCredential",
+    "CommandInboxFullError", "IdempotencyConflictError", "AgentRunResult", "DockerCLIAdapter",
+    "NodeAgent", "RuntimeExecutionError", "WorkloadRuntime", "AegisControlPlane", "AgentCredential",
     "Command", "ControlPlaneResult", "ControllerLease", "DesiredState", "DeterministicScheduler",
     "DispatchResult", "Drift", "DurableDispatch", "DurableSchedulerStore", "Event",
     "FencingError", "HmacEnvelopeSigner", "InMemoryCredentialProvider", "LeaseBusyError",
