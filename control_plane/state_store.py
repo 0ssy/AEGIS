@@ -121,6 +121,14 @@ class SQLiteStateRepository:
         with self._lock:
             self._db.close()
 
+    def list_scopes(self) -> tuple[str, ...]:
+        """Return scopes with persisted desired or actual state."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT scope FROM aegis_state_scope ORDER BY scope"
+            ).fetchall()
+            return tuple(row["scope"] for row in rows)
+
     def revisions(self, scope: str) -> StateRevision:
         self._validate_scope(scope)
         with self._lock:

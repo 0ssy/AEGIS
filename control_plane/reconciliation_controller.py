@@ -95,6 +95,7 @@ class ReconciliationController:
         current_controller_id: str,
         current_controller_epoch: int,
         worker_id: Optional[str] = None,
+        current_controller: Optional[Callable[[], tuple[str, int]]] = None,
     ) -> tuple[OutboxDeliveryResult, ...]:
         """Atomically stage authorized commands, then deliver them at-least-once."""
         if (
@@ -118,7 +119,9 @@ class ReconciliationController:
         )
         dispatcher = OutboxDispatcher(
             self.repository,
-            current_controller=lambda: (current_controller_id, current_controller_epoch),
+            current_controller=current_controller or (
+                lambda: (current_controller_id, current_controller_epoch)
+            ),
             clock=self.clock,
         )
         return dispatcher.dispatch_once(
@@ -187,7 +190,7 @@ class ReconciliationController:
         now = self.clock()
         if now.tzinfo is None:
             raise ValueError("reconciliation clock must be timezone-aware")
-        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}"
+        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}"
         command_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-command:" + identity))
         correlation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-correlation:" + command_id))
         command = AgentCommand(
