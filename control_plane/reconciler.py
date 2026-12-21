@@ -68,6 +68,17 @@ def reconcile(desired: DesiredState, actual: ActualState) -> tuple[Drift, ...]:
             kind = "UNHEALTHY"
             desired_spec = expected.spec
             actual_spec = observed.spec
+        elif expected.spec.get("readiness_probe") == "oci_healthcheck":
+            health_status = observed.spec.get("_aegis_health_status")
+            healthcheck_configured = observed.spec.get("_aegis_healthcheck_configured") is True
+            if not healthcheck_configured or health_status != "healthy":
+                kind = "UNHEALTHY" if health_status == "unhealthy" else "NOT_READY"
+                desired_spec = expected.spec
+                actual_spec = observed.spec
+            else:
+                kind = "IN_SYNC"
+                desired_spec = expected.spec
+                actual_spec = observed.spec
         else:
             kind = "IN_SYNC"
             desired_spec = expected.spec
