@@ -87,6 +87,21 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             readiness_probe=readiness_probe,
         )
 
+    def test_invalid_unhashable_readiness_and_restart_values_are_rejected(self):
+        build = BuildRequest(
+            scope="project-a",context_path=str(self.context),build_id="invalid-contract"
+        )
+        with self.assertRaisesRegex(ValueError,"readiness_probe"):
+            DeploymentRequest(
+                build=build,workload_id="web",node_id="node-a",generation=1,
+                config={},readiness_probe=[],
+            )
+        with self.assertRaisesRegex(ValueError,"restart_policy"):
+            DeploymentRequest(
+                build=build,workload_id="web",node_id="node-a",generation=1,
+                config={"restart_policy":[]},
+            )
+
     def test_build_to_desired_state_to_node_command_is_integrated(self):
         result = self.service.deploy(self.request())
         self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
