@@ -1,0 +1,126 @@
+import json
+import subprocess
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
+
+from control_plane.agent_commands import (
+    AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
+)
+from control_plane.node_agent import DockerCLIAdapter, NodeAgent, RuntimeExecutionError
+
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+
+class FakeRuntime:
+    def __init__(self): self.calls = []
+    def start(self, *args): self.calls.append(("start", *args))
+    def stop(self, *args): self.calls.append(("stop", *args))
+    def restart(self, *args): self.calls.append(("restart", *args))
+    def inspect(self, *args):
+        self.calls.append(("inspect", *args))
+        return {"exists": True, "running": True}
+
+class TestNodeAgent(unittest.TestCase):
+    def setUp(self):
+        self.inbox = AgentCommandInbox(local_node_id="node-a")
+        self.runtime = FakeRuntime()
+        self.agent = NodeAgent(
+            node_id="node-a", inbox=self.inbox, runtime=self.runtime,
+            current_controller=lambda: ("controller-a", 4),
+            desired_generation=lambda workload: 3, clock=lambda: NOW,
+        )
+    def tearDown(self): self.inbox.close()
+    def enqueue(self, operation=AgentOperation.START_WORKLOAD, **overrides):
+        values = dict(
+            target_node_id="node-a", workload_id="web", workload_generation=3,
+            operation=operation, controller_id="controller-a", controller_epoch=4,
+            idempotency_key="idem-"+operation.value, correlation_id="trace-"+operation.value,
+            issued_at=(NOW-timedelta(seconds=2)).isoformat(),
+            deadline=(NOW+timedelta(minutes=1)).isoformat(),
+            payload={"artifact_id":"sha256:"+"a"*64,"runtime":"oci"} if operation == AgentOperation.START_WORKLOAD else {},
+            command_id="cmd-"+operation.value,
+        )
+        values.update(overrides)
+        return self.inbox.accept(
+            AgentCommand(**values), current_controller_id="controller-a",
+            current_controller_epoch=4, now=NOW,
+        )
+    def test_executes_start_and_persists_success(self):
+        self.enqueue()
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(self.runtime.calls[0][0],"start")
+        self.assertEqual(self.inbox.pending(),())
+    def test_rechecks_controller_fence(self):
+        self.enqueue()
+        self.agent.current_controller=lambda:("controller-a",5)
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+    def test_rechecks_desired_generation(self):
+        self.enqueue()
+        self.agent.desired_generation=lambda workload:4
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+    def test_rejects_expired_command_before_execution(self):
+        self.enqueue()
+        self.agent.clock=lambda:NOW+timedelta(minutes=2)
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+    def test_runtime_failure_is_acknowledged(self):
+        class Broken(FakeRuntime):
+            def start(self,*args): raise RuntimeError("runtime unavailable")
+        self.agent.runtime=Broken()
+        self.enqueue()
+        self.assertEqual(self.agent.run_once()[0].status,AcknowledgementStatus.FAILED)
+    def test_dispatches_all_allowlisted_operations(self):
+        for op in (AgentOperation.STOP_WORKLOAD,AgentOperation.RESTART_WORKLOAD,AgentOperation.INSPECT_WORKLOAD):
+            self.enqueue(op)
+        results=self.agent.run_once()
+        self.assertEqual(len(results),3)
+        self.assertEqual({x[0] for x in self.runtime.calls},{"stop","restart","inspect"})
+    def test_reentrant_worker_does_not_duplicate_batch(self):
+        self.enqueue()
+        self.agent._lock.acquire()
+        try: self.assertEqual(self.agent.run_once(),())
+        finally: self.agent._lock.release()
+
+class TestDockerCLIAdapter(unittest.TestCase):
+    def setUp(self):
+        self.runner=Mock()
+        self.runner.return_value=subprocess.CompletedProcess([],0,stdout="id",stderr="")
+        self.adapter=DockerCLIAdapter(executable="/usr/bin/docker",runner=self.runner)
+    def test_create_uses_hardened_flags_without_shell(self):
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
+        image=subprocess.CompletedProcess([],0,stdout="[]",stderr="")
+        self.runner.side_effect=[missing,image,subprocess.CompletedProcess([],0,stdout="id",stderr=""),subprocess.CompletedProcess([],0,stdout="id",stderr="")]
+        self.adapter.start("node-a","web",3,{"artifact_id":"sha256:"+"a"*64,"runtime":"oci","config":{"cpu_millis":500,"memory_mb":256}})
+        commands=[call.args[0] for call in self.runner.call_args_list]
+        args=commands[2]
+        for flag in ("--network=none","--read-only","--cap-drop=ALL","--pids-limit=128","--pull=never"):
+            self.assertIn(flag,args)
+        self.assertTrue(all(call.kwargs.get("shell") is None for call in self.runner.call_args_list))
+    def test_rejects_mutable_image_reference(self):
+        with self.assertRaises(ValueError):
+            self.adapter.start("node-a","web",3,{"artifact_id":"latest"})
+        self.runner.assert_not_called()
+    def test_existing_container_must_match_ownership_and_image(self):
+        item={"Config":{"Labels":{"io.aegis.managed":"true","io.aegis.node":"node-a","io.aegis.workload":"web","io.aegis.generation":"3"}},"Image":"sha256:"+"a"*64,"State":{"Running":True}}
+        self.runner.return_value=subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr="")
+        self.adapter.start("node-a","web",3,{"artifact_id":"sha256:"+"a"*64,"runtime":"oci"})
+        self.runner.assert_called_once()
+    def test_refuses_to_stop_container_not_owned_by_workload(self):
+        foreign={"Config":{"Labels":{"io.aegis.managed":"false"}},"State":{"Running":True}}
+        self.runner.return_value=subprocess.CompletedProcess([],0,stdout=json.dumps([foreign]),stderr="")
+        with self.assertRaises(RuntimeExecutionError):
+            self.adapter.stop("node-a","web",3)
+        self.assertEqual(self.runner.call_count,1)
+
+    def test_runtime_failure_is_not_silenced(self):
+        self.runner.return_value=subprocess.CompletedProcess([],1,stdout="",stderr="failed")
+        with self.assertRaises(RuntimeExecutionError):
+            self.adapter.stop("node-a","web",3)
+
+if __name__ == "__main__": unittest.main()
