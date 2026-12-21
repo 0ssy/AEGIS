@@ -614,6 +614,7 @@ class AgentCommandInbox:
                 allowed_config = {
                     "env", "cpu_millis", "memory_mb",
                     "restart_policy", "working_directory", "network_mode", "ports",
+                    "secret_refs",
                 }
                 if not set(config).issubset(allowed_config):
                     raise ValueError("config contains unsupported or executable fields")
@@ -624,6 +625,27 @@ class AgentCommandInbox:
                         for key, value in env.items()
                     ):
                         raise ValueError("config.env must map strings to strings")
+                secret_refs = config.get("secret_refs", {})
+                if not isinstance(secret_refs, Mapping):
+                    raise ValueError("config.secret_refs must be an object")
+                for env_name, reference in secret_refs.items():
+                    if not isinstance(env_name, str) or not re.fullmatch(
+                        r"[A-Za-z_][A-Za-z0-9_]*", env_name
+                    ):
+                        raise ValueError("config.secret_refs contains an invalid environment name")
+                    if env_name in config.get("env", {}):
+                        raise ValueError("environment variable cannot have both plaintext and secret values")
+                    if (
+                        not isinstance(reference, Mapping)
+                        or set(reference) != {"secret_id", "version"}
+                        or not isinstance(reference.get("secret_id"), str)
+                        or not reference["secret_id"].strip()
+                        or len(reference["secret_id"]) > 128
+                        or not isinstance(reference.get("version"), int)
+                        or isinstance(reference.get("version"), bool)
+                        or reference["version"] < 1
+                    ):
+                        raise ValueError("secret reference requires secret_id and positive version")
                 for field_name in ("cpu_millis", "memory_mb"):
                     if field_name in config and (
                         not isinstance(config[field_name], int)
