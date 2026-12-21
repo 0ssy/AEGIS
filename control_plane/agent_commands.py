@@ -15,7 +15,9 @@ import json
 import re
 import sqlite3
 from typing import Any, Mapping, Optional
-\nfrom .artifacts import ArtifactManifest\nimport uuid
+
+from .artifacts import ArtifactManifest
+import uuid
 
 
 COMMAND_SCHEMA_VERSION = "1.0"
