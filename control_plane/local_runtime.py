@@ -149,6 +149,15 @@ class LocalControlPlaneRuntime:
                 for env_name, reference in references.items()
             }
 
+        def validate_secret_refs(scope: str, references):
+            if self.secret_store is None:
+                raise LocalRuntimeError("project secrets are not configured on this node")
+            for reference in references.values():
+                if not self.secret_store.has_version(
+                    scope, reference["secret_id"], reference["version"]
+                ):
+                    raise LocalRuntimeError("referenced project secret version does not exist")
+
         self.node_agent = NodeAgent(
             node_id=node_id,
             inbox=self.inbox,
@@ -180,6 +189,7 @@ class LocalControlPlaneRuntime:
             current_controller=current_controller,
             inbox_for_node=self._inbox_for_node,
             clock=clock,
+            secret_validator=validate_secret_refs if self.secret_store is not None else None,
         )
         self.api = AegisHTTPAPI(
             repository=self.repository,
