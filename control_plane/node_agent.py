@@ -166,7 +166,8 @@ class NodeAgent:
                  desired_generation: Callable[[str], Optional[int]],
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
-                 claim_lease_seconds: int = 300):
+                 claim_lease_seconds: int = 300,
+                 acknowledgement_sink: Optional[Callable[[Any], None]] = None):
         if not node_id.strip() or inbox.local_node_id != node_id:
             raise ValueError("node and inbox identities must match")
         self.node_id, self.inbox, self.runtime = node_id, inbox, runtime
@@ -175,6 +176,7 @@ class NodeAgent:
         self.current_controller, self.desired_generation, self.clock = current_controller, desired_generation, clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
+        self.acknowledgement_sink = acknowledgement_sink
         self._lock = threading.Lock()
 
     def run_once(self, limit: int = 32) -> tuple[AgentRunResult, ...]:
@@ -183,13 +185,36 @@ class NodeAgent:
         if not self._lock.acquire(blocking=False):
             return ()
         try:
+            self.flush_acknowledgements()
             claimed = self.inbox.claim_pending(
                 self.worker_id, limit=limit,
                 lease_seconds=self.claim_lease_seconds, now=self.clock(),
             )
-            return tuple(self._process(row, self.worker_id) for row in claimed)
+            results = tuple(self._process(row, self.worker_id) for row in claimed)
+            self.flush_acknowledgements()
+            return results
         finally:
             self._lock.release()
+
+    def flush_acknowledgements(self, *, limit: int = 32) -> int:
+        """Deliver persisted terminal results; failures remain queued for retry."""
+        if self.acknowledgement_sink is None:
+            return 0
+        delivered = 0
+        for acknowledgement in self.inbox.unreported_acknowledgements(
+            limit=limit, now=self.clock()
+        ):
+            try:
+                self.acknowledgement_sink(acknowledgement)
+                self.inbox.mark_acknowledgement_reported(
+                    acknowledgement.command_id, now=self.clock()
+                )
+                delivered += 1
+            except Exception as exc:
+                self.inbox.record_acknowledgement_delivery_failure(
+                    acknowledgement.command_id, str(exc), now=self.clock()
+                )
+        return delivered
 
     def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
