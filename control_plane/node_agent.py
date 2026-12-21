@@ -230,7 +230,7 @@ class DockerCLIAdapter:
                 raise RuntimeExecutionError("Existing workload generation uses a different image")
             host = existing.get("HostConfig", {}) or {}
             expected_network = project_network or "none"
-            if host.get("NetworkMode") != expected_network:
+            if host.get("NetworkMode", "none") != expected_network:
                 raise RuntimeExecutionError("Existing workload generation uses a different network mode")
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
