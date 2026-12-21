@@ -115,7 +115,21 @@ class DeterministicScheduler:
 
     def placement(self, workload: WorkloadSpec, *, attempt: int = 1) -> PlacementDecision:
         existing = self._assignments.get(workload.workload_id)
-        if existing and self._eligible(self.registry.get(existing), workload):
+        if existing and self._eligible(
+            self.registry.get(existing),
+            workload,
+            ignore_workload_id=workload.workload_id,
+        ):
+            previous = self._reservations.get(workload.workload_id, (existing, 0, 0))
+            self._reserved_cpu[existing] = (
+                self._reserved_cpu.get(existing, 0) - previous[1] + workload.cpu_cores
+            )
+            self._reserved_memory[existing] = (
+                self._reserved_memory.get(existing, 0) - previous[2] + workload.memory_mb
+            )
+            self._reservations[workload.workload_id] = (
+                existing, workload.cpu_cores, workload.memory_mb
+            )
             return self._decision(workload, existing, attempt, "existing-assignment")
         if existing:
             self.release(workload.workload_id)
@@ -145,13 +159,25 @@ class DeterministicScheduler:
     def assigned_node(self, workload_id: str) -> Optional[str]:
         return self._assignments.get(workload_id)
 
-    def _eligible(self, node: NodeRecord, workload: WorkloadSpec) -> bool:
+    def _eligible(
+        self,
+        node: NodeRecord,
+        workload: WorkloadSpec,
+        *,
+        ignore_workload_id: Optional[str] = None,
+    ) -> bool:
         caps = node.capabilities
+        reserved_cpu = self._reserved_cpu.get(node.node_id, 0)
+        reserved_memory = self._reserved_memory.get(node.node_id, 0)
+        own = self._reservations.get(ignore_workload_id) if ignore_workload_id else None
+        if own is not None and own[0] == node.node_id:
+            reserved_cpu -= own[1]
+            reserved_memory -= own[2]
         return (
             node.trust_state == NodeTrustState.TRUSTED
             and node.health == NodeHealth.ONLINE
-            and caps.cpu_cores - self._reserved_cpu.get(node.node_id, 0) >= workload.cpu_cores
-            and caps.memory_mb - self._reserved_memory.get(node.node_id, 0) >= workload.memory_mb
+            and caps.cpu_cores - reserved_cpu >= workload.cpu_cores
+            and caps.memory_mb - reserved_memory >= workload.memory_mb
             and set(workload.runtimes).issubset(caps.runtimes)
             and all(caps.labels.get(key) == value for key, value in workload.labels.items())
         )
