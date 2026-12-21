@@ -51,21 +51,29 @@ class ReconciliationController:
         command_ttl_seconds: int = 120,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
-        if command_ttl_seconds < 1:
-            raise ValueError("command_ttl_seconds must be positive")
+        if (
+            not isinstance(command_ttl_seconds, int) or isinstance(command_ttl_seconds, bool)
+            or command_ttl_seconds < 1
+        ):
+            raise ValueError("command_ttl_seconds must be a positive integer")
         self.repository = repository
         self.authorize = authorize or (lambda resource, operation, drift_kind: False)
         self.command_ttl_seconds = command_ttl_seconds
         self.clock = clock
 
     def plan(self, scope: str, *, controller_id: str, controller_epoch: int) -> ReconciliationBatch:
-        if not controller_id.strip() or controller_epoch < 1:
+        if (
+            not isinstance(controller_id, str) or not controller_id.strip()
+            or not isinstance(controller_epoch, int) or isinstance(controller_epoch, bool)
+            or controller_epoch < 1
+        ):
             raise ValueError("a valid controller identity and epoch are required")
         snapshot = self.repository.load_snapshot(scope)
         drifts = reconcile(snapshot.desired, snapshot.actual)
         decisions = tuple(
             self._decision(
-                scope, drift, snapshot.revision, controller_id, controller_epoch
+                scope, drift, snapshot.revision, controller_id, controller_epoch,
+                snapshot.desired.resources, snapshot.actual.resources
             )
             for drift in drifts
         )
@@ -120,9 +128,11 @@ class ReconciliationController:
         revision: StateRevision,
         controller_id: str,
         controller_epoch: int,
+        desired_resources: tuple[ResourceState, ...],
+        actual_resources: tuple[ResourceState, ...],
     ) -> ReconciliationDecision:
-        desired_resource = self._find_resource(drift.resource, self.repository.load_snapshot(scope).desired.resources)
-        actual_resource = self._find_resource(drift.resource, self.repository.load_snapshot(scope).actual.resources)
+        desired_resource = self._find_resource(drift.resource, desired_resources)
+        actual_resource = self._find_resource(drift.resource, actual_resources)
         resource_state = desired_resource or actual_resource
         resource = resource_state.resource
         if drift.kind == "IN_SYNC":
