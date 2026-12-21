@@ -155,6 +155,29 @@ class TestAgentCommandInbox(unittest.TestCase):
         )
         self.assertTrue(self.accept(valid).accepted)
 
+    def test_start_command_validates_remote_artifact_manifest(self):
+        manifest={
+            "artifact_id":"sha256:"+"a"*64,
+            "bundle_digest":"sha256:"+"b"*64,
+            "size_bytes":4096,
+            "media_type":"application/vnd.aegis.oci-image-archive.v1+tar",
+        }
+        valid=self.command(payload={
+            "artifact_id":manifest["artifact_id"],"runtime":"oci",
+            "artifact_manifest":manifest,
+        })
+        self.assertTrue(self.accept(valid).accepted)
+        invalid=dict(manifest,bundle_digest="sha256:"+"c"*64)
+        command=self.command(
+            command_id="artifact-mismatch",idempotency_key="artifact-mismatch-idem",
+            payload={
+                "artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                "artifact_manifest":invalid,
+            },
+        )
+        with self.assertRaisesRegex(ValueError,"manifest image ID"):
+            self.accept(command)
+
     def test_start_command_validates_version_pinned_secret_references(self):
         valid=self.command(payload={
             "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
