@@ -63,7 +63,7 @@ A deployment JSON file uses the HTTP API contract described in LOCAL-CONTROL-PLA
 - Node-agent polling, terminal acknowledgement persistence, and actual-state heartbeat merging.
 - Authenticated loopback HTTP API for state inspection and deployment submission.
 
-Press Ctrl+C or send SIGTERM for graceful shutdown.
+Press Ctrl+C or send SIGTERM for graceful shutdown. The runtime stops background loops and waits for active API handlers before closing SQLite stores; an in-progress bounded image build can therefore delay shutdown.
 
 ## Important limitations
 
