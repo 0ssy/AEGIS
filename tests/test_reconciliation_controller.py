@@ -5,6 +5,7 @@ from control_plane import ReconciliationController as PublicReconciliationContro
 from control_plane.agent_commands import AgentCommandInbox, AgentOperation
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.reconciliation_controller import ReconciliationController
+from control_plane.node_agent import NodeAgent
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 
@@ -44,6 +45,34 @@ class TestReconciliationController(unittest.TestCase):
         self.assertEqual(decision.action,AgentOperation.RESTART_WORKLOAD.value)
         self.assertEqual(decision.command.workload_generation,1)
         self.assertEqual(decision.command.payload,{})
+
+    def test_unhealthy_workload_restarts_through_the_node_agent(self):
+        spec={"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}
+        self.repo.replace_desired(self.desired(spec))
+        self.repo.record_actual(self.actual({
+            **spec,"_aegis_running":False,"_aegis_status":"exited",
+        }))
+        batch=self.plan()
+        delivery=self.controller.enqueue(
+            batch,inbox_for_node=lambda node:self.inbox,
+            current_controller_id="controller-a",current_controller_epoch=4,
+        )
+        self.assertEqual(delivery[0].status,"DELIVERED")
+        class Runtime:
+            def __init__(self): self.calls=[]
+            def start(self,*args): self.calls.append(("start",*args))
+            def stop(self,*args): self.calls.append(("stop",*args))
+            def restart(self,*args): self.calls.append(("restart",*args))
+            def inspect(self,*args): return {"running":True}
+        runtime=Runtime()
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:1,clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status.value,"SUCCEEDED")
+        self.assertEqual(runtime.calls[0][0],"restart")
 
     def test_missing_aegis_workload_creates_start_command(self):
         self.repo.replace_desired(self.desired({
