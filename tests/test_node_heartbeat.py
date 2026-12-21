@@ -154,6 +154,23 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         finally:
             inbox.close()
 
+    def test_docker_restart_starts_a_stopped_owned_container(self):
+        name=DockerCLIAdapter._name("node-a","web",1)
+        item={
+            "Config":{"Labels":{
+                "io.aegis.managed":"true","io.aegis.node":"node-a",
+                "io.aegis.workload":"web","io.aegis.generation":"1",
+            }},
+            "State":{"Running":False},
+        }
+        calls=[]
+        def runner(args,**kwargs):
+            calls.append(args[1:])
+            return CompletedProcess(args,0,stdout=json.dumps([item]) if args[1:3]==["container","inspect"] else "",stderr="")
+        adapter=DockerCLIAdapter(executable="/fake/docker",runner=runner)
+        adapter.restart("node-a","web",1)
+        self.assertEqual(calls[1],["start",name])
+
     def test_docker_adapter_observes_only_owned_scoped_containers(self):
         inspected=[
             {
