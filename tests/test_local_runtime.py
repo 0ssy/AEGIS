@@ -76,7 +76,6 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             self.runtime._inbox_for_node("node-remote")
 
     def test_local_heartbeat_merges_actual_state_for_node(self):
-        self.runtime.start()
         from control_plane.state import ActualState
         resource=ResourceRef(
             "web","workload","local",Ownership.AEGIS,{"node_id":"node-local"}
