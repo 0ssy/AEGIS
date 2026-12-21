@@ -221,6 +221,18 @@ class SQLiteSecretStore:
                 raise SecretNotFoundError("secret was not found in this project scope")
             return self._metadata(row)
 
+    def has_version(self, scope: str, secret_id: str, version: int) -> bool:
+        self._validate_scope(scope)
+        if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+            return False
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM aegis_secret s JOIN aegis_secret_version v "
+                "ON s.secret_id=v.secret_id WHERE s.scope=? AND s.secret_id=? AND v.version=?",
+                (scope, secret_id, version),
+            ).fetchone()
+            return row is not None
+
     def resolve(self, scope: str, secret_id: str, version: int) -> str:
         self._validate_scope(scope)
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
