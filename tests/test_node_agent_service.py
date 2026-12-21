@@ -1,3 +1,4 @@
+import threading
 import unittest
 from datetime import datetime, timezone
 
@@ -100,6 +101,19 @@ class TestNodeAgentService(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.errors[0][0], "heartbeat")
         self.assertIn("mapping", self.errors[0][1])
+
+    def test_stop_method_signals_an_external_supervisor_event(self):
+        external_stop = threading.Event()
+        def stop_from_heartbeat(_heartbeat):
+            self.service.stop()
+        self.service.heartbeat_sink = stop_from_heartbeat
+        worker = threading.Thread(
+            target=self.service.run_forever, kwargs={"stop_event": external_stop}
+        )
+        worker.start()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(external_stop.is_set())
 
     def test_only_one_tick_runs_at_a_time(self):
         self.assertEqual(self.service.tick(), ())
