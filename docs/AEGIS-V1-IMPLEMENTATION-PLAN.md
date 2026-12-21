@@ -166,7 +166,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - OCI application readiness gates using immutable-image healthchecks are implemented on the current feature branch; required healthchecks distinguish READY, NOT_READY, and UNHEALTHY, and a starting/missing healthcheck never triggers an automatic restart. Final validation is pending.
 
 - PR #28 merged OCI image-healthcheck readiness gates after 279 tests passed.
-- A bounded local OCI build pipeline with durable build records and immutable artifact IDs is implemented on the current feature branch; remote builders, registry/distribution, provenance, and crash-recoverable build workers remain out of scope for this increment.
+- PR #29 merged the bounded local OCI build pipeline, immutable artifact IDs, and durable SQLite build records after 290 tests passed.
+- Durable build worker leases, expired-lease recovery, bounded attempts, and stale-worker fencing are implemented on the current feature branch; the recovery worker still requires external process supervision.
 
 ## Definition of done for a capability
 
