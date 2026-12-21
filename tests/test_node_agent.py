@@ -206,6 +206,21 @@ class TestDockerCLIAdapter(unittest.TestCase):
         for flag in ("--network=none","--read-only","--cap-drop=ALL","--pids-limit=128","--pull=never"):
             self.assertIn(flag,args)
         self.assertTrue(all(call.kwargs.get("shell") is None for call in self.runner.call_args_list))
+    def test_scoped_start_writes_project_label(self):
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
+        self.runner.side_effect=[
+            missing,
+            subprocess.CompletedProcess([],0,stdout="[]",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="id",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="id",stderr=""),
+        ]
+        self.adapter.start_scoped(
+            "node-a","project-a","web",3,
+            {"artifact_id":"sha256:"+"a"*64,"runtime":"oci"},
+        )
+        create_args=self.runner.call_args_list[2].args[0]
+        self.assertIn("io.aegis.scope=project-a"," ".join(create_args))
+
     def test_container_identity_isolated_by_project_scope(self):
         first=self.adapter._name("node-a","web",3,"project-a")
         second=self.adapter._name("node-a","web",3,"project-b")
