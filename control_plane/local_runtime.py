@@ -23,7 +23,8 @@ from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
 from .state_store import SQLiteStateRepository
-from .secrets import SQLiteSecretStore\n
+from .secrets import SQLiteSecretStore
+
 
 class LocalRuntimeError(RuntimeError):
     """The local AEGIS runtime cannot be safely initialized or started."""
