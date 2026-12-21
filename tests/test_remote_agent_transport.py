@@ -15,6 +15,7 @@ from control_plane.node_agent import NodeAgent
 from control_plane.outbox import OutboxDispatcher
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.state import DesiredState, ResourceState
+from control_plane.state import DesiredState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.remote_agent_transport import (
     AcknowledgementEnvelopeSigner, CommandEnvelopeSigner,
@@ -247,9 +248,7 @@ class TestRemoteCommandTransport(unittest.TestCase):
         credentials=InMemoryCredentialProvider()
         credentials.put(node_credential)
         command=make_command()
-        repository.replace_desired(__import__(
-            "control_plane.state",fromlist=["DesiredState"]
-        ).DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+        repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
         repository.enqueue_commands(
             "project-a",expected_desired_revision=0,expected_actual_revision=0,
             commands=(command,),now=NOW,
@@ -297,9 +296,7 @@ class TestRemoteCommandTransport(unittest.TestCase):
             sequence=SQLiteSequenceStore(":memory:")
             try:
                 command=make_command()
-                repository.replace_desired(__import__(
-                    "control_plane.state",fromlist=["DesiredState"]
-                ).DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+                repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
                 repository.enqueue_commands(
                     "project-a",expected_desired_revision=0,expected_actual_revision=0,
                     commands=(command,),now=NOW,
