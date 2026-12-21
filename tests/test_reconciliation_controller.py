@@ -1,0 +1,105 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from control_plane.agent_commands import AgentCommandInbox, AgentOperation
+from control_plane.contracts import Ownership, ResourceRef
+from control_plane.reconciliation_controller import ReconciliationController
+from control_plane.state import ActualState, DesiredState, ResourceState
+from control_plane.state_store import SQLiteStateRepository
+
+
+NOW=datetime(2026,12,21,14,0,tzinfo=timezone.utc)
+
+class TestReconciliationController(unittest.TestCase):
+    def setUp(self):
+        self.repo=SQLiteStateRepository()
+        self.inbox=AgentCommandInbox(local_node_id="node-a")
+        self.resource=ResourceRef("web","workload","local",Ownership.AEGIS,{"node_id":"node-a"})
+        self.controller=ReconciliationController(
+            self.repo,authorize=lambda resource,operation,kind:True,
+            clock=lambda:NOW,
+        )
+    def tearDown(self):
+        self.inbox.close()
+        self.repo.close()
+    def desired(self,spec,resource=None):
+        return DesiredState((ResourceState(resource or self.resource,spec),),scope="project-a",observed_at=NOW.isoformat())
+    def actual(self,spec,resource=None):
+        return ActualState((ResourceState(resource or self.resource,spec),),scope="project-a",observed_at=NOW.isoformat())
+    def plan(self):
+        return self.controller.plan("project-a",controller_id="controller-a",controller_epoch=4)
+
+    def test_missing_aegis_workload_creates_start_command(self):
+        self.repo.replace_desired(self.desired({
+            "generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64,
+            "config":{"memory_mb":256},
+        }))
+        batch=self.plan()
+        decision=batch.decisions[0]
+        self.assertEqual(decision.action,"START_WORKLOAD")
+        self.assertTrue(decision.authorized)
+        self.assertEqual(decision.command.operation,AgentOperation.START_WORKLOAD)
+        self.assertEqual(decision.command.target_node_id,"node-a")
+
+    def test_external_resource_is_never_mutated(self):
+        external=ResourceRef("database","workload","external",Ownership.EXTERNAL,{"node_id":"node-a"})
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64},external))
+        batch=self.plan()
+        self.assertEqual(batch.decisions[0].action,"OBSERVE_ONLY")
+        self.assertIsNone(batch.decisions[0].command)
+
+    def test_changed_workload_requires_generation_increment(self):
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"b"*64}))
+        self.repo.record_actual(self.actual({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.action,"BLOCKED")
+        self.assertIsNone(decision.command)
+
+    def test_changed_workload_with_new_generation_starts_new_generation(self):
+        self.repo.replace_desired(self.desired({"generation":2,"runtime":"oci","artifact_id":"sha256:"+"b"*64}))
+        self.repo.record_actual(self.actual({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.action,"START_WORKLOAD")
+        self.assertEqual(decision.command.workload_generation,2)
+
+    def test_unexpected_aegis_workload_requires_policy_and_stops(self):
+        self.repo.record_actual(self.actual({"generation":1}))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.action,"STOP_WORKLOAD")
+        self.assertTrue(decision.authorized)
+
+    def test_default_policy_denies_mutation(self):
+        self.controller=ReconciliationController(self.repo,clock=lambda:NOW)
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.action,"BLOCKED_POLICY")
+        self.assertIsNone(decision.command)
+
+    def test_enqueue_rechecks_state_revision_and_fence(self):
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        batch=self.plan()
+        self.repo.replace_desired(self.desired({"generation":2,"runtime":"oci","artifact_id":"sha256:"+"b"*64}))
+        with self.assertRaisesRegex(RuntimeError,"state changed"):
+            self.controller.enqueue(batch,inbox_for_node=lambda node:self.inbox,
+                current_controller_id="controller-a",current_controller_epoch=4)
+
+    def test_enqueue_persists_authorized_command(self):
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        batch=self.plan()
+        result=self.controller.enqueue(batch,inbox_for_node=lambda node:self.inbox,
+            current_controller_id="controller-a",current_controller_epoch=4)
+        self.assertEqual(len(result),1)
+        self.assertEqual(len(self.inbox.pending()),1)
+
+    def test_same_plan_command_is_stably_idempotent(self):
+        self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
+        first=self.plan()
+        second=self.plan()
+        self.assertEqual(first.decisions[0].command.command_id,second.decisions[0].command.command_id)
+        self.controller.enqueue(first,inbox_for_node=lambda node:self.inbox,
+            current_controller_id="controller-a",current_controller_epoch=4)
+        retry=self.controller.enqueue(second,inbox_for_node=lambda node:self.inbox,
+            current_controller_id="controller-a",current_controller_epoch=4)
+        self.assertTrue(retry[0].duplicate)
+
+if __name__=="__main__": unittest.main()
