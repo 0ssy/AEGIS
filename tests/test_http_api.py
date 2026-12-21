@@ -1,0 +1,166 @@
+import json
+import threading
+import unittest
+from datetime import datetime, timezone
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from types import SimpleNamespace
+
+from control_plane.builds import BuildRecord, BuildStatus
+from control_plane.contracts import Ownership, ResourceRef
+from control_plane.deployment import DeploymentResult, DeploymentStatus
+from control_plane.http_api import AegisHTTPAPI
+from control_plane.state import ActualState, DesiredState, ResourceState
+from control_plane.state_store import SQLiteStateRepository
+
+NOW = datetime(2026, 12, 21, tzinfo=timezone.utc)
+TOKEN = "test-token-" + "x" * 40
+
+
+class FakeDeploymentService:
+    def __init__(self):
+        self.requests = []
+        self.result = DeploymentResult(
+            build=BuildRecord(
+                build_id="build-1",scope="project-a",context_path="/tmp/app",
+                dockerfile="Dockerfile",status=BuildStatus.SUCCEEDED,
+                artifact_id="sha256:"+"a"*64,error=None,
+                created_at=NOW.isoformat(),started_at=NOW.isoformat(),
+                completed_at=NOW.isoformat(),fingerprint="fingerprint",
+                attempts=1,lease_owner=None,lease_expires_at=None,
+            ),
+            status=DeploymentStatus.DISPATCHED,
+            desired_revision=2,decision=None,deliveries=(),reason=None,
+        )
+    def deploy(self, request):
+        self.requests.append(request)
+        return self.result
+
+
+class TestAegisHTTPAPI(unittest.TestCase):
+    def setUp(self):
+        self.repository = SQLiteStateRepository()
+        resource = ResourceRef(
+            "web","workload","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.repository.replace_desired(DesiredState(
+            resources=(ResourceState(resource,{
+                "generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64,
+                "config":{"env":{"DATABASE_PASSWORD":"do-not-leak"}}
+            }),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        self.deployment = FakeDeploymentService()
+        self.api = AegisHTTPAPI(
+            repository=self.repository,deployment_service=self.deployment,
+            bearer_token=TOKEN,port=0,
+        )
+        self.thread = threading.Thread(target=self.api.serve_forever,daemon=True)
+        self.thread.start()
+        self.base = "http://%s:%s" % self.api.address
+
+    def tearDown(self):
+        self.api.shutdown()
+        self.api.server_close()
+        self.thread.join(timeout=2)
+        self.repository.close()
+
+    def request(self,path,*,method="GET",body=None,token=TOKEN):
+        headers={}
+        if token is not None:
+            headers["Authorization"]="Bearer "+token
+        data=None
+        if body is not None:
+            data=json.dumps(body).encode()
+            headers["Content-Type"]="application/json"
+        req=Request(self.base+path,data=data,headers=headers,method=method)
+        try:
+            with urlopen(req,timeout=3) as response:
+                return response.status,json.loads(response.read())
+        except HTTPError as exc:
+            return exc.code,json.loads(exc.read())
+
+    def test_health_endpoint_is_available_without_authentication(self):
+        status,body=self.request("/healthz",token=None)
+        self.assertEqual(status,200)
+        self.assertEqual(body["status"],"ok")
+
+    def test_api_requires_bearer_token_for_control_plane_routes(self):
+        status,body=self.request("/v1/scopes",token=None)
+        self.assertEqual(status,401)
+        self.assertEqual(body["error"],"unauthorized")
+
+    def test_scope_endpoint_lists_state_and_redacts_environment_values(self):
+        status,body=self.request("/v1/scopes/project-a")
+        self.assertEqual(status,200)
+        self.assertEqual(body["scope"],"project-a")
+        env=body["desired"][0]["spec"]["config"]["env"]
+        self.assertEqual(env,{"DATABASE_PASSWORD":"<redacted>"})
+        self.assertNotIn("do-not-leak",json.dumps(body))
+
+    def test_scope_list_endpoint(self):
+        status,body=self.request("/v1/scopes")
+        self.assertEqual(status,200)
+        self.assertEqual(body["scopes"],["project-a"])
+
+    def test_deployment_endpoint_builds_validated_request(self):
+        payload={
+            "scope":"project-a","context_path":"/srv/build/app",
+            "dockerfile":"Dockerfile","build_id":"build-api",
+            "workload_id":"web","node_id":"node-a","generation":2,
+            "config":{"cpu_millis":500,"memory_mb":256},
+            "readiness_probe":"oci_healthcheck",
+        }
+        status,body=self.request("/v1/deployments",method="POST",body=payload)
+        self.assertEqual(status,202)
+        self.assertEqual(body["status"],"DISPATCHED")
+        submitted=self.deployment.requests[0]
+        self.assertEqual(submitted.build.build_id,"build-api")
+        self.assertEqual(submitted.workload_id,"web")
+        self.assertEqual(submitted.generation,2)
+
+    def test_deployment_rejects_plaintext_environment_values(self):
+        payload={
+            "scope":"project-a","context_path":"/srv/build/app",
+            "workload_id":"web","node_id":"node-a","generation":2,
+            "config":{"env":{"PASSWORD":"secret"}},
+        }
+        status,body=self.request("/v1/deployments",method="POST",body=payload)
+        self.assertEqual(status,400)
+        self.assertIn("plaintext environment",body["error"])
+        self.assertEqual(self.deployment.requests,[])
+
+    def test_deployment_rejects_unknown_fields(self):
+        status,body=self.request(
+            "/v1/deployments",method="POST",
+            body={"scope":"project-a","arbitrary_shell":"id"},
+        )
+        self.assertEqual(status,400)
+        self.assertIn("unsupported request fields",body["error"])
+
+    def test_invalid_scope_path_is_rejected(self):
+        status,body=self.request("/v1/scopes/a%2Fb")
+        self.assertEqual(status,400)
+        self.assertIn("scope path",body["error"])
+
+    def test_unknown_route_returns_404(self):
+        status,body=self.request("/v1/not-a-route")
+        self.assertEqual(status,404)
+
+    def test_non_loopback_binding_is_rejected(self):
+        with self.assertRaisesRegex(ValueError,"loopback"):
+            AegisHTTPAPI(
+                repository=self.repository,deployment_service=self.deployment,
+                bearer_token=TOKEN,host="0.0.0.0",port=8765,
+            )
+
+    def test_short_bearer_token_is_rejected(self):
+        with self.assertRaisesRegex(ValueError,"32 characters"):
+            AegisHTTPAPI(
+                repository=self.repository,deployment_service=self.deployment,
+                bearer_token="short",port=8765,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
