@@ -221,6 +221,8 @@ class ReconciliationController:
         identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}|{failure_marker}"
         command_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-command:" + identity))
         correlation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-correlation:" + command_id))
+        command_payload = dict(payload)
+        command_payload["scope"] = scope
         command = AgentCommand(
             target_node_id=node_id,
             workload_id=resource.resource_id,
@@ -232,7 +234,7 @@ class ReconciliationController:
             correlation_id=correlation_id,
             issued_at=now.astimezone(timezone.utc).isoformat(),
             deadline=(now + timedelta(seconds=self.command_ttl_seconds)).astimezone(timezone.utc).isoformat(),
-            payload=payload,
+            payload=command_payload,
             command_id=command_id,
         )
         return ReconciliationDecision(
