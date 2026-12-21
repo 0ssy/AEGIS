@@ -166,6 +166,7 @@ class LocalControlPlaneRuntime:
         )
         self.reconciliation_interval_seconds = reconciliation_interval_seconds
         self._clock = clock
+        self._on_error = on_error
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._started = False
