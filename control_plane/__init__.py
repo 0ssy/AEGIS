@@ -1,6 +1,10 @@
 """AEGIS modular-monolith control plane."""
 
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
+from .deployment import (
+    DeploymentConflictError, DeploymentError, DeploymentRequest,
+    DeploymentResult, DeploymentService, DeploymentStatus,
+)
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -63,6 +67,8 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
+    "DeploymentResult", "DeploymentService", "DeploymentStatus",
     "BuildConflictError", "BuildError", "BuildExecutionError", "BuildRecord",
     "BuildRepository", "BuildRequest", "BuildService", "BuildStatus", "LocalOCIBuilder",
     "AcceptedAgentMessage", "AcknowledgementStatus", "ActualState", "AgentCommand",

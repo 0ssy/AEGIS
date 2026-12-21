@@ -1,0 +1,250 @@
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from control_plane.agent_commands import AgentCommandInbox, AcknowledgementStatus
+from control_plane.builds import BuildRepository, BuildRequest, BuildService, LocalOCIBuilder
+from control_plane import (
+    DeploymentConflictError, DeploymentError, DeploymentRequest,
+    DeploymentService, DeploymentStatus,
+)
+from control_plane.node_agent import NodeAgent
+from control_plane.reconciliation_controller import ReconciliationController
+from control_plane.state import ActualState, DesiredState, ResourceState
+from control_plane.state_store import SQLiteStateRepository
+from control_plane.contracts import Ownership, ResourceRef
+
+NOW = datetime(2026, 12, 21, 21, 0, tzinfo=timezone.utc)
+IMAGE_ID = "sha256:" + "b" * 64
+
+
+class BuildRunner:
+    def __init__(self, returncode=0):
+        self.returncode = returncode
+        self.calls = []
+    def __call__(self, command, **kwargs):
+        self.calls.append(command)
+        if self.returncode == 0:
+            Path(command[command.index("--iidfile") + 1]).write_text(
+                IMAGE_ID, encoding="utf-8"
+            )
+        return subprocess.CompletedProcess(command, self.returncode, stdout="", stderr="failed")
+
+
+class TestLocalDeploymentOrchestration(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.context = self.root / "app"
+        self.context.mkdir()
+        (self.context / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        self.build_repository = BuildRepository()
+        self.state_repository = SQLiteStateRepository()
+        self.inbox = AgentCommandInbox(local_node_id="node-a")
+        self.runner = BuildRunner()
+        self.builder = LocalOCIBuilder(
+            allowed_roots=(str(self.root),),
+            executable="/usr/bin/docker",
+            runner=self.runner,
+        )
+        self.build_service = BuildService(
+            self.build_repository, self.builder, clock=lambda: NOW
+        )
+        self.controller = ReconciliationController(
+            self.state_repository,
+            authorize=lambda resource, operation, drift_kind: True,
+            clock=lambda: NOW,
+        )
+        self.service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+        )
+
+    def tearDown(self):
+        self.inbox.close()
+        self.state_repository.close()
+        self.build_repository.close()
+        self.temp.cleanup()
+
+    def request(self, *, build_id="build-001", generation=1, node_id="node-a",
+                config=None, readiness_probe="oci_healthcheck"):
+        return DeploymentRequest(
+            build=BuildRequest(
+                scope="project-a", context_path=str(self.context),
+                dockerfile="Dockerfile", build_id=build_id,
+            ),
+            workload_id="web",
+            node_id=node_id,
+            generation=generation,
+            config=config or {"cpu_millis": 500, "memory_mb": 256},
+            readiness_probe=readiness_probe,
+        )
+
+    def test_invalid_unhashable_readiness_and_restart_values_are_rejected(self):
+        build = BuildRequest(
+            scope="project-a",context_path=str(self.context),build_id="invalid-contract"
+        )
+        with self.assertRaisesRegex(ValueError,"readiness_probe"):
+            DeploymentRequest(
+                build=build,workload_id="web",node_id="node-a",generation=1,
+                config={},readiness_probe=[],
+            )
+        with self.assertRaisesRegex(ValueError,"restart_policy"):
+            DeploymentRequest(
+                build=build,workload_id="web",node_id="node-a",generation=1,
+                config={"restart_policy":[]},
+            )
+
+    def test_build_to_desired_state_to_node_command_is_integrated(self):
+        result = self.service.deploy(self.request())
+        self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+        self.assertEqual(result.build.artifact_id, IMAGE_ID)
+        self.assertEqual(result.decision.action, "START_WORKLOAD")
+        self.assertEqual(result.decision.command.payload["artifact_id"], IMAGE_ID)
+        self.assertEqual(
+            result.decision.command.payload["readiness_probe"], "oci_healthcheck"
+        )
+        desired = self.state_repository.load_snapshot("project-a").desired.resources
+        self.assertEqual(len(desired), 1)
+        self.assertEqual(desired[0].spec["artifact_id"], IMAGE_ID)
+        self.assertEqual(desired[0].spec["generation"], 1)
+        self.assertEqual(len(self.inbox.pending()), 1)
+
+    def test_node_agent_executes_deployment_command_after_dispatch(self):
+        self.service.deploy(self.request())
+        class Runtime:
+            def __init__(self): self.calls=[]
+            def start(self,*args): self.calls.append(("start",*args))
+            def stop(self,*args): self.calls.append(("stop",*args))
+            def restart(self,*args): self.calls.append(("restart",*args))
+            def inspect(self,*args): return {}
+        runtime=Runtime()
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=runtime,
+            current_controller=lambda:("controller-a",3),
+            desired_generation=lambda workload_id:1,
+            clock=lambda:NOW,
+        )
+        results=agent.run_once()
+        self.assertEqual(len(results),1)
+        self.assertEqual(results[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(runtime.calls[0][0],"start")
+        self.assertEqual(runtime.calls[0][-1]["artifact_id"],IMAGE_ID)
+
+    def test_build_failure_does_not_mutate_desired_state_or_dispatch(self):
+        self.runner.returncode = 17
+        result = self.service.deploy(self.request())
+        self.assertEqual(result.status, DeploymentStatus.BUILD_FAILED)
+        self.assertEqual(self.state_repository.load_snapshot("project-a").desired.resources,())
+        self.assertEqual(self.inbox.pending(),())
+
+    def test_policy_denial_keeps_desired_state_but_does_not_dispatch(self):
+        denied = ReconciliationController(
+            self.state_repository, authorize=lambda *args: False, clock=lambda: NOW
+        )
+        service = DeploymentService(
+            build_service=self.build_service, repository=self.state_repository,
+            reconciliation=denied, local_node_id="node-a",
+            current_controller=lambda:("controller-a",3),
+            inbox_for_node=lambda node:self.inbox, clock=lambda:NOW,
+        )
+        result = service.deploy(self.request())
+        self.assertEqual(result.status, DeploymentStatus.POLICY_BLOCKED)
+        self.assertEqual(result.decision.action, "BLOCKED_POLICY")
+        self.assertEqual(len(self.state_repository.load_snapshot("project-a").desired.resources),1)
+        self.assertEqual(self.inbox.pending(),())
+
+    def test_invalid_controller_identity_is_rejected_before_build(self):
+        service = DeploymentService(
+            build_service=self.build_service, repository=self.state_repository,
+            reconciliation=self.controller, local_node_id="node-a",
+            current_controller=lambda:("",0),
+            inbox_for_node=lambda node:self.inbox, clock=lambda:NOW,
+        )
+        with self.assertRaisesRegex(DeploymentError,"active controller"):
+            service.deploy(self.request())
+        self.assertEqual(self.runner.calls,[])
+        self.assertEqual(self.state_repository.load_snapshot("project-a").desired.resources,())
+
+    def test_remote_target_is_rejected_before_local_build(self):
+        with self.assertRaisesRegex(DeploymentError,"remote nodes"):
+            self.service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls,[])
+
+    def test_deployment_generation_must_exceed_observed_only_generation(self):
+        resource = ResourceRef(
+            "web","workload","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.state_repository.record_actual(ActualState(
+            resources=(ResourceState(resource,{
+                "generation":3,"runtime":"oci","artifact_id":IMAGE_ID,
+                "config":{"cpu_millis":500,"memory_mb":256},
+            }),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"observed generation"):
+            self.service.deploy(self.request(generation=3))
+        self.assertEqual(self.runner.calls,[])
+
+    def test_deployment_does_not_implicitly_adopt_external_workload(self):
+        external = ResourceRef(
+            "web","workload","local",Ownership.EXTERNAL,{"node_id":"node-a"}
+        )
+        self.state_repository.record_actual(ActualState(
+            resources=(ResourceState(external,{"generation":1,"runtime":"oci"}),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"cannot take ownership"):
+            self.service.deploy(self.request(generation=2))
+        self.assertEqual(self.runner.calls,[])
+
+    def test_workload_id_collision_with_other_resource_type_is_rejected(self):
+        collision = ResourceRef(
+            "web","database","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.state_repository.replace_desired(DesiredState(
+            resources=(ResourceState(collision,{"generation":1}),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"collides"):
+            self.service.deploy(self.request())
+        self.assertEqual(self.runner.calls,[])
+
+    def test_generation_cannot_move_backwards(self):
+        self.service.deploy(self.request(generation=2))
+        with self.assertRaisesRegex(DeploymentConflictError,"move backwards"):
+            self.service.deploy(self.request(build_id="build-old",generation=1))
+        self.assertEqual(len(self.runner.calls),1)
+
+    def test_same_generation_cannot_change_workload_spec(self):
+        self.service.deploy(self.request(generation=1))
+        with self.assertRaisesRegex(DeploymentConflictError,"higher generation"):
+            self.service.deploy(self.request(
+                build_id="build-changed",generation=1,
+                config={"cpu_millis":1000,"memory_mb":256},
+            ))
+        self.assertEqual(len(self.runner.calls),1)
+
+    def test_deployment_preserves_other_desired_resources_in_scope(self):
+        other = ResourceRef(
+            "database","workload","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.state_repository.replace_desired(DesiredState(
+            resources=(ResourceState(other,{"generation":1,"runtime":"oci"}),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        result = self.service.deploy(self.request())
+        self.assertEqual(result.status,DeploymentStatus.DISPATCHED)
+        resources=self.state_repository.load_snapshot("project-a").desired.resources
+        self.assertEqual({item.resource.resource_id for item in resources},{"database","web"})
+
+
+if __name__ == "__main__":
+    unittest.main()
