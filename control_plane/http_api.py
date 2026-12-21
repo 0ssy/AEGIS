@@ -262,7 +262,10 @@ class AegisHTTPAPI:
                 self._send(405, {"error": "method not allowed"})
 
         self.server = ThreadingHTTPServer((host, port), Handler)
-        self.server.daemon_threads = True
+        # Do not abandon in-flight deployment handlers while their SQLite
+        # dependencies are being closed during graceful process shutdown.
+        self.server.daemon_threads = False
+        self.server.block_on_close = True
         self.server.allow_reuse_address = True
 
     @property
