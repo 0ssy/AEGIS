@@ -27,7 +27,7 @@ def _write_key(path, key):
 def _issue_cert(subject_name, public_key, issuer_cert, issuer_key, *, ca=False,
                 san_ip=None, extended_usage=None):
     subject=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,subject_name)])
-    now=datetime.now(timezone.utc)
+    now=datetime.now(timezone.utc).replace(tzinfo=None)
     builder=(
         x509.CertificateBuilder()
         .subject_name(subject)
