@@ -202,6 +202,7 @@ class DeploymentService:
         inbox_for_node: Callable[[str], AgentCommandInbox],
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_state_retries: int = 3,
+        secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -222,7 +223,10 @@ class DeploymentService:
         self.current_controller = current_controller
         self.inbox_for_node = inbox_for_node
         self.clock = clock
+        if secret_validator is not None and not callable(secret_validator):
+            raise ValueError("secret_validator must be callable")
         self.max_state_retries = max_state_retries
+        self.secret_validator = secret_validator
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -239,6 +243,18 @@ class DeploymentService:
             or controller_epoch < 1
         ):
             raise DeploymentError("deployment requires a valid active controller identity and epoch")
+        secret_refs = request.config.get("secret_refs", {})
+        if secret_refs:
+            if self.secret_validator is None:
+                raise DeploymentError(
+                    "deployment references project secrets but no secret store is configured"
+                )
+            try:
+                self.secret_validator(request.build.scope, secret_refs)
+            except Exception as exc:
+                raise DeploymentError(
+                    "deployment references a missing or unavailable project secret version"
+                ) from exc
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             return DeploymentResult(
