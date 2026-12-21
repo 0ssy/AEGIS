@@ -270,8 +270,15 @@ class SecureNodeAgentTransport:
             raise PermissionError("agent credential is revoked")
         if credential.expires_at and self._expired(credential.expires_at):
             raise PermissionError("agent credential is expired")
-        if self._expired(envelope.expires_at):
+        expiry = self._parse_timestamp(envelope.expires_at)
+        if expiry <= self.clock():
             raise PermissionError("node-agent envelope is expired")
+        if envelope.message.sent_at:
+            sent_at = self._parse_timestamp(envelope.message.sent_at)
+            if sent_at > self.clock() + timedelta(seconds=self.max_clock_skew_seconds):
+                raise PermissionError("node-agent message timestamp is too far in the future")
+            if sent_at > expiry:
+                raise ValueError("node-agent message timestamp must precede envelope expiry")
         if not self.signer.verify(envelope, credential):
             raise PermissionError("node-agent signature verification failed")
         expiry = self._parse_timestamp(envelope.expires_at)
