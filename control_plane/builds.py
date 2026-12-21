@@ -86,6 +86,9 @@ class BuildRecord:
     started_at: Optional[str]
     completed_at: Optional[str]
     fingerprint: str
+    attempts: int = 0
+    lease_owner: Optional[str] = None
+    lease_expires_at: Optional[str] = None
 
 
 class BuildRepository:
@@ -116,9 +119,23 @@ class BuildRepository:
                 created_at TEXT NOT NULL,
                 started_at TEXT,
                 completed_at TEXT,
-                fingerprint TEXT NOT NULL
+                fingerprint TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                lease_owner TEXT,
+                lease_expires_at TEXT
             )
         """)
+        columns = {
+            row["name"] for row in self._db.execute("PRAGMA table_info(builds)").fetchall()
+        }
+        migrations = {
+            "attempts": "INTEGER NOT NULL DEFAULT 0",
+            "lease_owner": "TEXT",
+            "lease_expires_at": "TEXT",
+        }
+        for name, definition in migrations.items():
+            if name not in columns:
+                self._db.execute(f"ALTER TABLE builds ADD COLUMN {name} {definition}")
 
     @staticmethod
     def _fingerprint(request: BuildRequest) -> str:
@@ -161,49 +178,121 @@ class BuildRepository:
                 raise
             return self.get(request.build_id)
 
-    def mark_running(self, build_id: str, *, now: datetime) -> BuildRecord:
+    def claim_pending(
+        self,
+        worker_id: str,
+        *,
+        now: datetime,
+        lease_seconds: float = 960.0,
+        limit: int = 10,
+        max_attempts: int = 3,
+        build_id: Optional[str] = None,
+    ) -> tuple[BuildRecord, ...]:
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id is required")
+        if (
+            not isinstance(lease_seconds, (int, float)) or isinstance(lease_seconds, bool)
+            or not math.isfinite(lease_seconds) or lease_seconds <= 0
+        ):
+            raise ValueError("lease_seconds must be finite and positive")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
+        timestamp = self._timestamp(now)
+        expiry = self._timestamp(now + __import__("datetime").timedelta(seconds=lease_seconds))
         with self._lock:
-            cursor = self._db.execute(
-                """UPDATE builds SET status=?,started_at=?
-                   WHERE build_id=? AND status=?""",
-                (
-                    BuildStatus.RUNNING.value, self._timestamp(now),
-                    build_id, BuildStatus.QUEUED.value,
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise BuildConflictError("build is not in QUEUED state")
-            return self.get(build_id)
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                exhausted_query = (
+                    "UPDATE builds SET status=?,error=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL "
+                    "WHERE status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=? AND attempts>=?"
+                )
+                exhausted_args = (
+                    BuildStatus.FAILED.value, "worker lease expired; maximum attempts exhausted",
+                    timestamp, BuildStatus.RUNNING.value, timestamp, max_attempts,
+                )
+                if build_id is not None:
+                    exhausted_query += " AND build_id=?"
+                    exhausted_args += (build_id,)
+                self._db.execute(exhausted_query, exhausted_args)
+                query = (
+                    "SELECT build_id FROM builds WHERE "
+                    "(status=? OR (status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=? AND attempts<?))"
+                )
+                args = [BuildStatus.QUEUED.value, BuildStatus.RUNNING.value, timestamp, max_attempts]
+                if build_id is not None:
+                    query += " AND build_id=?"
+                    args.append(build_id)
+                query += " ORDER BY created_at,build_id LIMIT ?"
+                args.append(limit)
+                candidates = self._db.execute(query, tuple(args)).fetchall()
+                claimed = []
+                for candidate in candidates:
+                    cursor = self._db.execute(
+                        """UPDATE builds SET status=?,lease_owner=?,lease_expires_at=?,
+                           attempts=attempts+1,started_at=COALESCE(started_at,?),error=NULL
+                           WHERE build_id=? AND (
+                               status=? OR (status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)
+                           )""",
+                        (
+                            BuildStatus.RUNNING.value, worker_id, expiry, timestamp,
+                            candidate["build_id"], BuildStatus.QUEUED.value,
+                            BuildStatus.RUNNING.value, timestamp,
+                        ),
+                    )
+                    if cursor.rowcount == 1:
+                        claimed.append(candidate["build_id"])
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+            return tuple(self.get(identifier) for identifier in claimed)
 
-    def mark_succeeded(self, build_id: str, artifact_id: str, *, now: datetime) -> BuildRecord:
+    def mark_running(self, build_id: str, *, now: datetime) -> BuildRecord:
+        """Compatibility wrapper that claims one queued build with a bounded lease."""
+        claims = self.claim_pending(
+            "legacy-build-worker", now=now, lease_seconds=960, limit=1,
+            build_id=build_id,
+        )
+        if not claims:
+            raise BuildConflictError("build is not available to claim")
+        return claims[0]
+
+    def mark_succeeded(
+        self, build_id: str, artifact_id: str, *, worker_id: str, now: datetime
+    ) -> BuildRecord:
         if not isinstance(artifact_id, str) or not _IMAGE_ID.fullmatch(artifact_id):
             raise ValueError("artifact_id must be an immutable sha256 image ID")
         with self._lock:
             cursor = self._db.execute(
                 """UPDATE builds SET status=?,artifact_id=?,error=NULL,completed_at=?
-                   WHERE build_id=? AND status=?""",
+                   WHERE build_id=? AND status=? AND lease_owner=?""",
                 (
                     BuildStatus.SUCCEEDED.value, artifact_id, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value,
+                    build_id, BuildStatus.RUNNING.value, worker_id,
                 ),
             )
             if cursor.rowcount != 1:
-                raise BuildConflictError("build is not in RUNNING state")
+                raise BuildConflictError("build is not RUNNING under this worker lease")
             return self.get(build_id)
 
-    def mark_failed(self, build_id: str, error: str, *, now: datetime) -> BuildRecord:
+    def mark_failed(
+        self, build_id: str, error: str, *, worker_id: str, now: datetime
+    ) -> BuildRecord:
         safe_error = (error or "build failed")[:500]
         with self._lock:
             cursor = self._db.execute(
-                """UPDATE builds SET status=?,error=?,completed_at=?
-                   WHERE build_id=? AND status=?""",
+                """UPDATE builds SET status=?,error=?,completed_at=?,
+                   lease_owner=NULL,lease_expires_at=NULL
+                   WHERE build_id=? AND status=? AND lease_owner=?""",
                 (
                     BuildStatus.FAILED.value, safe_error, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value,
+                    build_id, BuildStatus.RUNNING.value, worker_id,
                 ),
             )
             if cursor.rowcount != 1:
-                raise BuildConflictError("build is not in RUNNING state")
+                raise BuildConflictError("build is not RUNNING under this worker lease")
             return self.get(build_id)
 
     def get(self, build_id: str) -> BuildRecord:
@@ -251,6 +340,9 @@ class BuildRepository:
             error=row["error"], created_at=row["created_at"],
             started_at=row["started_at"], completed_at=row["completed_at"],
             fingerprint=row["fingerprint"],
+            attempts=int(row["attempts"]),
+            lease_owner=row["lease_owner"],
+            lease_expires_at=row["lease_expires_at"],
         )
 
 
@@ -342,7 +434,7 @@ class LocalOCIBuilder:
 
 
 class BuildService:
-    """Coordinates durable build state and the local OCI builder."""
+    """Coordinates durable build state and leased local build workers."""
 
     def __init__(
         self,
@@ -350,31 +442,65 @@ class BuildService:
         builder: LocalOCIBuilder,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        lease_seconds: Optional[float] = None,
+        max_attempts: int = 3,
     ):
+        default_lease = float(getattr(builder, "timeout_seconds", 900.0)) + 60.0
+        selected_lease = default_lease if lease_seconds is None else lease_seconds
+        if (
+            not isinstance(selected_lease, (int, float)) or isinstance(selected_lease, bool)
+            or not math.isfinite(selected_lease) or selected_lease <= 0
+        ):
+            raise ValueError("lease_seconds must be finite and positive")
+        if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
+            raise ValueError("max_attempts must be a positive integer")
         self.repository = repository
         self.builder = builder
         self.clock = clock
+        self.lease_seconds = float(selected_lease)
+        self.max_attempts = max_attempts
 
     def build(self, request: BuildRequest) -> BuildRecord:
         record = self.repository.create(request, now=self.clock())
         if record.status == BuildStatus.SUCCEEDED:
             return record
-        if record.status != BuildStatus.QUEUED:
+        if record.status == BuildStatus.FAILED:
+            raise BuildConflictError(f"build {request.build_id!r} has failed")
+        worker_id = "build-" + str(uuid.uuid4())
+        claims = self.repository.claim_pending(
+            worker_id, now=self.clock(), lease_seconds=self.lease_seconds,
+            limit=1, max_attempts=self.max_attempts, build_id=request.build_id,
+        )
+        if not claims:
             raise BuildConflictError(
-                f"build {request.build_id!r} is already {record.status.value.lower()}"
+                f"build {request.build_id!r} is leased by another worker or unavailable"
             )
-        self.repository.mark_running(request.build_id, now=self.clock())
+        return self._execute(claims[0], worker_id)
+
+    def recover_pending(self, worker_id: str, *, limit: int = 10) -> tuple[BuildRecord, ...]:
+        """Claim queued or lease-expired builds for a supervised worker."""
+        claims = self.repository.claim_pending(
+            worker_id, now=self.clock(), lease_seconds=self.lease_seconds,
+            limit=limit, max_attempts=self.max_attempts,
+        )
+        return tuple(self._execute(record, worker_id) for record in claims)
+
+    def _execute(self, record: BuildRecord, worker_id: str) -> BuildRecord:
+        request = BuildRequest(
+            scope=record.scope, context_path=record.context_path,
+            dockerfile=record.dockerfile, build_id=record.build_id,
+        )
         try:
             artifact_id = self.builder.build(request)
         except BuildExecutionError as exc:
             return self.repository.mark_failed(
-                request.build_id, str(exc), now=self.clock()
+                record.build_id, str(exc), worker_id=worker_id, now=self.clock()
             )
         except Exception:
             return self.repository.mark_failed(
-                request.build_id, "unexpected local build failure",
-                now=self.clock(),
+                record.build_id, "unexpected local build failure",
+                worker_id=worker_id, now=self.clock(),
             )
         return self.repository.mark_succeeded(
-            request.build_id, artifact_id, now=self.clock()
+            record.build_id, artifact_id, worker_id=worker_id, now=self.clock()
         )
