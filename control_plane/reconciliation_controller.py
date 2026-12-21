@@ -190,7 +190,7 @@ class ReconciliationController:
         now = self.clock()
         if now.tzinfo is None:
             raise ValueError("reconciliation clock must be timezone-aware")
-        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}"
+        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}"
         command_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-command:" + identity))
         correlation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-correlation:" + command_id))
         command = AgentCommand(
