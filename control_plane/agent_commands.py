@@ -133,6 +133,7 @@ class AgentCommandInbox:
                 operation TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 accepted_at TEXT NOT NULL,
+                correlation_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'ACCEPTED',
                 acknowledged_at TEXT,
                 ack_detail TEXT,
@@ -142,6 +143,23 @@ class AgentCommandInbox:
                 ON agent_command(node_id, accepted_at);
             """
         )
+        # Additive migration keeps inbox files created by an earlier 1.0
+        # development build readable without discarding accepted commands.
+        columns = {
+            row["name"] for row in self.connection.execute(
+                "PRAGMA table_info(agent_command)"
+            ).fetchall()
+        }
+        for name, declaration in (
+            ("correlation_id", "TEXT NOT NULL DEFAULT ''"),
+            ("status", "TEXT NOT NULL DEFAULT 'ACCEPTED'"),
+            ("acknowledged_at", "TEXT"),
+            ("ack_detail", "TEXT"),
+        ):
+            if name not in columns:
+                self.connection.execute(
+                    f"ALTER TABLE agent_command ADD COLUMN {name} {declaration}"
+                )
 
     def close(self) -> None:
         self.connection.close()
@@ -209,7 +227,7 @@ class AgentCommandInbox:
                     command.workload_generation, command.controller_id,
                     command.controller_epoch, command.operation.value,
                     json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
-                    accepted_at,
+                    accepted_at, command.correlation_id,
                 ),
             )
             self.connection.execute("COMMIT")
@@ -251,11 +269,12 @@ class AgentCommandInbox:
                 raise KeyError("acknowledgement references an unknown command")
             expected = (
                 row["node_id"], row["workload_id"], int(row["workload_generation"]),
-                int(row["controller_epoch"]),
+                int(row["controller_epoch"]), row["correlation_id"],
             )
             received = (
                 acknowledgement.node_id, acknowledgement.workload_id,
                 acknowledgement.workload_generation, acknowledgement.controller_epoch,
+                acknowledgement.correlation_id,
             )
             if expected != received:
                 raise PermissionError("acknowledgement identity does not match the accepted command")
