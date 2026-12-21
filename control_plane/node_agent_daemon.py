@@ -15,8 +15,7 @@ import threading
 from typing import Any, Mapping
 
 from .agent_commands import AgentCommandInbox
-from .node_agent import DockerCLIAdapter, NodeAgent
-from .node_agent_service import NodeAgentService
+from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .remote_agent_transport import (
     NodeAcknowledgementHTTPClient,
     NodeCommandHTTPServer,
