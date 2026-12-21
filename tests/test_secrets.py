@@ -42,6 +42,14 @@ class TestSQLiteSecretStore(unittest.TestCase):
             self.store.resolve("project-a",second.secret_id,2),"new-value"
         )
 
+    def test_has_version_validates_pinned_versions_without_decrypting(self):
+        first=self.store.put("project-a","api-key","one")
+        second=self.store.put("project-a","api-key","two")
+        self.assertTrue(self.store.has_version("project-a",first.secret_id,1))
+        self.assertTrue(self.store.has_version("project-a",second.secret_id,2))
+        self.assertFalse(self.store.has_version("project-a",first.secret_id,3))
+        self.assertFalse(self.store.has_version("project-b",first.secret_id,1))
+
     def test_secret_ids_are_scoped_to_project(self):
         metadata=self.store.put("project-a","token","value")
         with self.assertRaises(SecretNotFoundError):
