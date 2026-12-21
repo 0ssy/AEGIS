@@ -23,7 +23,8 @@ AEGIS is actively under development. The repository contains working foundations
 - A leader-elected local reconciliation service loop that renews controller leases, scans persisted scopes, stages fenced commands, and dispatches through the durable outbox.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
-- A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
+- A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- A mutually authenticated HTTPS command transport with HMAC-signed envelopes, replay protection, persistent controller fencing, and a remote inbox adapter that plugs into the durable outbox. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
 - File-backed node-state persistence with a persistent registry facade. A node restored after a control-plane restart is marked offline until it reports fresh health evidence.
 - HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
 - Deterministic multi-node placement, in-memory node-local desired/actual workload tracking, and bounded dispatch orchestration.
@@ -146,6 +147,7 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Policy-governed reconciliation](docs/POLICY-GOVERNED-RECONCILIATION.md)
 - [Durable command outbox](docs/DURABLE-COMMAND-OUTBOX.md)
 - [Leader-elected reconciliation service](docs/RECONCILIATION-SERVICE.md)
+- [Remote node command transport](docs/REMOTE-NODE-TRANSPORT.md)
 
 ## Non-negotiable engineering principles
 

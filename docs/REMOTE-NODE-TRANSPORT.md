@@ -1,0 +1,63 @@
+# Remote Node Command Transport
+
+Status: implemented and tested as a mutually authenticated HTTPS command endpoint, signed command envelopes, and a remote inbox adapter. This is a transport foundation, not a complete production PKI or node-management service.
+
+## End-to-end path
+
+The control-plane outbox dispatcher can use `RemoteNodeInbox` as its node inbox adapter:
+
+1. The dispatcher claims a durable outbox command.
+2. RemoteNodeInbox verifies the live controller ID/epoch/lease supplied by the reconciliation service.
+3. It allocates a persistent per-node sequence number and a fresh nonce/message ID.
+4. CommandEnvelopeSigner creates a canonical HMAC-SHA256 signature over the complete command, key ID, nonce, message ID, sequence, and controller lease expiry.
+5. NodeCommandHTTPClient sends the envelope over HTTPS using a client certificate.
+6. NodeCommandHTTPServer requires a client certificate signed by its configured CA and enforces TLS 1.2 or newer.
+7. NodeCommandReceiver validates controller credential identity, credential revocation/expiry, command deadline, controller lease, clock skew, HMAC signature, nonce/message/sequence replay protection, and the persistent controller epoch fence.
+8. The receiver commits the command to the node-local SQLite inbox. NodeAgent later claims and executes it.
+9. The outbox is acknowledged only after the node inbox confirms durable acceptance.
+
+A retry uses a new transport message ID, nonce, and sequence while retaining the original command ID/idempotency key. Replay protection therefore rejects repeated transport envelopes while the inbox safely deduplicates delivery retries.
+
+## Node configuration
+
+The node endpoint requires:
+
+- Server certificate and private key.
+- CA certificate used to validate controller client certificates.
+- A controller credential provider mapping controller ID + key ID to the HMAC secret.
+- A durable replay guard, preferably SQLiteReplayGuard.
+- SQLiteControllerFenceStore shared with the local node agent's current-controller callback.
+- AgentCommandInbox for durable command acceptance.
+
+Configure NodeAgent's `current_controller` callback to use `SQLiteControllerFenceStore.current()`. This makes the agent reject execution after the signed controller lease expires or a higher controller epoch is accepted.
+
+## Control-plane configuration
+
+The controller requires:
+
+- A client certificate/key trusted by the node's CA.
+- The node server CA certificate for hostname and chain verification.
+- An AgentCredential whose identity matches the controller ID.
+- SQLiteSequenceStore for persistent per-node sequence numbers.
+- A live controller lease callback, such as `ReconciliationService.current_lease()`.
+
+Provide a `RemoteNodeInbox` for each remote node to the existing outbox dispatcher. The outbox remains at-least-once; node inbox idempotency prevents duplicate command acceptance.
+
+## Security boundaries
+
+- TLS requires mutual certificate authentication; the client verifies the server CA and hostname.
+- HMAC-SHA256 binds command content to a controller credential.
+- Replay guard enforces nonce, message-ID, and monotonic sequence checks.
+- A persistent controller fence rejects lower epochs and identity changes without an epoch increment.
+- Commands remain declarative and allow-listed. No shell or arbitrary command execution is introduced.
+- HTTP requests have a bounded body size and connection timeout.
+
+The TLS client certificate is validated against the configured CA, while the HMAC credential binds the logical controller ID. This implementation does not yet map certificate subject/SAN identities to controller IDs or provide a production PKI enrollment and rotation workflow.
+
+## Explicit limitations
+
+- The server is a library component; systemd/Windows service packaging and process supervision are not included.
+- The default in-memory credential provider is for development. A production secret store, key rotation, revocation distribution, and bootstrap enrollment are required.
+- No agent heartbeat/telemetry channel, bidirectional streaming, certificate pinning, network discovery, or multi-region routing.
+- Controller lease updates reach the node with signed commands; a separate authenticated heartbeat/lease-renewal channel is still required for long-lived idle nodes.
+- Remote execution is at-least-once, not exactly-once. The node's runtime and command operations must be idempotent or recoverable.

@@ -123,6 +123,14 @@ class ReconciliationService:
         )
         return self._lease
 
+    def current_lease(self) -> tuple[str, int, str]:
+        """Return the current live controller ID, epoch, and lease expiry."""
+        self._current_fence()
+        lease = self.scheduler.current_controller_lease()
+        if lease is None:
+            raise FencingError("controller lease is unavailable")
+        return lease.controller_id, lease.epoch, lease.lease_until
+
     def _current_fence(self) -> tuple[str, int]:
         now = self.clock()
         if now.tzinfo is None:
