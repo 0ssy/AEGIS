@@ -387,10 +387,49 @@ class AgentCommandInbox:
                 raise ValueError("artifact_id must be a non-empty string")
             if payload["runtime"] not in {"oci", "python"}:
                 raise ValueError("runtime is not allow-listed")
-            if "config" in payload and not isinstance(payload["config"], Mapping):
-                raise ValueError("config must be an object")
-            if "config" in payload and len(json.dumps(payload["config"])) > 16384:
-                raise ValueError("config exceeds the 16 KiB contract limit")
+            if "config" in payload:
+                config = payload["config"]
+                if not isinstance(config, Mapping):
+                    raise ValueError("config must be an object")
+                allowed_config = {
+                    "env", "ports", "cpu_millis", "memory_mb",
+                    "restart_policy", "working_directory",
+                }
+                if not set(config).issubset(allowed_config):
+                    raise ValueError("config contains unsupported or executable fields")
+                if "env" in config:
+                    env = config["env"]
+                    if not isinstance(env, Mapping) or any(
+                        not isinstance(key, str) or not isinstance(value, str)
+                        for key, value in env.items()
+                    ):
+                        raise ValueError("config.env must map strings to strings")
+                if "ports" in config:
+                    ports = config["ports"]
+                    if not isinstance(ports, list) or any(
+                        not isinstance(port, int) or isinstance(port, bool)
+                        or port < 1 or port > 65535 for port in ports
+                    ):
+                        raise ValueError("config.ports must contain valid TCP/UDP port numbers")
+                for field_name in ("cpu_millis", "memory_mb"):
+                    if field_name in config and (
+                        not isinstance(config[field_name], int)
+                        or isinstance(config[field_name], bool)
+                        or config[field_name] < 1
+                    ):
+                        raise ValueError(f"config.{field_name} must be a positive integer")
+                if "restart_policy" in config and config["restart_policy"] not in {
+                    "never", "on-failure", "always"
+                }:
+                    raise ValueError("config.restart_policy is not allow-listed")
+                if "working_directory" in config and (
+                    not isinstance(config["working_directory"], str)
+                    or not config["working_directory"].startswith("/")
+                    or ".." in config["working_directory"].split("/")
+                ):
+                    raise ValueError("config.working_directory must be an absolute normalized path")
+                if len(json.dumps(config)) > 16384:
+                    raise ValueError("config exceeds the 16 KiB contract limit")
         elif payload:
             raise ValueError(f"{operation.value} does not accept a payload")
 
