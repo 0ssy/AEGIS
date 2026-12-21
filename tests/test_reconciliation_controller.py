@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from control_plane import ReconciliationController as PublicReconciliationController
 from control_plane.agent_commands import AgentCommandInbox, AgentOperation
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.reconciliation_controller import ReconciliationController
@@ -11,6 +12,9 @@ from control_plane.state_store import SQLiteStateRepository
 NOW=datetime(2026,12,21,14,0,tzinfo=timezone.utc)
 
 class TestReconciliationController(unittest.TestCase):
+    def test_controller_is_exported_from_control_plane(self):
+        self.assertIs(PublicReconciliationController, ReconciliationController)
+
     def setUp(self):
         self.repo=SQLiteStateRepository()
         self.inbox=AgentCommandInbox(local_node_id="node-a")
