@@ -207,6 +207,6 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         self.assertEqual(observed[0]["spec"]["config"]["cpu_millis"],500)
         self.assertEqual(observed[0]["spec"]["config"]["memory_mb"],256)
         self.assertEqual(observed[0]["spec"]["config"]["env"],{"APP_MODE":"production"})
-        self.assertFalse(observed[0]["spec"]["_aegis_running"] is False)
+        self.assertTrue(observed[0]["spec"]["_aegis_running"])
 
 if __name__=="__main__": unittest.main()
