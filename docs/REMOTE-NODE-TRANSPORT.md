@@ -69,6 +69,20 @@ The node agent can now report terminal execution evidence back to the control pl
 
 The acknowledgement is execution evidence, not a complete runtime observation. It does not by itself prove that a service is healthy or reachable. Actual-state observation, health checks, and reconciliation against runtime telemetry remain separate capabilities.
 
+## Node heartbeat and actual-state observations
+
+Nodes can also send periodic signed heartbeats over mTLS:
+
+- Heartbeats include node ID, send time, capabilities, bounded health metadata, and scoped actual workload observations.
+- The node agent's `build_heartbeat()` collects workloads from runtimes that implement `list_managed_workloads()`; `send_heartbeat(sink)` sends the resulting contract. The caller is responsible for scheduling it.
+- The Docker CLI adapter lists only containers carrying AEGIS ownership labels and the reporting node ID. New workload commands include their project scope, and the adapter persists that scope as a container label.
+- The control-plane receiver verifies the node credential, credential status/expiry, timestamp age/skew, HMAC signature, nonce, message ID, and monotonic sequence.
+- Actual-state updates replace only resources attributed to the reporting node while preserving observations from other nodes.
+- A heartbeat that no longer reports a previously managed workload removes that node's old actual-state entry; desired state is not modified.
+- The control plane persists the latest heartbeat sequence, timestamp, capabilities, and health metadata.
+
+This provides observed-state input to reconciliation; it does not itself prove application health. Container state such as RUNNING is not equivalent to a successful health check, user-facing availability, or readiness.
+
 ## Explicit limitations
 
 - The server is a library component; systemd/Windows service packaging and process supervision are not included.

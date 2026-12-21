@@ -174,7 +174,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
             self.adapter.start("node-a","web",3,{"artifact_id":"latest"})
         self.runner.assert_not_called()
     def test_existing_container_must_match_ownership_and_image(self):
-        item={"Config":{"Labels":{"io.aegis.managed":"true","io.aegis.node":"node-a","io.aegis.workload":"web","io.aegis.generation":"3"}},"Image":"sha256:"+"a"*64,"State":{"Running":True}}
+        item={"Config":{"Image":"sha256:"+"a"*64,"Labels":{"io.aegis.managed":"true","io.aegis.node":"node-a","io.aegis.workload":"web","io.aegis.generation":"3"}},"Image":"sha256:"+"b"*64,"State":{"Running":True}}
         self.runner.return_value=subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr="")
         self.adapter.start("node-a","web",3,{"artifact_id":"sha256:"+"a"*64,"runtime":"oci"})
         self.runner.assert_called_once()

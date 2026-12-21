@@ -14,6 +14,20 @@ def _index(resources: tuple[ResourceState, ...]) -> dict[tuple[str, str, str], R
     }
 
 
+def _matches_desired(expected: Mapping[str, object], observed: Mapping[str, object]) -> bool:
+    """Require every desired field while allowing runtime-only observed fields."""
+    for key, value in expected.items():
+        if key not in observed:
+            return False
+        actual_value = observed[key]
+        if isinstance(value, Mapping):
+            if not isinstance(actual_value, Mapping) or not _matches_desired(value, actual_value):
+                return False
+        elif value != actual_value:
+            return False
+    return True
+
+
 def reconcile(desired: DesiredState, actual: ActualState) -> tuple[Drift, ...]:
     """Compare state envelopes without applying changes.
 
@@ -46,8 +60,12 @@ def reconcile(desired: DesiredState, actual: ActualState) -> tuple[Drift, ...]:
             kind = "MISSING"
             desired_spec = expected.spec
             actual_spec = {}
-        elif expected.spec != observed.spec:
+        elif not _matches_desired(expected.spec, observed.spec):
             kind = "CHANGED"
+            desired_spec = expected.spec
+            actual_spec = observed.spec
+        elif observed.spec.get("_aegis_running") is False:
+            kind = "UNHEALTHY"
             desired_spec = expected.spec
             actual_spec = observed.spec
         else:

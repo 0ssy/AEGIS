@@ -19,9 +19,10 @@ Status: implemented as a local planning and enqueue layer that connects persiste
 - CHANGED: start a new generation only when desired generation is strictly greater than actual generation. A changed spec without a generation increment is blocked.
 - UNEXPECTED: propose stopping the observed generation only for AEGIS-managed or explicitly policy-authorized adopted resources. The agent refuses to stop the current or a newer desired generation.
 - EXTERNAL: observation only.
+- UNHEALTHY: restart the same desired generation when the runtime reports a stopped container; the agent rechecks generation and controller fencing before restarting.
 - IN_SYNC: no action.
 
-A changed workload starts as a new generation. This is not yet a complete rollout controller: health verification, traffic shifting, rollback, and old-generation cleanup after successful rollout remain future work.
+A changed workload starts as a new generation. A stopped but otherwise matching workload can be restarted in place after explicit policy approval. This is not yet a complete rollout controller: health verification, traffic shifting, rollback, and old-generation cleanup after successful rollout remain future work.
 
 ## Idempotency and stale-state protection
 
@@ -41,3 +42,10 @@ The controller accepts an explicit callback with the resource, requested operati
 - No full rollout, health gate, rollback, or cleanup workflow.
 - No multi-host consensus or distributed transactional outbox.
 - Provider capabilities, authorization policy storage, and audit event persistence still require production implementations.
+
+
+## Runtime observation and retry behavior
+
+The Docker adapter reports the immutable image reference and normalized configuration as actual spec fields. Runtime-only fields (container status, running state, exit code, and timestamps) are kept separate from the desired spec comparison. The reconciler compares every desired field, including nested configuration fields, while allowing additional observed runtime fields.
+
+A stopped but otherwise matching managed workload is classified as `UNHEALTHY`. If policy authorizes recovery, the controller issues a same-generation restart command. The node agent rechecks the current controller fence and desired generation immediately before execution. If the terminal acknowledgement is FAILED or REJECTED, the next reconciliation plan incorporates that failure evidence into command identity so a new retry command can be issued. Successful acknowledgements alone do not mark a workload healthy; a subsequent node heartbeat must report the observed running state.

@@ -8,12 +8,16 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from typing import Any, Callable, Mapping, Optional, Protocol
 from .agent_commands import (
     AcknowledgementStatus, AgentCommandAcknowledgement,
     AgentCommandInbox, AgentOperation,
 )
+from .contracts import Ownership, ResourceRef
+from .state import ActualState, ResourceState
+from .remote_agent_transport import NodeHeartbeat
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -84,12 +88,17 @@ class DockerCLIAdapter:
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
+        scope = payload.get("scope")
+        if scope is not None:
+            if not isinstance(scope, str) or not scope.strip():
+                raise ValueError("scope must be a non-empty string")
+            labels["io.aegis.scope"] = scope
         existing = self._inspect(name)
         if existing is not None:
             actual = existing.get("Config", {}).get("Labels") or {}
             if any(actual.get(k) != v for k, v in labels.items()):
                 raise RuntimeExecutionError("Container name belongs to a different workload")
-            if existing.get("Image") != image:
+            if existing.get("Config", {}).get("Image") != image:
                 raise RuntimeExecutionError("Existing workload generation uses a different image")
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
@@ -149,7 +158,10 @@ class DockerCLIAdapter:
         name, item = self._owned(node_id, workload_id, generation)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
-        self._run(["restart", "--time", "10", name])
+        if item.get("State", {}).get("Running"):
+            self._run(["restart", "--time", "10", name])
+        else:
+            self._run(["start", name])
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
         _, item = self._owned(node_id, workload_id, generation)
@@ -158,6 +170,77 @@ class DockerCLIAdapter:
         return {"exists": True, "running": bool(item.get("State", {}).get("Running")),
                 "status": item.get("State", {}).get("Status"), "image": item.get("Image"),
                 "container_id": item.get("Id")}
+
+    def list_managed_workloads(self, node_id: str) -> tuple[dict[str, Any], ...]:
+        """Observe only containers carrying AEGIS ownership and node labels."""
+        result = self._run([
+            "container", "ls", "--all", "--quiet",
+            "--filter", "label=io.aegis.managed=true",
+        ])
+        identifiers = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if not identifiers:
+            return ()
+        inspected = self._run(["container", "inspect", *identifiers])
+        try:
+            containers = json.loads(inspected.stdout)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI workload listing") from exc
+        observations = []
+        for item in containers:
+            labels = item.get("Config", {}).get("Labels") or {}
+            if labels.get("io.aegis.managed") != "true" or labels.get("io.aegis.node") != node_id:
+                continue
+            scope = labels.get("io.aegis.scope")
+            workload_id = labels.get("io.aegis.workload")
+            try:
+                generation = int(labels.get("io.aegis.generation", ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(scope, str) or not scope.strip() or not workload_id or generation < 1:
+                continue
+            state = item.get("State", {})
+            config = item.get("Config", {})
+            host = item.get("HostConfig", {})
+            env = {}
+            for entry in config.get("Env") or ():
+                if isinstance(entry, str) and "=" in entry:
+                    key, value = entry.split("=", 1)
+                    env[key] = value
+            restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
+            restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
+            actual_config = {
+                "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
+                "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
+                "env": env,
+                "restart_policy": restart_policy or "never",
+            }
+            if config.get("WorkingDir"):
+                actual_config["working_directory"] = config["WorkingDir"]
+            running = bool(state.get("Running"))
+            observations.append({
+                "scope": scope,
+                "resource": ResourceRef(
+                    resource_id=workload_id, resource_type="workload",
+                    provider="local", ownership=Ownership.AEGIS,
+                    metadata={
+                        "node_id": node_id,
+                        "runtime_status": state.get("Status", "unknown"),
+                        "running": running,
+                        "exit_code": state.get("ExitCode"),
+                        "started_at": state.get("StartedAt"),
+                        "finished_at": state.get("FinishedAt"),
+                    },
+                ),
+                "spec": {
+                    "generation": generation,
+                    "runtime": "oci",
+                    "artifact_id": config.get("Image"),
+                    "config": actual_config,
+                    "_aegis_running": running,
+                    "_aegis_status": state.get("Status", "unknown"),
+                },
+            })
+        return tuple(observations)
 
 class NodeAgent:
     """Lease-claiming node worker; revalidates authority and generation before execution."""
@@ -196,6 +279,50 @@ class NodeAgent:
         finally:
             self._lock.release()
 
+    def build_heartbeat(
+        self,
+        *,
+        capabilities: tuple[str, ...] = (),
+        health: Optional[Mapping[str, Any]] = None,
+    ) -> NodeHeartbeat:
+        """Build a signed-transport-ready heartbeat from the local runtime."""
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("node-agent clock must be timezone-aware")
+        observations = ()
+        list_workloads = getattr(self.runtime, "list_managed_workloads", None)
+        if callable(list_workloads):
+            observations = list_workloads(self.node_id)
+        grouped: dict[str, list[ResourceState]] = {}
+        for item in observations:
+            scope = item["scope"]
+            grouped.setdefault(scope, []).append(
+                ResourceState(item["resource"], item["spec"])
+            )
+        actual_states = tuple(
+            ActualState(
+                tuple(resources), scope=scope, observed_at=now.isoformat()
+            )
+            for scope, resources in sorted(grouped.items())
+        )
+        return NodeHeartbeat(
+            node_id=self.node_id,
+            sent_at=now.astimezone(timezone.utc).isoformat(),
+            capabilities=capabilities,
+            health=dict(health or {}),
+            actual_states=actual_states,
+        )
+
+    def send_heartbeat(
+        self,
+        sink: Callable[[NodeHeartbeat], Any],
+        *,
+        capabilities: tuple[str, ...] = (),
+        health: Optional[Mapping[str, Any]] = None,
+    ) -> Any:
+        """Send a heartbeat; the caller schedules this at its desired interval."""
+        return sink(self.build_heartbeat(capabilities=capabilities, health=health))
+
     def flush_acknowledgements(self, *, limit: int = 32) -> int:
         """Deliver persisted terminal results; failures remain queued for retry."""
         if self.acknowledgement_sink is None:
@@ -215,6 +342,7 @@ class NodeAgent:
                     acknowledgement.command_id, str(exc), now=self.clock()
                 )
         return delivered
+
 
     def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
@@ -262,3 +390,117 @@ class NodeAgent:
         )
         self.inbox.acknowledge(ack, worker_id=worker_id)
         return AgentRunResult(row["command_id"], status, detail)
+
+class NodeAgentService:
+    """Supervised polling loop for commands, acknowledgements, and node heartbeats.
+
+    The service is intentionally independent of a particular init system. A systemd,
+    Windows Service, container supervisor, or test harness can own its lifecycle.
+    Workloads continue running when the control plane is unreachable; only control
+    traffic retries with bounded exponential backoff.
+    """
+
+    def __init__(
+        self,
+        *,
+        agent: NodeAgent,
+        heartbeat_sink: Callable[[NodeHeartbeat], Any],
+        poll_interval_seconds: float = 2.0,
+        heartbeat_interval_seconds: float = 15.0,
+        batch_size: int = 32,
+        capabilities: tuple[str, ...] = (),
+        health_provider: Optional[Callable[[], Mapping[str, Any]]] = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        on_error: Optional[Callable[[str, Exception], None]] = None,
+        max_retry_seconds: float = 60.0,
+    ):
+        if poll_interval_seconds <= 0 or heartbeat_interval_seconds <= 0:
+            raise ValueError("poll and heartbeat intervals must be positive")
+        if max_retry_seconds <= 0:
+            raise ValueError("max_retry_seconds must be positive")
+        if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer")
+        if not isinstance(capabilities, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in capabilities
+        ):
+            raise ValueError("capabilities must be a tuple of non-empty strings")
+        self.agent = agent
+        self.heartbeat_sink = heartbeat_sink
+        self.poll_interval_seconds = float(poll_interval_seconds)
+        self.heartbeat_interval_seconds = float(heartbeat_interval_seconds)
+        self.batch_size = batch_size
+        self.capabilities = capabilities
+        self.health_provider = health_provider or (lambda: {})
+        self.monotonic = monotonic
+        self.on_error = on_error
+        self.max_retry_seconds = float(max_retry_seconds)
+        self._last_heartbeat_success: Optional[float] = None
+        self._next_heartbeat_attempt = 0.0
+        self._heartbeat_failures = 0
+        self._tick_lock = threading.Lock()
+        self._stopped = threading.Event()
+        self._active_stop_event = self._stopped
+
+    @property
+    def heartbeat_failures(self) -> int:
+        return self._heartbeat_failures
+
+    @property
+    def last_heartbeat_success(self) -> Optional[float]:
+        return self._last_heartbeat_success
+
+    def _report(self, component: str, exc: Exception) -> None:
+        if self.on_error is not None:
+            try:
+                self.on_error(component, exc)
+            except Exception:
+                # An observability callback must never terminate the node worker.
+                return
+
+    def tick(self) -> tuple[AgentRunResult, ...]:
+        """Perform one command-poll cycle and a heartbeat when due."""
+        if not self._tick_lock.acquire(blocking=False):
+            return ()
+        try:
+            try:
+                results = self.agent.run_once(limit=self.batch_size)
+            except Exception as exc:
+                self._report("command-poll", exc)
+                results = ()
+            now = self.monotonic()
+            if now >= self._next_heartbeat_attempt:
+                try:
+                    health = self.health_provider()
+                    if not isinstance(health, Mapping):
+                        raise ValueError("health provider must return a mapping")
+                    self.agent.send_heartbeat(
+                        self.heartbeat_sink,
+                        capabilities=self.capabilities,
+                        health=health,
+                    )
+                    self._last_heartbeat_success = now
+                    self._heartbeat_failures = 0
+                    self._next_heartbeat_attempt = now + self.heartbeat_interval_seconds
+                except Exception as exc:
+                    self._heartbeat_failures += 1
+                    delay = min(
+                        self.heartbeat_interval_seconds * (2 ** min(self._heartbeat_failures - 1, 30)),
+                        self.max_retry_seconds,
+                    )
+                    self._next_heartbeat_attempt = now + delay
+                    self._report("heartbeat", exc)
+            return results
+        finally:
+            self._tick_lock.release()
+
+    def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
+        """Run until the owner requests shutdown; errors do not kill the loop."""
+        stop = stop_event or self._stopped
+        self._active_stop_event = stop
+        while not stop.is_set():
+            self.tick()
+            stop.wait(self.poll_interval_seconds)
+
+    def stop(self) -> None:
+        """Request shutdown for a service running without an external stop event."""
+        self._active_stop_event.set()

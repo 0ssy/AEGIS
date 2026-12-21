@@ -155,7 +155,7 @@ class ReconciliationController:
         payload: Mapping[str, object] = {}
         if drift.kind == "MISSING":
             operation = AgentOperation.START_WORKLOAD
-            generation, payload, reason = self._start_payload(drift.desired, resource)
+            generation, payload, reason = self._start_payload(drift.desired, resource, scope)
         elif drift.kind == "CHANGED":
             desired_generation = drift.desired.get("generation")
             actual_generation = drift.actual.get("generation")
@@ -167,7 +167,18 @@ class ReconciliationController:
             if desired_generation <= actual_generation:
                 return self._plain(scope, drift, "BLOCKED", False, "changed spec requires a strictly newer workload generation")
             operation = AgentOperation.START_WORKLOAD
-            generation, payload, reason = self._start_payload(drift.desired, resource)
+            generation, payload, reason = self._start_payload(drift.desired, resource, scope)
+        elif drift.kind == "UNHEALTHY":
+            desired_generation = drift.desired.get("generation")
+            generation = drift.actual.get("generation")
+            if (
+                not isinstance(generation, int) or isinstance(generation, bool)
+                or not isinstance(desired_generation, int) or isinstance(desired_generation, bool)
+                or generation != desired_generation
+            ):
+                return self._plain(scope, drift, "BLOCKED", False, "unhealthy workload generation does not match desired generation")
+            operation = AgentOperation.RESTART_WORKLOAD
+            reason = "stopped managed workload can be restarted after policy approval"
         elif drift.kind == "UNEXPECTED":
             operation = AgentOperation.STOP_WORKLOAD
             generation = drift.actual.get("generation")
@@ -190,7 +201,19 @@ class ReconciliationController:
         now = self.clock()
         if now.tzinfo is None:
             raise ValueError("reconciliation clock must be timezone-aware")
-        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}"
+        failure_marker = ""
+        failure_time = ""
+        for acknowledgement in self.repository.agent_acknowledgements(scope):
+            if (
+                acknowledgement["node_id"] == node_id
+                and acknowledgement["workload_id"] == resource.resource_id
+                and acknowledgement["workload_generation"] == generation
+                and acknowledgement["status"] in {"FAILED", "REJECTED"}
+            ):
+                if acknowledgement["received_at"] >= failure_time:
+                    failure_time = acknowledgement["received_at"]
+                    failure_marker = acknowledgement["fingerprint"]
+        identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}|{failure_marker}"
         command_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-command:" + identity))
         correlation_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-correlation:" + command_id))
         command = AgentCommand(
@@ -219,7 +242,7 @@ class ReconciliationController:
             return False
 
     @staticmethod
-    def _start_payload(spec: Mapping[str, object], resource: ResourceRef):
+    def _start_payload(spec: Mapping[str, object], resource: ResourceRef, scope: str):
         generation = spec.get("generation")
         artifact_id = spec.get("artifact_id")
         runtime = spec.get("runtime")
@@ -230,7 +253,10 @@ class ReconciliationController:
             return None, {}, "desired workload is missing immutable artifact or runtime"
         if runtime != "oci" or not isinstance(config, Mapping):
             return None, {}, "desired workload runtime or config is unsupported"
-        return generation, {"artifact_id": artifact_id, "runtime": runtime, "config": dict(config)}, "desired workload can be started"
+        return generation, {
+            "artifact_id": artifact_id, "runtime": runtime,
+            "config": dict(config), "scope": scope,
+        }, "desired workload can be started"
 
     @staticmethod
     def _find_resource(target: ResourceRef, resources: tuple[ResourceState, ...]) -> Optional[ResourceState]:
