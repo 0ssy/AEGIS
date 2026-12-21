@@ -16,6 +16,7 @@ from .state import ActualState, DesiredState, Drift, ResourceState
 from .state_store import OutboxLease, OutboxLeaseError, PersistedStateSnapshot, SQLiteStateRepository, StateRevision, StateRevisionConflict
 from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .reconciliation_controller import ReconciliationBatch, ReconciliationController, ReconciliationDecision
+from .reconciliation_service import ReconciliationCycleResult, ReconciliationService
 from .placement import (
     DeterministicScheduler,
     DispatchResult,
@@ -61,6 +62,7 @@ __all__ = [
     "ResourceState", "PersistedStateSnapshot", "SQLiteStateRepository", "StateRevision",
     "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",
     "OutboxDispatcher", "ReconciliationBatch", "ReconciliationController",
-    "ReconciliationDecision", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
+    "ReconciliationDecision", "ReconciliationCycleResult", "ReconciliationService",
+    "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
 ]
