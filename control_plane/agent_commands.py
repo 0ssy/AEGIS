@@ -403,7 +403,6 @@ class AgentCommandInbox:
                 )
                 item = self.get(row["command_id"])
                 if item is not None:
-                    item["attempts"] = int(item["attempts"]) + 1
                     item["claimed_by"] = worker_id
                     item["claim_until"] = lease_until
                     claimed.append(item)
