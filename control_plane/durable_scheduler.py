@@ -11,7 +11,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import sqlite3
+import threading
+from functools import wraps
 from typing import Callable, Optional
+
+
+def _serialized(method):
+    """Serialize access to a shared SQLite connection across runtime threads."""
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 class FencingError(PermissionError):
@@ -53,11 +64,13 @@ class DurableSchedulerStore:
     """SQLite-backed scheduler coordination with fail-closed fencing."""
 
     def __init__(self, path: str = ":memory:", *, failure_injector: Optional[Callable[[str], None]] = None) -> None:
+        self._lock = threading.RLock()
         self.connection = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.failure_injector = failure_injector
         self._initialize()
 
+    @_serialized
     def close(self) -> None:
         self.connection.close()
 
@@ -122,6 +135,7 @@ class DurableSchedulerStore:
             raise FencingError("controller lease has expired")
         return row
 
+    @_serialized
     def current_controller_lease(self) -> Optional[ControllerLease]:
         """Return the current persisted controller lease, if one exists."""
         row = self.connection.execute(
@@ -135,6 +149,7 @@ class DurableSchedulerStore:
             lease_until=row["lease_until"],
         )
 
+    @_serialized
     def acquire_controller(self, controller_id: str, *, lease_seconds: float = 30, now: Optional[datetime] = None) -> ControllerLease:
         if not controller_id.strip() or lease_seconds <= 0:
             raise ValueError("controller_id and positive lease_seconds are required")
@@ -163,6 +178,7 @@ class DurableSchedulerStore:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def renew_controller(self, controller_id: str, epoch: int, *, lease_seconds: float = 30, now: Optional[datetime] = None) -> ControllerLease:
         if lease_seconds <= 0:
             raise ValueError("lease_seconds must be positive")
@@ -179,6 +195,7 @@ class DurableSchedulerStore:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def acquire_workload(self, workload_id: str, node_id: str, controller_id: str, epoch: int, *, lease_seconds: float = 30, now: Optional[datetime] = None) -> WorkloadLease:
         if not workload_id.strip() or not node_id.strip() or lease_seconds <= 0:
             raise ValueError("workload_id, node_id, and positive lease_seconds are required")
@@ -205,6 +222,7 @@ class DurableSchedulerStore:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def record_dispatch(self, workload_id: str, node_id: str, controller_id: str, epoch: int, *, accepted: bool, error: Optional[str] = None, now: Optional[datetime] = None) -> DurableDispatch:
         current = self._now(now)
         self._begin()
@@ -237,17 +255,20 @@ class DurableSchedulerStore:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def recover_expired_workloads(self, *, now: Optional[datetime] = None) -> tuple[str, ...]:
         current = self._now(now)
         rows = self.connection.execute("SELECT workload_id FROM workload_lease WHERE lease_until <= ? ORDER BY workload_id", (self._stamp(current),)).fetchall()
         return tuple(row["workload_id"] for row in rows)
 
+    @_serialized
     def controller(self) -> Optional[ControllerLease]:
         row = self.connection.execute("SELECT * FROM controller_lease WHERE singleton = 1").fetchone()
         if row is None:
             return None
         return ControllerLease(row["controller_id"], int(row["epoch"]), row["lease_until"])
 
+    @_serialized
     def workload(self, workload_id: str) -> Optional[WorkloadLease]:
         row = self.connection.execute("SELECT * FROM workload_lease WHERE workload_id = ?", (workload_id,)).fetchone()
         if row is None:

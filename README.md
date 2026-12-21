@@ -29,6 +29,8 @@ AEGIS is actively under development. The repository contains working foundations
 - A local build-to-deployment service that updates only the target workload in desired state, applies policy-governed reconciliation, and dispatches the resulting command to the local node agent. It does not claim remote artifact distribution or rollout/rollback support.
 - An authenticated loopback HTTP API for health, scope/state/drift inspection, and local deployment submission, with bearer-token checks, bounded JSON bodies, secret redaction, and plaintext environment-variable rejection. It is not an Internet-facing gateway.
 - A Python CLI client for API health, scope listing, state inspection, and JSON deployment submission; unencrypted HTTP is restricted to loopback and tokens are read from the environment, not command-line arguments.
+- A runnable single-node local runtime composition that wires SQLite state, controller fencing, durable command inbox, scoped node agent, local build/deployment services, heartbeats, reconciliation, and the authenticated loopback API; includes bounded lifecycle/shutdown and a `python -m control_plane.server` process entry point. This is a local bootstrap, not a multi-host production control plane.
+- A single-node local runtime bootstrap that wires persistent state/build/scheduler/inbox databases, the local OCI builder and node agent, fenced reconciliation, heartbeat ingestion, and the loopback API. Start it with `python -m control_plane.server` after configuring the required environment.
 - A supervisor-neutral node-agent service loop that polls commands, flushes durable acknowledgements, sends scheduled heartbeats, and retries temporary heartbeat failures with bounded exponential backoff; OS-specific service packaging remains external.
 - Optional OCI image healthcheck readiness gates: healthy workloads pass, starting/missing healthchecks wait without restart, and unhealthy workloads require explicit policy approval before same-generation restart.
 - Mutually authenticated HTTPS command, execution-acknowledgement, and node-heartbeat channels with HMAC-signed envelopes, replay protection, persistent controller fencing, durable node-side acknowledgement retries, and per-node actual-state ingestion. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
@@ -48,7 +50,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Service discovery, network policy enforcement, ingress, and provider-backed networking.
 - Persistent volume provisioning, backup, snapshots, and restoration adapters.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
-- Complete developer dashboard, public API, CLI, and SDKs.
+- Complete developer dashboard, public API, SDKs, project/environment workflows, and packaged CLI distribution. A local authenticated API and Python CLI client now exist, but they are not yet a complete developer platform.
 - External provider catalogue, marketplace, and AEGIS-operated managed hosting.
 
 These capabilities remain part of AEGIS v1's integrated scope. They must not be described as complete until implementation and acceptance tests demonstrate them.

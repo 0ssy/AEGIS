@@ -1,0 +1,123 @@
+from concurrent.futures import ThreadPoolExecutor
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from control_plane.contracts import Ownership, ResourceRef
+from control_plane.local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
+from control_plane.state import DesiredState, ResourceState
+
+
+class FakeBuilder:
+    timeout_seconds = 1.0
+    def build(self, request):
+        raise AssertionError("test does not invoke a build")
+
+
+class FakeRuntime:
+    def __init__(self):
+        self.calls=[]
+    def start(self,*args): self.calls.append(("start",*args))
+    def stop(self,*args): self.calls.append(("stop",*args))
+    def restart(self,*args): self.calls.append(("restart",*args))
+    def inspect(self,*args): return {"exists":True,"running":True}
+    def list_managed_workloads(self,node_id): return ()
+
+
+class TestLocalControlPlaneRuntime(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.root=Path(self.temp.name)
+        self.runtime=LocalControlPlaneRuntime(
+            data_dir=str(self.root/"state"),
+            node_id="node-local",
+            build_roots=(str(self.root),),
+            api_token="test-token-"+"x"*40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+            reconciliation_interval_seconds=0.2,
+            poll_interval_seconds=0.05,
+            heartbeat_interval_seconds=0.2,
+        )
+
+    def tearDown(self):
+        self.runtime.close()
+        self.temp.cleanup()
+
+    def test_runtime_starts_api_and_acquires_controller_lease(self):
+        self.runtime.start()
+        self.assertEqual(self.runtime.address[0],"127.0.0.1")
+        lease=self.runtime.reconciliation_service.current_lease()
+        self.assertEqual(lease[0],self.runtime.controller_id)
+        request=Request("http://%s:%s/healthz"%self.runtime.address)
+        with urlopen(request,timeout=3) as response:
+            self.assertEqual(response.status,200)
+            self.assertIn(b'"status":"ok"',response.read())
+
+    def test_scope_aware_generation_resolver_reads_only_requested_project(self):
+        self.runtime.start()
+        for scope,generation in (("project-a",2),("project-b",7)):
+            resource=ResourceRef(
+                "web","workload","local",Ownership.AEGIS,{"node_id":"node-local"}
+            )
+            self.runtime.repository.replace_desired(DesiredState(
+                resources=(ResourceState(resource,{"generation":generation}),),
+                scope=scope,
+            ))
+        resolver=self.runtime.node_agent.desired_generation_for_scope
+        self.assertEqual(resolver("web","project-a"),2)
+        self.assertEqual(resolver("web","project-b"),7)
+        self.assertIsNone(resolver("missing","project-a"))
+
+    def test_runtime_refuses_remote_command_delivery(self):
+        with self.assertRaisesRegex(LocalRuntimeError,"remote node"):
+            self.runtime._inbox_for_node("node-remote")
+
+    def test_local_heartbeat_merges_actual_state_for_node(self):
+        from control_plane.state import ActualState
+        resource=ResourceRef(
+            "web","workload","local",Ownership.AEGIS,{"node_id":"node-local"}
+        )
+        heartbeat=type("Heartbeat",(),{
+            "node_id":"node-local",
+            "sent_at":"2026-12-21T12:00:00+00:00",
+            "actual_states":(ActualState(
+                resources=(ResourceState(resource,{"generation":1}),),
+                scope="project-a",
+                observed_at="2026-12-21T12:00:00+00:00",
+            ),),
+        })()
+        self.runtime._accept_local_heartbeat(heartbeat)
+        snapshot=self.runtime.repository.load_snapshot("project-a")
+        self.assertEqual(snapshot.actual.resources[0].resource.resource_id,"web")
+
+    def test_close_is_idempotent(self):
+        self.runtime.start()
+        self.runtime.close()
+        self.runtime.close()
+        self.assertTrue(self.runtime._closed)
+
+    def test_scheduler_lease_access_is_serialized_across_runtime_threads(self):
+        self.runtime.start()
+
+        def renew():
+            for _ in range(40):
+                self.runtime.reconciliation_service.run_once()
+
+        def read():
+            for _ in range(120):
+                lease = self.runtime.scheduler.current_controller_lease()
+                self.assertIsNotNone(lease)
+                self.assertGreater(lease.epoch, 0)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            renew_future = pool.submit(renew)
+            read_future = pool.submit(read)
+            renew_future.result(timeout=10)
+            read_future.result(timeout=10)
+
+if __name__ == "__main__":
+    unittest.main()

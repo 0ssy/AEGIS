@@ -79,7 +79,7 @@ Complete resource identity, ownership, desired/actual state, lifecycle events, a
 
 ### M2 — Execution and node foundation
 
-Register nodes, represent capabilities, track health, define trust transitions, and establish authenticated node-agent communication. The repository now includes a durable versioned command inbox and a local single-worker NodeAgent. The Docker CLI adapter runs only preloaded immutable OCI images with conservative container defaults. This is local execution evidence, not a production daemon or remote transport.
+Register nodes, represent capabilities, track health, define trust transitions, and establish authenticated node-agent communication. The repository now includes a durable versioned command inbox, a project-scope-aware local NodeAgent, a supervised node-agent service loop, and a runnable `LocalControlPlaneRuntime` composition. The local bootstrap wires SQLite state, controller fencing, command delivery, local OCI build/deployment, heartbeats, reconciliation, and an authenticated loopback API behind `python -m control_plane.server`. This is a tested single-node local runtime, not a production daemon fleet, multi-host consensus system, or remote artifact distribution service.
 
 Acceptance evidence:
 
@@ -91,7 +91,7 @@ Acceptance evidence:
 
 ### M3 — Distributed orchestration
 
-Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, failure detection, transactional desired/actual snapshots, policy-governed drift planning, and a leased at-least-once SQLite command outbox now have local foundations. Still required: make the state repository authoritative for scheduler and deployment workflows, run periodic leader-elected reconciliation, implement cross-process node-inbox claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
+Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, failure detection, transactional desired/actual snapshots, policy-governed drift planning, and a leased at-least-once SQLite command outbox now have local foundations. The local runtime now makes the SQLite state repository authoritative for its single-node deployment workflow and runs periodic leader-elected reconciliation with local command delivery and heartbeat ingestion. Still required: multi-host durable coordination/consensus, production cross-process failover validation, remote node lifecycle integration, reconnect reconciliation across hosts, and end-to-end multi-node failure recovery.
 
 ### M4 — Workload, network, and storage runtime
 
@@ -177,6 +177,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - The local HTTP API now has a Python CLI client for health, scope listing, state inspection, and deployment submission. Unencrypted connections are loopback-only; bearer tokens are sourced from the environment, not process arguments. The client does not yet provide a packaged executable or a production control-plane bootstrap.
 
 - Node-agent execution now carries project scope through reconciliation, generation validation, and OCI container identity. This closes a cross-project collision where two workloads with the same ID and generation on one node could otherwise resolve to the same container. Legacy unscoped runtime calls remain available for compatibility.
+
+- A single-node runtime bootstrap now composes the persistent local control plane, Docker-compatible build/runtime adapters, node agent, fenced reconciliation loop, actual-state heartbeat ingestion, and loopback HTTP API. It is executable via `python -m control_plane.server`. This is a local development/runtime foundation, not cluster HA, public operator access, or a packaged OS service.
 
 ## Definition of done for a capability
 

@@ -1,0 +1,283 @@
+"""Single-node local AEGIS runtime composition and lifecycle management.
+
+This bootstrap is intentionally local-first. It composes the existing SQLite
+control plane, node agent, local OCI runtime, build service, reconciler, and
+loopback API without claiming multi-node control-plane HA.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import threading
+from typing import Any, Callable, Optional
+
+from .agent_commands import AgentCommandInbox
+from .builds import BuildRepository, BuildService, LocalOCIBuilder
+from .contracts import Ownership
+from .deployment import DeploymentService
+from .durable_scheduler import DurableSchedulerStore
+from .http_api import AegisHTTPAPI
+from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
+from .reconciliation_controller import ReconciliationController
+from .reconciliation_service import ReconciliationService
+from .remote_agent_transport import NodeHeartbeat
+from .state_store import SQLiteStateRepository
+
+
+class LocalRuntimeError(RuntimeError):
+    """The local AEGIS runtime cannot be safely initialized or started."""
+
+
+class LocalControlPlaneRuntime:
+    """Compose and supervise one local control-plane and execution node."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: str,
+        node_id: str,
+        build_roots: tuple[str, ...],
+        api_token: str,
+        api_port: int = 8765,
+        oci_executable: str = "docker",
+        builder: Any = None,
+        workload_runtime: Any = None,
+        controller_id: Optional[str] = None,
+        reconciliation_interval_seconds: float = 5.0,
+        poll_interval_seconds: float = 2.0,
+        heartbeat_interval_seconds: float = 15.0,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        on_error: Optional[Callable[[str, Exception], None]] = None,
+    ):
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise ValueError("node_id is required")
+        if not isinstance(build_roots, tuple) or not build_roots:
+            raise ValueError("build_roots must be a non-empty tuple")
+        if any(not isinstance(root, str) or not root.strip() for root in build_roots):
+            raise ValueError("build_roots must contain non-empty paths")
+        if not callable(clock):
+            raise ValueError("clock must be callable")
+        self.node_id = node_id
+        self.controller_id = controller_id or f"aegis-local-{node_id}"
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.data_dir, 0o700)
+        except OSError:
+            pass
+
+        self.repository = SQLiteStateRepository(str(self.data_dir / "state.sqlite"))
+        self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
+        self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
+        self.inbox = AgentCommandInbox(
+            str(self.data_dir / "node-inbox.sqlite"), local_node_id=node_id
+        )
+        self.builder = builder or LocalOCIBuilder(
+            allowed_roots=build_roots, executable=oci_executable
+        )
+        self.workload_runtime = workload_runtime or DockerCLIAdapter(
+            executable=oci_executable
+        )
+        self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
+
+        def authorize(resource, operation, drift_kind):
+            return (
+                resource.ownership == Ownership.AEGIS
+                and resource.provider == "local"
+                and resource.resource_type == "workload"
+                and resource.metadata.get("node_id") == self.node_id
+                and getattr(operation, "value", None) in {
+                    "START_WORKLOAD", "STOP_WORKLOAD", "RESTART_WORKLOAD"
+                }
+            )
+
+        self.reconciliation_controller = ReconciliationController(
+            self.repository, authorize=authorize, clock=clock
+        )
+        self.reconciliation_service = ReconciliationService(
+            controller_id=self.controller_id,
+            repository=self.repository,
+            scheduler=self.scheduler,
+            reconciler=self.reconciliation_controller,
+            inbox_for_node=self._inbox_for_node,
+            clock=clock,
+        )
+
+        def current_controller():
+            lease = self.reconciliation_service.current_lease()
+            return lease[0], lease[1]
+
+        def desired_generation(workload_id: str, scope: str) -> Optional[int]:
+            snapshot = self.repository.load_snapshot(scope)
+            matches = [
+                item for item in snapshot.desired.resources
+                if item.resource.resource_id == workload_id
+                and item.resource.resource_type == "workload"
+                and item.resource.provider == "local"
+                and item.resource.metadata.get("node_id") == self.node_id
+            ]
+            if len(matches) > 1:
+                raise LocalRuntimeError("workload identity is ambiguous within its project scope")
+            if not matches:
+                return None
+            generation = matches[0].spec.get("generation")
+            if not isinstance(generation, int) or isinstance(generation, bool):
+                raise LocalRuntimeError("desired workload has an invalid generation")
+            return generation
+
+        self.node_agent = NodeAgent(
+            node_id=node_id,
+            inbox=self.inbox,
+            runtime=self.workload_runtime,
+            current_controller=current_controller,
+            desired_generation=lambda workload_id: None,
+            desired_generation_for_scope=desired_generation,
+            acknowledgement_sink=self.repository.record_agent_acknowledgement,
+            clock=clock,
+        )
+        self.node_agent_service = NodeAgentService(
+            agent=self.node_agent,
+            heartbeat_sink=self._accept_local_heartbeat,
+            poll_interval_seconds=poll_interval_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            capabilities=("oci", "local-build", "desired-state-reconciliation"),
+            health_provider=lambda: {"runtime": "oci", "node_agent": "running"},
+            on_error=(
+                (lambda component, exc: on_error(component, exc))
+                if on_error is not None else None
+            ),
+        )
+        self.deployment_service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.repository,
+            reconciliation=self.reconciliation_controller,
+            local_node_id=node_id,
+            current_controller=current_controller,
+            inbox_for_node=self._inbox_for_node,
+            clock=clock,
+        )
+        self.api = AegisHTTPAPI(
+            repository=self.repository,
+            deployment_service=self.deployment_service,
+            bearer_token=api_token,
+            host="127.0.0.1",
+            port=api_port,
+        )
+        self.reconciliation_interval_seconds = reconciliation_interval_seconds
+        self._clock = clock
+        self._on_error = on_error
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._started = False
+        self._closed = False
+        self._lifecycle_lock = threading.Lock()
+
+    def _inbox_for_node(self, node_id: str):
+        if node_id != self.node_id:
+            raise LocalRuntimeError(
+                "single-node local runtime cannot deliver commands to a remote node"
+            )
+        return self.inbox
+
+    def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:
+        if heartbeat.node_id != self.node_id:
+            raise PermissionError("local heartbeat node identity mismatch")
+        grouped = {state.scope: state.resources for state in heartbeat.actual_states}
+        scopes = set(self.repository.list_scopes()) | set(grouped)
+        for scope in sorted(scopes):
+            self.repository.merge_actual_for_node(
+                scope,
+                self.node_id,
+                grouped.get(scope, ()),
+                observed_at=heartbeat.sent_at,
+            )
+
+    def _report(self, component: str, exc: Exception) -> None:
+        # Keep background threads alive; an optional caller callback receives
+        # structured component/error information for its own logging system.
+        callback = getattr(self, "_on_error", None)
+        if callback is not None:
+            try:
+                callback(component, exc)
+            except Exception:
+                pass
+
+    @property
+    def address(self) -> tuple[str, int]:
+        return self.api.address
+
+    def start(self) -> None:
+        with self._lifecycle_lock:
+            if self._closed:
+                raise LocalRuntimeError("runtime has already been closed")
+            if self._started:
+                return
+            # Acquire the controller lease before exposing deployment routes.
+            self.reconciliation_service.run_once()
+            self._threads = [
+                threading.Thread(
+                    target=self.node_agent_service.run_forever,
+                    args=(self._stop,),
+                    name="aegis-node-agent",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self.reconciliation_service.run_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "interval_seconds": self.reconciliation_interval_seconds,
+                        "on_error": lambda exc: self._report("reconciliation", exc),
+                    },
+                    name="aegis-reconciler",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self.api.serve_forever,
+                    name="aegis-http-api",
+                    daemon=True,
+                ),
+            ]
+            for thread in self._threads:
+                thread.start()
+            self._started = True
+
+    def wait(self, stop_event: Optional[threading.Event] = None) -> None:
+        self.start()
+        event = stop_event or self._stop
+        try:
+            while not event.wait(0.5):
+                if self._stop.is_set():
+                    break
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._stop.set()
+            if self._started:
+                self.api.shutdown()
+            for thread in self._threads:
+                thread.join(timeout=45)
+            still_running = [thread.name for thread in self._threads if thread.is_alive()]
+            if still_running:
+                # Leave SQLite connections open rather than risk a background
+                # worker using a connection after it has been closed.
+                raise LocalRuntimeError(
+                    "runtime workers did not stop cleanly: " + ", ".join(still_running)
+                )
+            self.api.server_close()
+            self.inbox.close()
+            self.scheduler.close()
+            self.build_repository.close()
+            self.repository.close()
+            self._closed = True
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
