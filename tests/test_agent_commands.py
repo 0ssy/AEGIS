@@ -167,7 +167,7 @@ class TestAgentCommandInbox(unittest.TestCase):
             "artifact_manifest":manifest,
         })
         self.assertTrue(self.accept(valid).accepted)
-        invalid=dict(manifest,bundle_digest="sha256:"+"c"*64)
+        invalid=dict(manifest,artifact_id="sha256:"+"d"*64)
         command=self.command(
             command_id="artifact-mismatch",idempotency_key="artifact-mismatch-idem",
             payload={
