@@ -12,6 +12,7 @@ import re
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
+from .artifacts import ArtifactManifest
 from .builds import BuildRecord, BuildRequest, BuildService, BuildStatus
 from .contracts import Ownership, ResourceRef
 from .reconciliation_controller import (
@@ -203,6 +204,7 @@ class DeploymentService:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_state_retries: int = 3,
         secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
+        artifact_publisher: Optional[Callable[[str], ArtifactManifest | Mapping[str, Any]]] = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -225,15 +227,18 @@ class DeploymentService:
         self.clock = clock
         if secret_validator is not None and not callable(secret_validator):
             raise ValueError("secret_validator must be callable")
+        if artifact_publisher is not None and not callable(artifact_publisher):
+            raise ValueError("artifact_publisher must be callable")
         self.max_state_retries = max_state_retries
         self.secret_validator = secret_validator
+        self.artifact_publisher = artifact_publisher
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
-        if request.node_id != self.local_node_id:
+        if request.node_id != self.local_node_id and self.artifact_publisher is None:
             raise DeploymentError(
-                "local build artifacts cannot be deployed to remote nodes until artifact distribution is implemented"
+                "remote deployment requires a configured authenticated artifact publisher"
             )
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
@@ -261,6 +266,18 @@ class DeploymentService:
                 build=build, status=DeploymentStatus.BUILD_FAILED,
                 desired_revision=None, decision=None, reason=build.error or "build did not succeed",
             )
+        artifact_manifest = None
+        if request.node_id != self.local_node_id:
+            try:
+                published = self.artifact_publisher(build.artifact_id)
+                artifact_manifest = (
+                    published if isinstance(published, ArtifactManifest)
+                    else ArtifactManifest.from_dict(published)
+                )
+                if artifact_manifest.artifact_id != build.artifact_id:
+                    raise ValueError("published artifact image ID does not match the build")
+            except Exception as exc:
+                raise DeploymentError("remote artifact publication failed") from exc
         resource = ResourceRef(
             resource_id=request.workload_id,
             resource_type="workload",
@@ -274,6 +291,8 @@ class DeploymentService:
             "artifact_id": build.artifact_id,
             "config": dict(request.config),
         }
+        if artifact_manifest is not None:
+            spec["artifact_manifest"] = artifact_manifest.to_dict()
         if request.readiness_probe is not None:
             spec["readiness_probe"] = request.readiness_probe
         desired_revision = self._upsert_desired(
