@@ -245,7 +245,6 @@ class AgentCommandInbox:
                     command.workload_generation, command.controller_id,
                     command.controller_epoch, command.operation.value,
                     json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
-                    json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
                     command.schema_version, command.issued_at, command.deadline,
                     accepted_at, command.correlation_id,
                 ),
