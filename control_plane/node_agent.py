@@ -393,6 +393,7 @@ class NodeAgentService:
         self._heartbeat_failures = 0
         self._tick_lock = threading.Lock()
         self._stopped = threading.Event()
+        self._active_stop_event = self._stopped
 
     @property
     def heartbeat_failures(self) -> int:
@@ -437,7 +438,7 @@ class NodeAgentService:
                 except Exception as exc:
                     self._heartbeat_failures += 1
                     delay = min(
-                        self.heartbeat_interval_seconds * (2 ** (self._heartbeat_failures - 1)),
+                        self.heartbeat_interval_seconds * (2 ** min(self._heartbeat_failures - 1, 30)),
                         self.max_retry_seconds,
                     )
                     self._next_heartbeat_attempt = now + delay
@@ -449,13 +450,14 @@ class NodeAgentService:
     def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
         """Run until the owner requests shutdown; errors do not kill the loop."""
         stop = stop_event or self._stopped
+        self._active_stop_event = stop
         while not stop.is_set():
             self.tick()
             stop.wait(self.poll_interval_seconds)
 
     def stop(self) -> None:
         """Request shutdown for a service running without an external stop event."""
-        self._stopped.set()
+        self._active_stop_event.set()
 
     def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
