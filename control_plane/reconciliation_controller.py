@@ -155,7 +155,7 @@ class ReconciliationController:
         payload: Mapping[str, object] = {}
         if drift.kind == "MISSING":
             operation = AgentOperation.START_WORKLOAD
-            generation, payload, reason = self._start_payload(drift.desired, resource)
+            generation, payload, reason = self._start_payload(drift.desired, resource, scope)
         elif drift.kind == "CHANGED":
             desired_generation = drift.desired.get("generation")
             actual_generation = drift.actual.get("generation")
@@ -219,7 +219,7 @@ class ReconciliationController:
             return False
 
     @staticmethod
-    def _start_payload(spec: Mapping[str, object], resource: ResourceRef):
+    def _start_payload(spec: Mapping[str, object], resource: ResourceRef, scope: str):
         generation = spec.get("generation")
         artifact_id = spec.get("artifact_id")
         runtime = spec.get("runtime")
@@ -230,7 +230,10 @@ class ReconciliationController:
             return None, {}, "desired workload is missing immutable artifact or runtime"
         if runtime != "oci" or not isinstance(config, Mapping):
             return None, {}, "desired workload runtime or config is unsupported"
-        return generation, {"artifact_id": artifact_id, "runtime": runtime, "config": dict(config)}, "desired workload can be started"
+        return generation, {
+            "artifact_id": artifact_id, "runtime": runtime,
+            "config": dict(config), "scope": scope,
+        }, "desired workload can be started"
 
     @staticmethod
     def _find_resource(target: ResourceRef, resources: tuple[ResourceState, ...]) -> Optional[ResourceState]:
