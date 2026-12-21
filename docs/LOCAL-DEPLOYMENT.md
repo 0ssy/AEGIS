@@ -62,6 +62,27 @@ result = deployment.deploy(DeploymentRequest(
 
 The deployment API returns the build record, desired revision, reconciliation decision, and outbox delivery evidence. A DISPATCHED result means the node inbox accepted the command; it does not mean the application is ready. Readiness is established by a later heartbeat and OCI healthcheck observation.
 
+## Local project networking
+
+Workloads are network-isolated by default. The normalized deployment config accepts:
+
+```json
+{
+  "network_mode": "project",
+  "ports": [
+    {"container_port": 8080, "host_port": 18080, "protocol": "tcp"}
+  ]
+}
+```
+
+- isolated (default) uses Docker network=none.
+- project creates or reuses an AEGIS-owned internal bridge network unique to the node and project scope. Containers on that network receive their workload ID as a network alias.
+- ports are optional, limited to 32 explicit mappings, and published only on host loopback (127.0.0.1). Host ports must be unique per protocol in one workload declaration.
+- Port mappings require network_mode=project. Public/LAN binding, arbitrary network names, host networking, privileged mode, and external network attachment are not supported.
+- Project networks are persistent and are not automatically deleted when the last workload is removed.
+
+This provides local same-project connectivity, not a complete ingress or service-networking plane.
+
 ## Security and limitations
 
 - Local deployment only: remote nodes are rejected until immutable artifacts can be securely distributed to their OCI runtimes.
