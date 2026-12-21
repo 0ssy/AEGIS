@@ -53,10 +53,15 @@ class TestDurableScheduler(unittest.TestCase):
     def test_dispatch_record_is_idempotent(self):
         self.store.acquire_workload("job-1", "node-a", "controller-a", self.leader.epoch, now=self.t0)
         first = self.store.record_dispatch("job-1", "node-a", "controller-a", self.leader.epoch, accepted=True, now=self.t0)
-        second = self.store.record_dispatch("job-1", "node-b", "controller-a", self.leader.epoch, accepted=True, now=self.t0 + timedelta(seconds=1))
+        second = self.store.record_dispatch("job-1", "node-a", "controller-a", self.leader.epoch, accepted=True, now=self.t0 + timedelta(seconds=1))
         self.assertFalse(first.duplicate)
         self.assertTrue(second.duplicate)
         self.assertEqual(second.node_id, "node-a")
+        with self.assertRaises(FencingError):
+            self.store.record_dispatch(
+                "job-1", "node-b", "controller-a", self.leader.epoch,
+                accepted=True, now=self.t0 + timedelta(seconds=2),
+            )
 
     def test_dispatch_requires_the_active_lease_target(self):
         self.store.acquire_workload(
