@@ -151,6 +151,18 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             self.service.deploy(self.request(node_id="node-b"))
         self.assertEqual(self.runner.calls,[])
 
+    def test_workload_id_collision_with_other_resource_type_is_rejected(self):
+        collision = ResourceRef(
+            "web","database","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.state_repository.replace_desired(DesiredState(
+            resources=(ResourceState(collision,{"generation":1}),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"collides"):
+            self.service.deploy(self.request())
+        self.assertEqual(self.runner.calls,[])
+
     def test_generation_cannot_move_backwards(self):
         self.service.deploy(self.request(generation=2))
         with self.assertRaisesRegex(DeploymentConflictError,"move backwards"):
