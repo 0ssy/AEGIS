@@ -160,7 +160,7 @@ class DockerCLIAdapter:
                 "container_id": item.get("Id")}
 
 class NodeAgent:
-    """Single-worker agent; validates authority and generation again before execution."""
+    """Lease-claiming node worker; revalidates authority and generation before execution."""
     def __init__(self, *, node_id: str, inbox: AgentCommandInbox, runtime: WorkloadRuntime,
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
