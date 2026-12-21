@@ -183,23 +183,26 @@ class ArtifactHTTPClient:
                 headers={"Accept": ArtifactManifest.MEDIA_TYPE},
                 method="GET",
             )
-            with self.opener(
-                request, context=self.context, timeout=self.timeout_seconds
-            ) as response, os.fdopen(descriptor, "wb") as output:
-                if response.headers.get("X-Artifact-Digest") != value.bundle_digest:
-                    raise ArtifactTransportError("artifact server returned a different digest")
-                length = response.headers.get("Content-Length")
-                if length is None or not length.isdigit() or int(length) != value.size_bytes:
-                    raise ArtifactTransportError("artifact server returned an unexpected size")
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    if received > value.size_bytes:
-                        raise ArtifactTransportError("artifact response exceeded the declared size")
-                    digest.update(chunk)
-                    output.write(chunk)
+            with os.fdopen(descriptor, "wb") as output:
+                with self.opener(
+                    request, context=self.context, timeout=self.timeout_seconds
+                ) as response:
+                    if response.headers.get("Content-Type", "").split(";", 1)[0].strip() != ArtifactManifest.MEDIA_TYPE:
+                        raise ArtifactTransportError("artifact server returned an unexpected media type")
+                    if response.headers.get("X-Artifact-Digest") != value.bundle_digest:
+                        raise ArtifactTransportError("artifact server returned a different digest")
+                    length = response.headers.get("Content-Length")
+                    if length is None or not length.isdigit() or int(length) != value.size_bytes:
+                        raise ArtifactTransportError("artifact server returned an unexpected size")
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        received += len(chunk)
+                        if received > value.size_bytes:
+                            raise ArtifactTransportError("artifact response exceeded the declared size")
+                        digest.update(chunk)
+                        output.write(chunk)
                 output.flush()
                 os.fsync(output.fileno())
             actual_digest = "sha256:" + digest.hexdigest()
