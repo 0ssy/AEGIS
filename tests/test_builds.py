@@ -1,7 +1,7 @@
 import subprocess
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from control_plane.builds import (
@@ -158,6 +158,84 @@ class TestLocalBuildPipeline(unittest.TestCase):
                 self.request(dockerfile="Otherfile"),
                 now=NOW,
             )
+
+    def test_build_claim_is_exclusive_and_records_attempt_and_lease(self):
+        self.repository.create(self.request(), now=NOW)
+        first = self.repository.claim_pending(
+            "worker-a", now=NOW, lease_seconds=30, limit=1
+        )
+        second = self.repository.claim_pending(
+            "worker-b", now=NOW + timedelta(seconds=1), lease_seconds=30, limit=1
+        )
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0].attempts, 1)
+        self.assertEqual(first[0].lease_owner, "worker-a")
+        self.assertEqual(second, ())
+
+    def test_expired_build_lease_can_be_reclaimed_and_fences_old_worker(self):
+        self.repository.create(self.request(), now=NOW)
+        first = self.repository.claim_pending(
+            "worker-a", now=NOW, lease_seconds=5, limit=1
+        )[0]
+        second = self.repository.claim_pending(
+            "worker-b", now=NOW + timedelta(seconds=6), lease_seconds=30, limit=1
+        )[0]
+        self.assertEqual(second.attempts, 2)
+        self.assertEqual(second.lease_owner, "worker-b")
+        with self.assertRaises(BuildConflictError):
+            self.repository.mark_succeeded(
+                first.build_id, IMAGE_ID, worker_id="worker-a",
+                now=NOW + timedelta(seconds=7),
+            )
+        completed = self.repository.mark_succeeded(
+            second.build_id, IMAGE_ID, worker_id="worker-b",
+            now=NOW + timedelta(seconds=7),
+        )
+        self.assertEqual(completed.status, BuildStatus.SUCCEEDED)
+        self.assertIsNone(completed.lease_owner)
+        self.assertIsNone(completed.lease_expires_at)
+
+    def test_expired_build_lease_cannot_be_completed_by_stale_worker(self):
+        self.repository.create(self.request(), now=NOW)
+        self.repository.claim_pending(
+            "worker-a", now=NOW, lease_seconds=5, limit=1
+        )
+        with self.assertRaises(BuildConflictError):
+            self.repository.mark_succeeded(
+                "build-001", IMAGE_ID, worker_id="worker-a",
+                now=NOW + timedelta(seconds=6),
+            )
+
+    def test_expired_build_fails_after_maximum_attempts(self):
+        self.repository.create(self.request(), now=NOW)
+        self.repository.claim_pending(
+            "worker-a", now=NOW, lease_seconds=5, limit=1, max_attempts=1
+        )
+        claims = self.repository.claim_pending(
+            "worker-b", now=NOW + timedelta(seconds=6),
+            lease_seconds=30, limit=1, max_attempts=1,
+        )
+        self.assertEqual(claims, ())
+        record = self.repository.get("build-001")
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertEqual(record.attempts, 1)
+        self.assertIn("maximum attempts exhausted", record.error)
+
+    def test_service_recovers_a_build_after_worker_crash_and_lease_expiry(self):
+        self.repository.create(self.request(), now=NOW)
+        self.repository.claim_pending(
+            "worker-that-crashed", now=NOW, lease_seconds=5, limit=1
+        )
+        service = BuildService(
+            self.repository, self.builder,
+            clock=lambda: NOW + timedelta(seconds=6),
+            lease_seconds=960,
+        )
+        recovered = service.recover_pending("recovery-worker", limit=1)
+        self.assertEqual(len(recovered), 1)
+        self.assertEqual(recovered[0].status, BuildStatus.SUCCEEDED)
+        self.assertEqual(recovered[0].attempts, 2)
+        self.assertEqual(recovered[0].artifact_id, IMAGE_ID)
 
     def test_file_backed_build_history_survives_repository_restart(self):
         path = str(self.root / "builds.sqlite")
