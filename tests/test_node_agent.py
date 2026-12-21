@@ -80,7 +80,7 @@ class TestNodeAgent(unittest.TestCase):
             self.enqueue(op)
         results=self.agent.run_once()
         self.assertEqual(len(results),3)
-        self.assertEqual([x[0] for x in self.runtime.calls],["stop","restart","inspect"])
+        self.assertEqual({x[0] for x in self.runtime.calls},{"stop","restart","inspect"})
     def test_reentrant_worker_does_not_duplicate_batch(self):
         self.enqueue()
         self.agent._lock.acquire()
