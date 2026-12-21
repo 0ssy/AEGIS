@@ -56,6 +56,7 @@ __all__ = [
     "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
     "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
-    "ResourceState", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
+    "ResourceState", "PersistedStateSnapshot", "SQLiteStateRepository", "StateRevision",
+    "StateRevisionConflict", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
 ]
