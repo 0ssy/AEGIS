@@ -237,6 +237,30 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertEqual(recovered[0].attempts, 2)
         self.assertEqual(recovered[0].artifact_id, IMAGE_ID)
 
+    def test_recovery_claims_sequentially_so_later_builds_do_not_lose_lease(self):
+        class MutableClock:
+            def __init__(self):
+                self.value = NOW
+            def __call__(self):
+                return self.value
+            def advance(self, seconds):
+                self.value += timedelta(seconds=seconds)
+        clock = MutableClock()
+        class SlowBuilder:
+            timeout_seconds = 1
+            def build(self, request):
+                clock.advance(1.5)
+                return IMAGE_ID
+        self.repository.create(self.request(build_id="build-first"), now=NOW)
+        self.repository.create(self.request(build_id="build-second"), now=NOW)
+        service = BuildService(
+            self.repository, SlowBuilder(), clock=clock, lease_seconds=2
+        )
+        results = service.recover_pending("worker-sequential", limit=2)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(item.status == BuildStatus.SUCCEEDED for item in results))
+        self.assertEqual([item.attempts for item in results], [1, 1])
+
     def test_file_backed_build_history_survives_repository_restart(self):
         path = str(self.root / "builds.sqlite")
         repository = BuildRepository(path)
