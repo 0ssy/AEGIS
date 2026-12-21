@@ -9,6 +9,7 @@ from control_plane.agent_commands import (
     AcknowledgementStatus,
     AgentCommand,
     AgentCommandInbox,
+    AgentCommandAcknowledgement,
     AgentOperation,
     CommandInboxFullError,
     IdempotencyConflictError,
@@ -123,6 +124,51 @@ class TestAgentCommandInbox(unittest.TestCase):
             self.accept(self.command(
                 command_id="command-2", idempotency_key="idem-2"
             ))
+
+    def test_terminal_acknowledgement_releases_pending_capacity(self):
+        self.inbox.close()
+        self.inbox = AgentCommandInbox(local_node_id="node-a", max_pending=1)
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="web", workload_generation=1, controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+            detail="verified",
+        )
+        self.assertTrue(self.inbox.acknowledge(ack))
+        self.assertFalse(self.inbox.acknowledge(ack))
+        self.assertEqual(self.inbox.pending(), ())
+        next_command = self.command(
+            command_id="command-2", idempotency_key="idem-2",
+            workload_id="worker",
+        )
+        self.assertTrue(self.accept(next_command).accepted)
+
+    def test_acknowledgement_must_match_command_identity(self):
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="different-workload", workload_generation=1,
+            controller_epoch=4, status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+        )
+        with self.assertRaises(PermissionError):
+            self.inbox.acknowledge(ack)
+
+    def test_acceptance_cannot_be_overwritten_by_terminal_ack(self):
+        command = self.command()
+        self.accept(command)
+        ack = AgentCommandAcknowledgement(
+            command_id=command.command_id, node_id="node-a",
+            workload_id="web", workload_generation=1, controller_epoch=4,
+            status=AcknowledgementStatus.ACCEPTED,
+            acknowledged_at=self.now.isoformat(), correlation_id="trace-1",
+        )
+        with self.assertRaises(ValueError):
+            self.inbox.acknowledge(ack)
 
     def test_file_backed_inbox_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
