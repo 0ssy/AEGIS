@@ -8,19 +8,17 @@ import hashlib
 import hmac
 import json
 import secrets
-import shutil
 import socket
 import ssl
 import sqlite3
-import subprocess
 import threading
 from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .agent_commands import (
-    AgentCommand, AgentCommandAcknowledgement, AgentCommandInbox,
-    AgentOperation, CommandAcceptance,
+    AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement,
+    AgentCommandInbox, AgentOperation, CommandAcceptance,
 )
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
@@ -270,6 +268,8 @@ class NodeCommandReceiver:
         if not envelope.nonce.strip() or envelope.sequence < 1:
             raise ValueError("nonce and positive sequence are required")
         credential = self.credentials.get(command.controller_id, envelope.key_id)
+        if credential.node_id != command.controller_id:
+            raise PermissionError("credential identity does not match the command controller")
         if credential.revoked:
             raise PermissionError("controller credential is revoked")
         if credential.expires_at and self._parse(credential.expires_at) <= now:
@@ -350,6 +350,10 @@ class NodeCommandHTTPServer:
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5.0)
+
             def do_POST(self):
                 if self.path != "/v1/commands":
                     self.send_error(404)
@@ -565,9 +569,7 @@ class RemoteNodeInbox:
                 workload_id=command.workload_id,
                 workload_generation=command.workload_generation,
                 controller_epoch=command.controller_epoch,
-                status=__import__(
-                    "control_plane.agent_commands", fromlist=["AcknowledgementStatus"]
-                ).AcknowledgementStatus(ack["status"]),
+                status=AcknowledgementStatus(ack["status"]),
                 acknowledged_at=ack["acknowledged_at"],
                 correlation_id=ack["correlation_id"],
                 detail=ack.get("detail"),
