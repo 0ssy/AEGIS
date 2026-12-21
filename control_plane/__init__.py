@@ -7,28 +7,44 @@ from .node_store import NodeStateStore
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
+from .placement import (
+    DeterministicScheduler,
+    DispatchResult,
+    MultiNodeOrchestrator,
+    NodeLocalState,
+    NodeLocalStateBoundary,
+    PlacementDecision,
+    ReconcileAction,
+    WorkloadSpec,
+)
+from .secure_transport import (
+    AgentCredential,
+    HmacEnvelopeSigner,
+    InMemoryCredentialProvider,
+    ReplayCacheFullError,
+    ReplayGuard,
+    SecureNodeAgentTransport,
+    SignedAgentEnvelope,
+    new_credential,
+)
+from .durable_scheduler import (
+    ControllerLease,
+    DurableDispatch,
+    DurableSchedulerStore,
+    FencingError,
+    LeaseBusyError,
+    WorkloadLease,
+)
 
 __all__ = [
-    "AcceptedAgentMessage",
-    "ActualState",
-    "AegisControlPlane",
-    "Command",
-    "ControlPlaneResult",
-    "DesiredState",
-    "Drift",
-    "Event",
-    "LifecycleStage",
-    "NodeAgentMessage",
-    "NodeAgentTransportBoundary",
-    "NodeCapabilities",
-    "NodeHealth",
-    "NodeRecord",
-    "NodeRegistry",
-    "NodeStateStore",
-    "NodeTrustState",
-    "Ownership",
-    "Query",
-    "ResourceRef",
-    "ResourceState",
-    "reconcile",
+    "AcceptedAgentMessage", "ActualState", "AegisControlPlane", "AgentCredential",
+    "Command", "ControlPlaneResult", "ControllerLease", "DesiredState", "DeterministicScheduler",
+    "DispatchResult", "Drift", "DurableDispatch", "DurableSchedulerStore", "Event",
+    "FencingError", "HmacEnvelopeSigner", "InMemoryCredentialProvider", "LeaseBusyError",
+    "LifecycleStage", "MultiNodeOrchestrator", "NodeAgentMessage", "NodeAgentTransportBoundary",
+    "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
+    "NodeRegistry", "NodeStateStore", "NodeTrustState", "Ownership", "PlacementDecision",
+    "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
+    "ResourceState", "SecureNodeAgentTransport", "SignedAgentEnvelope", "WorkloadLease",
+    "WorkloadSpec", "new_credential", "reconcile",
 ]
