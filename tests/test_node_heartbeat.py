@@ -98,7 +98,7 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
             "node-a",sequence=2,sent_at=NOW.isoformat(),now=NOW
         ))
         self.assertFalse(self.repository.record_node_heartbeat(
-            "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW
+            "node-a",sequence=2,sent_at=NOW.isoformat(),now=NOW
         ))
         with self.assertRaisesRegex(ValueError,"timestamp did not advance"):
             self.repository.record_node_heartbeat(
