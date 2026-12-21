@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from control_plane import NodeCommandHTTPServer as PublicNodeCommandHTTPServer
 from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, AcknowledgementStatus
 from control_plane.node_agent import NodeAgent
 from control_plane.outbox import OutboxDispatcher
@@ -68,6 +69,9 @@ def make_certs(directory):
     return path
 
 class TestRemoteCommandTransport(unittest.TestCase):
+    def test_remote_transport_is_exported_from_control_plane(self):
+        self.assertIs(PublicNodeCommandHTTPServer, NodeCommandHTTPServer)
+
     def setUp(self):
         self.inbox=AgentCommandInbox(local_node_id="node-a")
         self.fence=SQLiteControllerFenceStore(":memory:")
