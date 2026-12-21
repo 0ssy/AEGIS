@@ -344,6 +344,52 @@ class NodeAgent:
         return delivered
 
 
+    def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("agent clock must be timezone-aware")
+        status, detail = AcknowledgementStatus.SUCCEEDED, None
+        try:
+            deadline = datetime.fromisoformat(row["deadline"])
+            if deadline.tzinfo is None or deadline.astimezone(timezone.utc) <= now.astimezone(timezone.utc):
+                raise PermissionError("command expired before execution")
+            controller, epoch = self.current_controller()
+            if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
+                raise PermissionError("controller fence changed before execution")
+            generation = self.desired_generation(row["workload_id"])
+            op = AgentOperation(row["operation"])
+            command_generation = int(row["workload_generation"])
+            if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
+                if generation is None or int(generation) != command_generation:
+                    raise PermissionError("workload generation is no longer desired")
+            elif op == AgentOperation.STOP_WORKLOAD:
+                if generation is not None and command_generation >= int(generation):
+                    raise PermissionError("stop command cannot stop the current or a newer desired generation")
+            elif op == AgentOperation.INSPECT_WORKLOAD:
+                if generation is not None and command_generation > int(generation):
+                    raise PermissionError("inspect command targets a future workload generation")
+            args = (self.node_id, row["workload_id"], command_generation)
+            if op == AgentOperation.START_WORKLOAD:
+                self.runtime.start(*args, row["payload"])
+            elif op == AgentOperation.STOP_WORKLOAD:
+                self.runtime.stop(*args)
+            elif op == AgentOperation.RESTART_WORKLOAD:
+                self.runtime.restart(*args)
+            elif op == AgentOperation.INSPECT_WORKLOAD:
+                detail = json.dumps(self.runtime.inspect(*args), sort_keys=True)[:2000]
+        except PermissionError as exc:
+            status, detail = AcknowledgementStatus.REJECTED, str(exc)
+        except Exception as exc:
+            status, detail = AcknowledgementStatus.FAILED, str(exc)[:2000]
+        ack = AgentCommandAcknowledgement(
+            command_id=row["command_id"], node_id=self.node_id,
+            workload_id=row["workload_id"], workload_generation=int(row["workload_generation"]),
+            controller_epoch=int(row["controller_epoch"]), status=status,
+            acknowledged_at=now.astimezone(timezone.utc).isoformat(),
+            correlation_id=row["correlation_id"], detail=detail,
+        )
+        self.inbox.acknowledge(ack, worker_id=worker_id)
+        return AgentRunResult(row["command_id"], status, detail)
 
 class NodeAgentService:
     """Supervised polling loop for commands, acknowledgements, and node heartbeats.
@@ -458,50 +504,3 @@ class NodeAgentService:
     def stop(self) -> None:
         """Request shutdown for a service running without an external stop event."""
         self._active_stop_event.set()
-
-    def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
-        now = self.clock()
-        if now.tzinfo is None:
-            raise ValueError("agent clock must be timezone-aware")
-        status, detail = AcknowledgementStatus.SUCCEEDED, None
-        try:
-            deadline = datetime.fromisoformat(row["deadline"])
-            if deadline.tzinfo is None or deadline.astimezone(timezone.utc) <= now.astimezone(timezone.utc):
-                raise PermissionError("command expired before execution")
-            controller, epoch = self.current_controller()
-            if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
-                raise PermissionError("controller fence changed before execution")
-            generation = self.desired_generation(row["workload_id"])
-            op = AgentOperation(row["operation"])
-            command_generation = int(row["workload_generation"])
-            if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
-                if generation is None or int(generation) != command_generation:
-                    raise PermissionError("workload generation is no longer desired")
-            elif op == AgentOperation.STOP_WORKLOAD:
-                if generation is not None and command_generation >= int(generation):
-                    raise PermissionError("stop command cannot stop the current or a newer desired generation")
-            elif op == AgentOperation.INSPECT_WORKLOAD:
-                if generation is not None and command_generation > int(generation):
-                    raise PermissionError("inspect command targets a future workload generation")
-            args = (self.node_id, row["workload_id"], command_generation)
-            if op == AgentOperation.START_WORKLOAD:
-                self.runtime.start(*args, row["payload"])
-            elif op == AgentOperation.STOP_WORKLOAD:
-                self.runtime.stop(*args)
-            elif op == AgentOperation.RESTART_WORKLOAD:
-                self.runtime.restart(*args)
-            elif op == AgentOperation.INSPECT_WORKLOAD:
-                detail = json.dumps(self.runtime.inspect(*args), sort_keys=True)[:2000]
-        except PermissionError as exc:
-            status, detail = AcknowledgementStatus.REJECTED, str(exc)
-        except Exception as exc:
-            status, detail = AcknowledgementStatus.FAILED, str(exc)[:2000]
-        ack = AgentCommandAcknowledgement(
-            command_id=row["command_id"], node_id=self.node_id,
-            workload_id=row["workload_id"], workload_generation=int(row["workload_generation"]),
-            controller_epoch=int(row["controller_epoch"]), status=status,
-            acknowledged_at=now.astimezone(timezone.utc).isoformat(),
-            correlation_id=row["correlation_id"], detail=detail,
-        )
-        self.inbox.acknowledge(ack, worker_id=worker_id)
-        return AgentRunResult(row["command_id"], status, detail)
