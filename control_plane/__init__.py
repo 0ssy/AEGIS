@@ -1,6 +1,10 @@
 """AEGIS modular-monolith control plane."""
 
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
+from .builds import (
+    BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
+    BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
+)
 from .agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement,
     AgentCommandInbox, AgentOperation, CommandAcceptance,
@@ -59,6 +63,8 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "BuildConflictError", "BuildError", "BuildExecutionError", "BuildRecord",
+    "BuildRepository", "BuildRequest", "BuildService", "BuildStatus", "LocalOCIBuilder",
     "AcceptedAgentMessage", "AcknowledgementStatus", "ActualState", "AgentCommand",
     "AgentCommandAcknowledgement", "AgentCommandInbox", "AgentOperation", "CommandAcceptance",
     "CommandInboxFullError", "IdempotencyConflictError", "AgentRunResult", "DockerCLIAdapter",

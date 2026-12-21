@@ -165,6 +165,9 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #27 hardened node-agent service interval and callback validation after 272 tests passed.
 - OCI application readiness gates using immutable-image healthchecks are implemented on the current feature branch; required healthchecks distinguish READY, NOT_READY, and UNHEALTHY, and a starting/missing healthcheck never triggers an automatic restart. Final validation is pending.
 
+- PR #28 merged OCI image-healthcheck readiness gates after 279 tests passed.
+- A bounded local OCI build pipeline with durable build records and immutable artifact IDs is implemented on the current feature branch; remote builders, registry/distribution, provenance, and crash-recoverable build workers remain out of scope for this increment.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
