@@ -170,8 +170,9 @@ class DeploymentRequest:
             "env": dict(config.get("env", {})),
             "network_mode": network_mode,
             "ports": normalized_ports,
-            "secret_refs": normalized_secret_refs,
         }
+        if normalized_secret_refs:
+            normalized["secret_refs"] = normalized_secret_refs
         if "working_directory" in config:
             normalized["working_directory"] = config["working_directory"]
         object.__setattr__(self, "config", normalized)
