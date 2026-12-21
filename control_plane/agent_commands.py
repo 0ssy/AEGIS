@@ -132,6 +132,9 @@ class AgentCommandInbox:
                 controller_epoch INTEGER NOT NULL,
                 operation TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
+                schema_version TEXT NOT NULL DEFAULT '1.0',
+                issued_at TEXT NOT NULL DEFAULT '',
+                deadline TEXT NOT NULL DEFAULT '',
                 accepted_at TEXT NOT NULL,
                 correlation_id TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'ACCEPTED',
@@ -151,6 +154,9 @@ class AgentCommandInbox:
             ).fetchall()
         }
         for name, declaration in (
+            ("schema_version", "TEXT NOT NULL DEFAULT '1.0'"),
+            ("issued_at", "TEXT NOT NULL DEFAULT ''"),
+            ("deadline", "TEXT NOT NULL DEFAULT ''"),
             ("correlation_id", "TEXT NOT NULL DEFAULT ''"),
             ("status", "TEXT NOT NULL DEFAULT 'ACCEPTED'"),
             ("acknowledged_at", "TEXT"),
@@ -230,8 +236,8 @@ class AgentCommandInbox:
                 INSERT INTO agent_command(
                     command_id,node_id,idempotency_key,fingerprint,workload_id,
                     workload_generation,controller_id,controller_epoch,operation,
-                    payload_json,accepted_at,correlation_id
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    payload_json,schema_version,issued_at,deadline,accepted_at,correlation_id
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     command.command_id, command.target_node_id,
@@ -239,6 +245,8 @@ class AgentCommandInbox:
                     command.workload_generation, command.controller_id,
                     command.controller_epoch, command.operation.value,
                     json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
+                    json.dumps(dict(command.payload), sort_keys=True, separators=(",", ":")),
+                    command.schema_version, command.issued_at, command.deadline,
                     accepted_at, command.correlation_id,
                 ),
             )
