@@ -17,6 +17,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Local host telemetry collection, ingestion, queueing, processing, and SQLite persistence.
 - Anomaly detection, incident correlation, root-cause analysis, remediation planning, approval controls, and bounded execution.
 - A repository-native control plane with versioned commands, events, queries, resource ownership, desired/actual state, and deterministic drift classification.
+- A transactional SQLite desired/actual state repository with independent scope revisions, optimistic concurrency checks, restart persistence, and atomic reconciliation snapshots.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, and persisted acknowledgements.
 - A local single-worker node agent with execution-time fence/generation checks and a Docker CLI adapter for immutable local OCI images. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
@@ -81,7 +82,7 @@ The original telemetry and intelligence foundations remain part of the expanded 
 - `backend/` — ingestion, queueing, processing, and persistence.
 - `intelligence/` — anomaly detection, incident correlation, root-cause analysis, and advisory reasoning.
 - `remediation/` — remediation planning, approval, execution boundaries, and audit support.
-- `control_plane/` — contracts, orchestration, node identity, persistence, placement, secure message envelopes, scheduler coordination, command inbox, and local node-agent runtime.
+- `control_plane/` — contracts, orchestration, node identity, persistence, placement, secure message envelopes, scheduler coordination, durable state repository, command inbox, and local node-agent runtime.
 - `tests/` — regression and subsystem tests.
 - `docs/` — product definition, architecture, implementation plan, and integration boundaries.
 
@@ -138,6 +139,7 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Control-plane integration and security boundaries](docs/CONTROL-PLANE-INTEGRATION.md)
 - [Node-agent command contract](docs/AGENT-COMMAND-CONTRACT.md)
 - [Local node-agent execution and OCI runtime](docs/NODE-AGENT-EXECUTION.md)
+- [Durable desired and actual state](docs/DURABLE-STATE.md)
 
 ## Non-negotiable engineering principles
 
