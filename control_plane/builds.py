@@ -7,7 +7,7 @@ no build arguments, no shell invocation, and network-disabled builds.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -192,15 +192,15 @@ class BuildRepository:
             raise ValueError("worker_id is required")
         if (
             not isinstance(lease_seconds, (int, float)) or isinstance(lease_seconds, bool)
-            or not math.isfinite(lease_seconds) or lease_seconds <= 0
+            or not math.isfinite(lease_seconds) or not 0 < lease_seconds <= 86400
         ):
-            raise ValueError("lease_seconds must be finite and positive")
+            raise ValueError("lease_seconds must be finite, positive, and at most one day")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
         timestamp = self._timestamp(now)
-        expiry = self._timestamp(now + __import__("datetime").timedelta(seconds=lease_seconds))
+        expiry = self._timestamp(now + timedelta(seconds=lease_seconds))
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -266,11 +266,12 @@ class BuildRepository:
             raise ValueError("artifact_id must be an immutable sha256 image ID")
         with self._lock:
             cursor = self._db.execute(
-                """UPDATE builds SET status=?,artifact_id=?,error=NULL,completed_at=?
-                   WHERE build_id=? AND status=? AND lease_owner=?""",
+                """UPDATE builds SET status=?,artifact_id=?,error=NULL,completed_at=?,
+                   lease_owner=NULL,lease_expires_at=NULL
+                   WHERE build_id=? AND status=? AND lease_owner=? AND lease_expires_at>?""",
                 (
                     BuildStatus.SUCCEEDED.value, artifact_id, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value, worker_id,
+                    build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
                 ),
             )
             if cursor.rowcount != 1:
@@ -285,10 +286,10 @@ class BuildRepository:
             cursor = self._db.execute(
                 """UPDATE builds SET status=?,error=?,completed_at=?,
                    lease_owner=NULL,lease_expires_at=NULL
-                   WHERE build_id=? AND status=? AND lease_owner=?""",
+                   WHERE build_id=? AND status=? AND lease_owner=? AND lease_expires_at>?""",
                 (
                     BuildStatus.FAILED.value, safe_error, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value, worker_id,
+                    build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
                 ),
             )
             if cursor.rowcount != 1:
@@ -447,11 +448,13 @@ class BuildService:
     ):
         default_lease = float(getattr(builder, "timeout_seconds", 900.0)) + 60.0
         selected_lease = default_lease if lease_seconds is None else lease_seconds
+        builder_timeout = float(getattr(builder, "timeout_seconds", 900.0))
         if (
             not isinstance(selected_lease, (int, float)) or isinstance(selected_lease, bool)
-            or not math.isfinite(selected_lease) or selected_lease <= 0
+            or not math.isfinite(selected_lease) or selected_lease <= builder_timeout
+            or selected_lease > 86400
         ):
-            raise ValueError("lease_seconds must be finite and positive")
+            raise ValueError("lease_seconds must exceed the builder timeout and be at most one day")
         if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts < 1:
             raise ValueError("max_attempts must be a positive integer")
         self.repository = repository
