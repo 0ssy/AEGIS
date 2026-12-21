@@ -7,7 +7,7 @@ from .agent_commands import (
     CommandInboxFullError, IdempotencyConflictError,
 )
 from .agent_protocol import AcceptedAgentMessage, NodeAgentMessage, NodeAgentTransportBoundary
-from .node_agent import AgentRunResult, DockerCLIAdapter, NodeAgent, RuntimeExecutionError, WorkloadRuntime
+from .node_agent import AgentRunResult, DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError, WorkloadRuntime
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
 from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
