@@ -207,7 +207,7 @@ class AgentCommandInbox:
                 return self._result(command, existing["accepted_at"], duplicate=True)
 
             pending = self.connection.execute(
-                "SELECT COUNT(*) FROM agent_command WHERE node_id = ?",
+                "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
                 (self.local_node_id,),
             ).fetchone()[0]
             if int(pending) >= self.max_pending:
@@ -218,8 +218,8 @@ class AgentCommandInbox:
                 INSERT INTO agent_command(
                     command_id,node_id,idempotency_key,fingerprint,workload_id,
                     workload_generation,controller_id,controller_epoch,operation,
-                    payload_json,accepted_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    payload_json,accepted_at,correlation_id
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     command.command_id, command.target_node_id,
