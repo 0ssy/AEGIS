@@ -169,6 +169,9 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #29 merged the bounded local OCI build pipeline, immutable artifact IDs, and durable SQLite build records after 290 tests passed.
 - Durable build worker leases, expired-lease recovery, bounded attempts, and stale-worker fencing are implemented on the current feature branch; the recovery worker still requires external process supervision.
 
+- PR #30 merged leased local build workers, bounded retries, legacy in-flight record migration, and stale-worker fencing after 299 tests passed.
+- A local build-to-deployment orchestration service is implemented on the current feature branch. It connects immutable local builds to desired-state updates, policy-governed reconciliation, and local node inbox dispatch; remote artifact distribution and rollout/rollback remain planned.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
