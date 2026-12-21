@@ -214,7 +214,8 @@ class DeploymentService:
 
     def _validate_generation(self, request: DeploymentRequest) -> None:
         snapshot = self.repository.load_snapshot(request.build.scope)
-        for item in snapshot.desired.resources + snapshot.actual.resources:
+        all_resources = snapshot.desired.resources + snapshot.actual.resources
+        for item in all_resources:
             if (
                 item.resource.resource_id == request.workload_id
                 and not (
@@ -225,23 +226,52 @@ class DeploymentService:
                 raise DeploymentConflictError(
                     "workload_id collides with another resource identity in this project"
                 )
-            if (
-                item.resource.provider == "local"
-                and item.resource.resource_type == "workload"
-                and item.resource.resource_id == request.workload_id
+        desired_item = next(
+            (item for item in snapshot.desired.resources
+             if self._same_identity(item.resource, self._resource_ref(request))),
+            None,
+        )
+        actual_item = next(
+            (item for item in snapshot.actual.resources
+             if self._same_identity(item.resource, self._resource_ref(request))),
+            None,
+        )
+        desired_generation = None
+        if desired_item is not None:
+            desired_generation = desired_item.spec.get("generation")
+            if not isinstance(desired_generation, int) or isinstance(desired_generation, bool):
+                raise DeploymentConflictError("existing desired workload has an invalid generation")
+            if request.generation < desired_generation:
+                raise DeploymentConflictError("deployment generation cannot move backwards")
+            if request.generation == desired_generation and (
+                dict(desired_item.spec.get("config", {})) != dict(request.config)
+                or desired_item.spec.get("readiness_probe") != request.readiness_probe
             ):
-                previous = item.spec.get("generation")
-                if not isinstance(previous, int) or isinstance(previous, bool):
-                    raise DeploymentConflictError("existing desired workload has an invalid generation")
-                if request.generation < previous:
-                    raise DeploymentConflictError("deployment generation cannot move backwards")
-                if request.generation == previous and (
-                    dict(item.spec.get("config", {})) != dict(request.config)
-                    or item.spec.get("readiness_probe") != request.readiness_probe
-                ):
-                    raise DeploymentConflictError(
-                        "changing a workload specification requires a higher generation"
-                    )
+                raise DeploymentConflictError(
+                    "changing a workload specification requires a higher generation"
+                )
+        if actual_item is not None:
+            actual_generation = actual_item.spec.get("generation")
+            if not isinstance(actual_generation, int) or isinstance(actual_generation, bool):
+                raise DeploymentConflictError("observed workload has an invalid generation")
+            if request.generation < actual_generation:
+                raise DeploymentConflictError("deployment generation cannot move backwards")
+            if request.generation == actual_generation and (
+                desired_generation is None or desired_generation != request.generation
+            ):
+                raise DeploymentConflictError(
+                    "deployment generation must exceed an observed generation without matching desired state"
+                )
+
+    @staticmethod
+    def _resource_ref(request: DeploymentRequest) -> ResourceRef:
+        return ResourceRef(
+            resource_id=request.workload_id,
+            resource_type="workload",
+            provider="local",
+            ownership=Ownership.AEGIS,
+            metadata={"node_id": request.node_id},
+        )
 
     def _upsert_desired(self, scope: str, resource_state: ResourceState) -> int:
         for attempt in range(self.max_state_retries):
