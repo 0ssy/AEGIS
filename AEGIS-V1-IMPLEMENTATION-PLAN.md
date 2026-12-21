@@ -58,7 +58,7 @@ Registration does not imply adoption. Adoption does not imply unlimited control.
 | Control-plane composition | `control_plane/orchestrator.py` and lifecycle events | Implemented foundation |
 | Trace and idempotency context | versioned contracts in PR #1 | Implemented in feature branch |
 | Desired/actual state | state envelopes and non-mutating drift reconciler in PR #2 | Implemented in feature branch |
-| Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, and in-memory development credentials/replay cache | Implemented local foundation; production key management and network transport remain planned |
+| Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, in-memory development credentials, and memory or SQLite-backed replay protection | Implemented local foundation; production key management and network transport remain planned |
 | Workload runtime and remote execution | no production implementation yet | Planned |
 | Scheduling and multi-node orchestration | deterministic capability-aware placement, in-memory per-node workload state, and SQLite controller/workload leases with fencing | Implemented local foundation; durable workload reconciliation and multi-host failover remain planned |
 | Networking and storage | no provider-neutral operational adapters yet | Planned |
