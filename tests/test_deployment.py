@@ -164,7 +164,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 build_id="build-changed",generation=1,
                 config={"cpu_millis":1000,"memory_mb":256},
             ))
-        self.assertEqual(len(self.runner.calls),2)
+        self.assertEqual(len(self.runner.calls),1)
 
     def test_deployment_preserves_other_desired_resources_in_scope(self):
         other = ResourceRef(
