@@ -1,0 +1,42 @@
+{
+  "node_id": "node-a",
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 9443
+  },
+  "server_tls": {
+    "certificate": "/etc/aegis/node-server.crt",
+    "private_key": "/etc/aegis/node-server.key",
+    "client_ca": "/etc/aegis/controller-client-ca.crt"
+  },
+  "control_plane": {
+    "base_url": "https://control-plane.example:9444",
+    "ca_certificate": "/etc/aegis/control-plane-ca.crt",
+    "client_certificate": "/etc/aegis/node-client.crt",
+    "client_private_key": "/etc/aegis/node-client.key",
+    "timeout_seconds": 10
+  },
+  "controller_credential": {
+    "controller_id": "controller-a",
+    "key_id": "controller-v1",
+    "secret_env": "AEGIS_CONTROLLER_SECRET"
+  },
+  "node_credential": {
+    "key_id": "node-a-v1",
+    "secret_env": "AEGIS_NODE_SECRET"
+  },
+  "storage": {
+    "inbox_db": "/var/lib/aegis/inbox.db",
+    "controller_fence_db": "/var/lib/aegis/controller-fence.db",
+    "replay_db": "/var/lib/aegis/replay.db",
+    "sequence_db": "/var/lib/aegis/sequence.db"
+  },
+  "runtime": {
+    "docker_executable": "docker"
+  },
+  "service": {
+    "poll_interval_seconds": 1,
+    "heartbeat_interval_seconds": 15,
+    "capabilities": ["oci"]
+  }
+}
