@@ -457,6 +457,7 @@ class NodeAgent:
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
                  desired_generation_for_scope: Optional[Callable[[str, str], Optional[int]]] = None,
+                 secret_resolver: Optional[Callable[[str, Mapping[str, Any]], Mapping[str, str]]] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
                  claim_lease_seconds: int = 300,
@@ -468,9 +469,12 @@ class NodeAgent:
             raise ValueError("claim_lease_seconds must be a positive integer")
         if desired_generation_for_scope is not None and not callable(desired_generation_for_scope):
             raise ValueError("desired_generation_for_scope must be callable")
+        if secret_resolver is not None and not callable(secret_resolver):
+            raise ValueError("secret_resolver must be callable")
         self.current_controller = current_controller
         self.desired_generation = desired_generation
         self.desired_generation_for_scope = desired_generation_for_scope
+        self.secret_resolver = secret_resolver
         self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
@@ -590,11 +594,31 @@ class NodeAgent:
                     raise PermissionError("inspect command targets a future workload generation")
             args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
+                execution_payload = dict(payload)
+                config = payload.get("config", {})
+                secret_refs = config.get("secret_refs", {}) if isinstance(config, Mapping) else {}
+                if secret_refs:
+                    if not isinstance(scope, str) or self.secret_resolver is None:
+                        raise RuntimeExecutionError(
+                            "workload declares secret references but this node has no configured secret resolver"
+                        )
+                    secret_values = self.secret_resolver(scope, secret_refs)
+                    if not isinstance(secret_values, Mapping) or set(secret_values) != set(secret_refs):
+                        raise RuntimeExecutionError("secret resolver returned an incomplete environment mapping")
+                    for env_name, secret_value in secret_values.items():
+                        if (
+                            not isinstance(secret_value, str)
+                            or any(char in secret_value for char in ("\\x00", "\\r", "\\n"))
+                        ):
+                            raise RuntimeExecutionError(
+                                "resolved environment secrets must be single-line strings without NUL bytes"
+                            )
+                    execution_payload["secret_values"] = dict(secret_values)
                 scoped_start = getattr(self.runtime, "start_scoped", None)
                 if isinstance(scope, str) and callable(scoped_start):
-                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, payload)
+                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, execution_payload)
                 else:
-                    self.runtime.start(*args, payload)
+                    self.runtime.start(*args, execution_payload)
             elif op == AgentOperation.STOP_WORKLOAD:
                 scoped_stop = getattr(self.runtime, "stop_scoped", None)
                 if isinstance(scope, str) and callable(scoped_stop):
