@@ -199,6 +199,8 @@ class DurableSchedulerStore:
             self._require_fence(controller_id, epoch, current)
             existing = self.connection.execute("SELECT * FROM dispatch_record WHERE workload_id = ?", (workload_id,)).fetchone()
             if existing is not None and existing["status"] == "accepted":
+                if existing["node_id"] != node_id:
+                    raise FencingError("accepted dispatch is already committed to a different node")
                 self.connection.execute("COMMIT")
                 return DurableDispatch(workload_id, existing["node_id"], True, True, int(existing["attempts"]), existing["error"])
             lease = self.connection.execute("SELECT * FROM workload_lease WHERE workload_id = ?", (workload_id,)).fetchone()
