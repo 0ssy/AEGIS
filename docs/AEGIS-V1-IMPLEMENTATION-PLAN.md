@@ -58,9 +58,9 @@ Registration does not imply adoption. Adoption does not imply unlimited control.
 | Control-plane composition | `control_plane/orchestrator.py` and lifecycle events | Implemented foundation |
 | Trace and idempotency context | versioned contracts in PR #1 | Implemented in feature branch |
 | Desired/actual state | state envelopes and non-mutating drift reconciler in PR #2 | Implemented in feature branch |
-| Node identity and trust boundary | node contracts and in-memory registry in this increment | Contract-level foundation |
+| Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, and in-memory development credentials/replay cache | Implemented local foundation; production key management and network transport remain planned |
 | Workload runtime and remote execution | no production implementation yet | Planned |
-| Scheduling and multi-node orchestration | no production implementation yet | Planned |
+| Scheduling and multi-node orchestration | deterministic capability-aware placement, in-memory per-node workload state, and SQLite controller/workload leases with fencing | Implemented local foundation; durable workload reconciliation and multi-host failover remain planned |
 | Networking and storage | no provider-neutral operational adapters yet | Planned |
 | Developer platform | no complete project/build/deployment API yet | Planned |
 | Provider ecosystem and managed hosting | no provider marketplace or hosted capacity | Planned |
@@ -150,6 +150,6 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - No hidden resource ownership.
 - No security trade-off disguised as developer convenience.
 
-## Definition of done for a capability
+## Current engineering gate\n\nThe package-integration and local hardening increment is maintained on draft PR #14. GitHub Actions compiles the repository and runs unittest discovery. At the initial PR validation point, 149 tests passed; later node-persistence additions require a fresh CI run before this count is updated. The PR is not merged and its branch must pass current checks before integration.\n\n## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
