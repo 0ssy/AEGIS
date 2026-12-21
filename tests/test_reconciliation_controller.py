@@ -81,7 +81,7 @@ class TestReconciliationController(unittest.TestCase):
         self.assertEqual(decision.drift_kind,"UNHEALTHY")
         self.assertEqual(decision.action,AgentOperation.RESTART_WORKLOAD.value)
         self.assertEqual(decision.command.workload_generation,1)
-        self.assertEqual(decision.command.payload,{})
+        self.assertEqual(decision.command.payload,{"scope":"project-a"})
 
     def test_unhealthy_workload_restarts_through_the_node_agent(self):
         spec={"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}
@@ -176,6 +176,7 @@ class TestReconciliationController(unittest.TestCase):
         decision=self.plan().decisions[0]
         self.assertEqual(decision.action,"STOP_WORKLOAD")
         self.assertTrue(decision.authorized)
+        self.assertEqual(decision.command.payload["scope"],"project-a")
 
     def test_default_policy_denies_mutation(self):
         self.controller=ReconciliationController(self.repo,clock=lambda:NOW)

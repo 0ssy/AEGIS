@@ -51,8 +51,15 @@ class DockerCLIAdapter:
         self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
 
     @staticmethod
-    def _name(node: str, workload: str, generation: int) -> str:
-        raw = f"{node}|{workload}|{generation}".encode()
+    def _name(
+        node: str, workload: str, generation: int, scope: Optional[str] = None
+    ) -> str:
+        # Keep the legacy no-scope identity stable while separating projects
+        # that intentionally reuse the same workload ID and generation.
+        raw = (
+            f"{node}|{workload}|{generation}" if scope is None
+            else f"{node}|{scope}|{workload}|{generation}"
+        ).encode()
         return "aegis-" + hashlib.sha256(raw).hexdigest()[:24]
 
     def _run(self, args: list[str], check: bool = True):
@@ -78,21 +85,38 @@ class DockerCLIAdapter:
             raise RuntimeExecutionError("Malformed OCI inspect response") from exc
 
     def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None:
+        self._start(node_id, workload_id, generation, payload, scope=payload.get("scope"))
+
+    def start_scoped(
+        self, node_id: str, scope: str, workload_id: str,
+        generation: int, payload: Mapping[str, Any],
+    ) -> None:
+        self._validate_scope(scope)
+        self._start(node_id, workload_id, generation, payload, scope=scope)
+
+    @staticmethod
+    def _validate_scope(scope: str) -> None:
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("scope must be a non-empty string")
+
+    def _start(
+        self, node_id: str, workload_id: str, generation: int,
+        payload: Mapping[str, Any], *, scope: Optional[str],
+    ) -> None:
         image = payload.get("artifact_id")
         if not isinstance(image, str) or not self.DIGEST.fullmatch(image):
             raise ValueError("artifact_id must be a sha256 image ID")
         config = payload.get("config", {})
         if not isinstance(config, Mapping):
             raise ValueError("config must be an object")
-        name = self._name(node_id, workload_id, generation)
+        if scope is not None:
+            self._validate_scope(scope)
+        name = self._name(node_id, workload_id, generation, scope)
         labels = {
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
-        scope = payload.get("scope")
         if scope is not None:
-            if not isinstance(scope, str) or not scope.strip():
-                raise ValueError("scope must be a non-empty string")
             labels["io.aegis.scope"] = scope
         readiness_probe = payload.get("readiness_probe")
         if readiness_probe is not None:
@@ -141,8 +165,13 @@ class DockerCLIAdapter:
         self._run(args)
         self._run(["start", name])
 
-    def _owned(self, node_id: str, workload_id: str, generation: int):
-        name = self._name(node_id, workload_id, generation)
+    def _owned(
+        self, node_id: str, workload_id: str, generation: int,
+        scope: Optional[str] = None,
+    ):
+        if scope is not None:
+            self._validate_scope(scope)
+        name = self._name(node_id, workload_id, generation, scope)
         item = self._inspect(name)
         if item is None:
             return name, None
@@ -151,17 +180,29 @@ class DockerCLIAdapter:
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
+        if scope is not None:
+            expected["io.aegis.scope"] = scope
         if any(labels.get(key) != value for key, value in expected.items()):
             raise RuntimeExecutionError("Refusing to operate on a container not owned by this workload")
         return name, item
 
     def stop(self, node_id: str, workload_id: str, generation: int) -> None:
-        name, item = self._owned(node_id, workload_id, generation)
+        self.stop_scoped(node_id, None, workload_id, generation)
+
+    def stop_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> None:
+        name, item = self._owned(node_id, workload_id, generation, scope)
         if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
 
     def restart(self, node_id: str, workload_id: str, generation: int) -> None:
-        name, item = self._owned(node_id, workload_id, generation)
+        self.restart_scoped(node_id, None, workload_id, generation)
+
+    def restart_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> None:
+        name, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
         if item.get("State", {}).get("Running"):
@@ -170,7 +211,12 @@ class DockerCLIAdapter:
             self._run(["start", name])
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
-        _, item = self._owned(node_id, workload_id, generation)
+        return self.inspect_scoped(node_id, None, workload_id, generation)
+
+    def inspect_scoped(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int
+    ) -> Mapping[str, Any]:
+        _, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             return {"exists": False, "running": False}
         state = item.get("State", {})
@@ -265,6 +311,7 @@ class NodeAgent:
     def __init__(self, *, node_id: str, inbox: AgentCommandInbox, runtime: WorkloadRuntime,
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
+                 desired_generation_for_scope: Optional[Callable[[str, str], Optional[int]]] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
                  claim_lease_seconds: int = 300,
@@ -274,7 +321,12 @@ class NodeAgent:
         self.node_id, self.inbox, self.runtime = node_id, inbox, runtime
         if not isinstance(claim_lease_seconds, int) or isinstance(claim_lease_seconds, bool) or claim_lease_seconds < 1:
             raise ValueError("claim_lease_seconds must be a positive integer")
-        self.current_controller, self.desired_generation, self.clock = current_controller, desired_generation, clock
+        if desired_generation_for_scope is not None and not callable(desired_generation_for_scope):
+            raise ValueError("desired_generation_for_scope must be callable")
+        self.current_controller = current_controller
+        self.desired_generation = desired_generation
+        self.desired_generation_for_scope = desired_generation_for_scope
+        self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
         self.acknowledgement_sink = acknowledgement_sink
@@ -374,7 +426,12 @@ class NodeAgent:
             controller, epoch = self.current_controller()
             if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
                 raise PermissionError("controller fence changed before execution")
-            generation = self.desired_generation(row["workload_id"])
+            payload = row["payload"]
+            scope = payload.get("scope") if isinstance(payload, Mapping) else None
+            if self.desired_generation_for_scope is not None and isinstance(scope, str):
+                generation = self.desired_generation_for_scope(row["workload_id"], scope)
+            else:
+                generation = self.desired_generation(row["workload_id"])
             op = AgentOperation(row["operation"])
             command_generation = int(row["workload_generation"])
             if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
@@ -388,13 +445,30 @@ class NodeAgent:
                     raise PermissionError("inspect command targets a future workload generation")
             args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
-                self.runtime.start(*args, row["payload"])
+                scoped_start = getattr(self.runtime, "start_scoped", None)
+                if isinstance(scope, str) and callable(scoped_start):
+                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, payload)
+                else:
+                    self.runtime.start(*args, payload)
             elif op == AgentOperation.STOP_WORKLOAD:
-                self.runtime.stop(*args)
+                scoped_stop = getattr(self.runtime, "stop_scoped", None)
+                if isinstance(scope, str) and callable(scoped_stop):
+                    scoped_stop(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    self.runtime.stop(*args)
             elif op == AgentOperation.RESTART_WORKLOAD:
-                self.runtime.restart(*args)
+                scoped_restart = getattr(self.runtime, "restart_scoped", None)
+                if isinstance(scope, str) and callable(scoped_restart):
+                    scoped_restart(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    self.runtime.restart(*args)
             elif op == AgentOperation.INSPECT_WORKLOAD:
-                detail = json.dumps(self.runtime.inspect(*args), sort_keys=True)[:2000]
+                scoped_inspect = getattr(self.runtime, "inspect_scoped", None)
+                if isinstance(scope, str) and callable(scoped_inspect):
+                    inspected = scoped_inspect(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    inspected = self.runtime.inspect(*args)
+                detail = json.dumps(inspected, sort_keys=True)[:2000]
         except PermissionError as exc:
             status, detail = AcknowledgementStatus.REJECTED, str(exc)
         except Exception as exc:

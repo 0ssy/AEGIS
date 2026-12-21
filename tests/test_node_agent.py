@@ -57,6 +57,43 @@ class TestNodeAgent(unittest.TestCase):
         result=self.agent.run_once()
         self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
         self.assertEqual(self.runtime.calls,[])
+    def test_scoped_generation_lookup_is_used_for_same_workload_id(self):
+        calls=[]
+        self.enqueue(payload={
+            "scope":"project-b","artifact_id":"sha256:"+"a"*64,"runtime":"oci"
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload: (_ for _ in ()).throw(
+                AssertionError("unscoped lookup must not be used")
+            ),
+            desired_generation_for_scope=lambda workload,scope: (
+                calls.append((workload,scope)) or 3
+            ),
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(calls,[("web","project-b")])
+
+    def test_stale_generation_in_one_scope_does_not_use_another_scope(self):
+        self.enqueue(payload={
+            "scope":"project-b","artifact_id":"sha256:"+"a"*64,"runtime":"oci"
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            desired_generation_for_scope=lambda workload,scope: (
+                2 if scope=="project-b" else 3
+            ),
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+
     def test_rechecks_desired_generation(self):
         self.enqueue()
         self.agent.desired_generation=lambda workload:4
@@ -169,6 +206,40 @@ class TestDockerCLIAdapter(unittest.TestCase):
         for flag in ("--network=none","--read-only","--cap-drop=ALL","--pids-limit=128","--pull=never"):
             self.assertIn(flag,args)
         self.assertTrue(all(call.kwargs.get("shell") is None for call in self.runner.call_args_list))
+    def test_scoped_start_writes_project_label(self):
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
+        self.runner.side_effect=[
+            missing,
+            subprocess.CompletedProcess([],0,stdout="[]",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="id",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="id",stderr=""),
+        ]
+        self.adapter.start_scoped(
+            "node-a","project-a","web",3,
+            {"artifact_id":"sha256:"+"a"*64,"runtime":"oci"},
+        )
+        create_args=self.runner.call_args_list[2].args[0]
+        self.assertIn("io.aegis.scope=project-a"," ".join(create_args))
+
+    def test_container_identity_isolated_by_project_scope(self):
+        first=self.adapter._name("node-a","web",3,"project-a")
+        second=self.adapter._name("node-a","web",3,"project-b")
+        self.assertNotEqual(first,second)
+
+    def test_scoped_stop_refuses_container_from_another_project(self):
+        foreign={
+            "Config":{"Labels":{
+                "io.aegis.managed":"true","io.aegis.node":"node-a",
+                "io.aegis.workload":"web","io.aegis.generation":"3",
+                "io.aegis.scope":"project-b",
+            }},
+            "State":{"Running":True},
+        }
+        self.adapter._inspect=Mock(return_value=foreign)
+        with self.assertRaisesRegex(RuntimeExecutionError,"not owned"):
+            self.adapter.stop_scoped("node-a","project-a","web",3)
+        self.runner.assert_not_called()
+
     def test_rejects_mutable_image_reference(self):
         with self.assertRaises(ValueError):
             self.adapter.start("node-a","web",3,{"artifact_id":"latest"})

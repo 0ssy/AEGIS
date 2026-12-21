@@ -644,7 +644,12 @@ class AgentCommandInbox:
                 if len(json.dumps(config)) > 16384:
                     raise ValueError("config exceeds the 16 KiB contract limit")
         elif payload:
-            raise ValueError(f"{operation.value} does not accept a payload")
+            if set(payload) != {"scope"} or (
+                not isinstance(payload.get("scope"), str) or not payload["scope"].strip()
+            ):
+                raise ValueError(
+                    f"{operation.value} accepts only an optional non-empty scope field"
+                )
 
     @staticmethod
     def _fingerprint(command: AgentCommand) -> str:

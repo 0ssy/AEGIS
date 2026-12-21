@@ -47,6 +47,16 @@ Important limitations:
 
 The local placement foundation includes retry after a failed node dispatch, heartbeat-based failure marking, duplicate suppression within one process, and per-node reconnect delta calculation. It is not yet durable workload reconciliation or production multi-node execution.
 
+## Project-scoped node execution
+
+Reconciliation commands now carry their project scope for every mutating operation, including start, stop, and restart. The command inbox accepts only that optional scope metadata for non-start operations; arbitrary operation payloads remain rejected.
+
+The node agent can use a scope-aware desired-generation resolver. When configured, it validates the requested workload generation against the exact project scope rather than a process-wide workload ID. Existing single-argument resolvers remain supported for compatibility.
+
+The Docker adapter derives managed container names from node, project scope, workload ID, and generation. Scope-aware stop, restart, and inspect operations verify the project label before acting. This prevents two projects that both call a workload web from resolving to the same container identity on one node.
+
+Compatibility note: direct legacy runtime calls without a scope retain the previous container-name derivation. New control-plane reconciliation commands include scope and use the scope-aware runtime methods when available.
+
 ## Durable scheduler coordination
 
 `control_plane.durable_scheduler.DurableSchedulerStore` uses SQLite transactions for controller leases, monotonic controller epochs, workload leases, fencing checks, and dispatch records.
