@@ -284,6 +284,37 @@ class TestDockerCLIAdapter(unittest.TestCase):
         self.assertIn("127.0.0.1:18080:8080/tcp",create_args)
         self.assertNotIn("--network=none",create_args)
 
+    def test_managed_workload_observation_includes_project_network_and_ports(self):
+        item={
+            "Id":"container-id","Image":"sha256:"+"a"*64,
+            "Config":{
+                "Image":"sha256:"+"a"*64,
+                "Labels":{
+                    "io.aegis.managed":"true","io.aegis.node":"node-a",
+                    "io.aegis.scope":"project-a","io.aegis.workload":"web",
+                    "io.aegis.generation":"3",
+                },
+                "Env":[],
+            },
+            "HostConfig":{
+                "NetworkMode":self.adapter._network_name("node-a","project-a"),
+                "NanoCpus":1000000000,"Memory":536870912,
+                "RestartPolicy":{"Name":"no"},
+                "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]},
+            },
+            "State":{"Running":True,"Status":"running","Health":{"Status":"healthy"}},
+        }
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout="container-id\n",stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr=""),
+        ]
+        observed=self.adapter.list_managed_workloads("node-a")
+        config=observed[0]["spec"]["config"]
+        self.assertEqual(config["network_mode"],"project")
+        self.assertEqual(config["ports"],[
+            {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+        ])
+
     def test_project_network_requires_scope(self):
         with self.assertRaisesRegex(ValueError,"requires a project scope"):
             self.adapter.start(
