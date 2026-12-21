@@ -59,7 +59,10 @@ class DeploymentRequest:
             raise ValueError("generation must be a positive integer")
         if not isinstance(self.config, Mapping):
             raise ValueError("config must be an object")
-        if self.readiness_probe not in {None, "oci_healthcheck"}:
+        if self.readiness_probe is not None and (
+            not isinstance(self.readiness_probe, str)
+            or self.readiness_probe != "oci_healthcheck"
+        ):
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy", "working_directory",
@@ -81,9 +84,10 @@ class DeploymentRequest:
                 or self.config[key] < 1
             ):
                 raise ValueError(f"config.{key} must be a positive integer")
-        if "restart_policy" in self.config and self.config["restart_policy"] not in {
-            "never", "on-failure", "always",
-        }:
+        if "restart_policy" in self.config and (
+            not isinstance(self.config["restart_policy"], str)
+            or self.config["restart_policy"] not in {"never", "on-failure", "always"}
+        ):
             raise ValueError("config.restart_policy is not allow-listed")
         if "working_directory" in self.config and (
             not isinstance(self.config["working_directory"], str)
@@ -119,8 +123,11 @@ class DeploymentService:
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
-        if not callable(current_controller) or not callable(inbox_for_node):
-            raise ValueError("controller and node-inbox providers must be callable")
+        if (
+            not callable(current_controller) or not callable(inbox_for_node)
+            or not callable(clock)
+        ):
+            raise ValueError("controller, node-inbox, and clock providers must be callable")
         if (
             not isinstance(max_state_retries, int) or isinstance(max_state_retries, bool)
             or max_state_retries < 1
