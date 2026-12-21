@@ -11,6 +11,7 @@ from control_plane.secure_transport import (
     ReplayCacheFullError,
     ReplayGuard,
     SecureNodeAgentTransport,
+    SQLiteReplayGuard,
     SignedAgentEnvelope,
     new_credential,
 )
@@ -18,6 +19,6 @@ from control_plane.secure_transport import (
 __all__ = [
     "AgentCredential", "CredentialProvider", "HmacEnvelopeSigner",
     "InMemoryCredentialProvider", "NodeAgentTransport", "ReplayCacheFullError",
-    "ReplayGuard", "SecureNodeAgentTransport", "SignedAgentEnvelope",
+    "ReplayGuard", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope",
     "new_credential",
 ]
