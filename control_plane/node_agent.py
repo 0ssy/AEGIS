@@ -97,7 +97,7 @@ class DockerCLIAdapter:
             actual = existing.get("Config", {}).get("Labels") or {}
             if any(actual.get(k) != v for k, v in labels.items()):
                 raise RuntimeExecutionError("Container name belongs to a different workload")
-            if existing.get("Image") != image:
+            if existing.get("Config", {}).get("Image") != image:
                 raise RuntimeExecutionError("Existing workload generation uses a different image")
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
