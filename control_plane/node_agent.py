@@ -608,7 +608,7 @@ class NodeAgent:
                     for env_name, secret_value in secret_values.items():
                         if (
                             not isinstance(secret_value, str)
-                            or any(char in secret_value for char in ("\\x00", "\\r", "\\n"))
+                            or any(char in secret_value for char in ("\x00", "\r", "\n"))
                         ):
                             raise RuntimeExecutionError(
                                 "resolved environment secrets must be single-line strings without NUL bytes"
