@@ -15,7 +15,7 @@ import json
 import re
 import sqlite3
 from typing import Any, Mapping, Optional
-import uuid
+\nfrom .artifacts import ArtifactManifest\nimport uuid
 
 
 COMMAND_SCHEMA_VERSION = "1.0"
@@ -591,7 +591,7 @@ class AgentCommandInbox:
     @staticmethod
     def _validate_payload(operation: AgentOperation, payload: Mapping[str, Any]) -> None:
         if operation == AgentOperation.START_WORKLOAD:
-            allowed = {"artifact_id", "runtime", "config", "scope", "readiness_probe"}
+            allowed = {"artifact_id", "runtime", "config", "scope", "readiness_probe", "artifact_manifest"}
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
                 raise ValueError("START_WORKLOAD requires artifact_id and runtime; only config is optional")
@@ -607,6 +607,10 @@ class AgentCommandInbox:
                 raise ValueError("scope must be a non-empty string")
             if "readiness_probe" in payload and payload["readiness_probe"] != "oci_healthcheck":
                 raise ValueError("readiness_probe must be the allow-listed oci_healthcheck type")
+            if "artifact_manifest" in payload:
+                manifest = ArtifactManifest.from_dict(payload["artifact_manifest"])
+                if manifest.artifact_id != payload["artifact_id"]:
+                    raise ValueError("artifact manifest image ID does not match the workload artifact")
             if "config" in payload:
                 config = payload["config"]
                 if not isinstance(config, Mapping):
