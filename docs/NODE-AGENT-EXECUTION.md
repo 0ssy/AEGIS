@@ -51,3 +51,30 @@ The Docker adapter labels managed containers with their node, workload, generati
 `NodeAgent.build_heartbeat()` turns those observations into scoped actual-state snapshots. `send_heartbeat(sink)` sends them through the authenticated mTLS heartbeat client. The caller must schedule this method; the current node agent does not run its own background heartbeat timer or process supervisor.
 
 The control plane merges each heartbeat by replacing only the reporting node's actual resources within each scope. Other nodes' observations are preserved. Missing workloads are removed from that node's actual state, while desired state remains unchanged. A RUNNING container is an observation, not a readiness or application-health guarantee.
+
+
+## Supervised node-agent service loop
+
+`NodeAgentService` provides a supervisor-neutral long-running loop. Each tick:
+
+1. claims and processes a bounded batch of commands;
+2. flushes persisted terminal acknowledgements through the configured sink;
+3. sends a node heartbeat immediately at startup and then at the configured interval;
+4. continues command polling when heartbeat delivery fails.
+
+Heartbeat failures use bounded exponential backoff and are surfaced through an optional error callback. The service does not stop workloads or require a control-plane connection for already-running workloads. The owner supplies a stop event and should run the loop under an operating-system or container service supervisor that restarts the process after an unrecoverable process failure.
+
+Example integration:
+
+```python
+service = NodeAgentService(
+    agent=node_agent,
+    heartbeat_sink=heartbeat_client.send,
+    poll_interval_seconds=2,
+    heartbeat_interval_seconds=15,
+    capabilities=("oci",),
+)
+service.run_forever(stop_event)
+```
+
+The caller remains responsible for provisioning credentials/certificates, constructing the command and heartbeat clients, providing a health provider, and configuring process supervision. This service loop is not itself a Windows Service or systemd unit.
