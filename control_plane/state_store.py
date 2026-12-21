@@ -95,6 +95,8 @@ class SQLiteStateRepository:
     def replace_desired(
         self, state: DesiredState, *, expected_revision: Optional[int] = None
     ) -> int:
+        if state.contract_version != CONTRACT_VERSION:
+            raise ValueError("unsupported desired-state contract version")
         self._validate_envelope(state.scope, state.resources)
         encoded = self._encode_resources(state.resources)
         observed_at = self._timestamp(state.observed_at, "observed_at")
@@ -117,7 +119,7 @@ class SQLiteStateRepository:
                 )
                 for identity, item in encoded.items():
                     provider, resource_type, resource_id = identity
-                    self._upsert_resource(state.scope, provider, resource_type, resource_id, item)
+                    self._upsert_resource(state.scope, provider, resource_type, resource_id, item, "desired")
                 revision = current.desired_revision + 1
                 self._db.execute(
                     "UPDATE aegis_state_scope SET desired_revision = ?, desired_observed_at = ? WHERE scope = ?",
@@ -132,6 +134,8 @@ class SQLiteStateRepository:
     def record_actual(
         self, state: ActualState, *, expected_revision: Optional[int] = None
     ) -> int:
+        if state.contract_version != CONTRACT_VERSION:
+            raise ValueError("unsupported actual-state contract version")
         self._validate_envelope(state.scope, state.resources)
         encoded = self._encode_resources(state.resources)
         observed_at = self._timestamp(state.observed_at, "observed_at")
@@ -154,7 +158,7 @@ class SQLiteStateRepository:
                 )
                 for identity, item in encoded.items():
                     provider, resource_type, resource_id = identity
-                    self._upsert_resource(state.scope, provider, resource_type, resource_id, item)
+                    self._upsert_resource(state.scope, provider, resource_type, resource_id, item, "actual")
                 revision = current.actual_revision + 1
                 self._db.execute(
                     "UPDATE aegis_state_scope SET actual_revision = ?, actual_observed_at = ? WHERE scope = ?",
@@ -231,7 +235,7 @@ class SQLiteStateRepository:
 
     def _upsert_resource(
         self, scope: str, provider: str, resource_type: str,
-        resource_id: str, item: Mapping[str, Any]
+        resource_id: str, item: Mapping[str, Any], kind: str
     ) -> None:
         metadata_json = json.dumps(item["metadata"], sort_keys=True, separators=(",", ":"))
         spec_json = json.dumps(item["spec"], sort_keys=True, separators=(",", ":"))
@@ -246,10 +250,10 @@ class SQLiteStateRepository:
                 ownership=excluded.ownership, metadata_json=excluded.metadata_json
             """,
             (scope, provider, resource_type, resource_id, ownership, metadata_json,
-             spec_json if item["kind"] == "desired" else None,
-             spec_json if item["kind"] == "actual" else None),
+             spec_json if kind == "desired" else None,
+             spec_json if kind == "actual" else None),
         )
-        column = "desired_spec_json" if item["kind"] == "desired" else "actual_spec_json"
+        column = "desired_spec_json" if kind == "desired" else "actual_spec_json"
         self._db.execute(
             f"UPDATE aegis_resource_state SET {column} = ? WHERE scope=? AND provider=? AND resource_type=? AND resource_id=?",
             (spec_json, scope, provider, resource_type, resource_id),
@@ -286,7 +290,6 @@ class SQLiteStateRepository:
                 "ownership": item.resource.ownership.value,
                 "metadata": dict(item.resource.metadata),
                 "spec": dict(item.spec),
-                "kind": "desired" if getattr(item, "_state_kind", None) == "desired" else "actual",
             }
         return encoded
 
