@@ -57,7 +57,7 @@ Registration does not imply adoption. Adoption does not imply unlimited control.
 | Controlled remediation | approval controller, allow-listed execution, audit checks | Implemented foundation |
 | Control-plane composition | `control_plane/orchestrator.py` and lifecycle events | Implemented foundation |
 | Trace and idempotency context | versioned contracts in PR #1 | Implemented in feature branch |
-| Desired/actual state | versioned state envelopes, deterministic drift reconciler, transactional SQLite snapshots, independent revisions, optimistic concurrency, restart persistence, and policy-governed drift-to-command planning/enqueue | Implemented local foundation; periodic leader-elected reconciliation, distributed outbox, and production policy storage remain planned |
+| Desired/actual state | versioned state envelopes, deterministic drift reconciler, transactional SQLite snapshots, independent revisions, optimistic concurrency, restart persistence, policy-governed drift-to-command planning, and leased command outbox | Implemented local foundation; periodic leader-elected reconciliation and production policy storage remain planned |
 | Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, development credentials, replay protection, durable versioned command inbox, and persisted acknowledgements | Implemented local foundation; production key management, mTLS, daemon lifecycle, and network transport remain planned |
 | Workload runtime and local execution | durable command inbox, execution-time controller/generation checks, single-worker NodeAgent, and hardened Docker CLI adapter for preloaded immutable OCI image IDs | Implemented local execution foundation; daemon, remote delivery, cross-process claims, artifact distribution, and production lifecycle management remain planned |
 | Scheduling and multi-node orchestration | deterministic capability-aware placement, in-memory per-node workload state, and SQLite controller/workload leases with fencing | Implemented local foundation; durable workload reconciliation and multi-host failover remain planned |
@@ -91,7 +91,7 @@ Acceptance evidence:
 
 ### M3 — Distributed orchestration
 
-Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, failure detection, transactional desired/actual snapshots, and policy-governed drift-to-command planning/enqueue now have local foundations. Still required: make the state repository authoritative for scheduler and deployment workflows, run periodic leader-elected reconciliation, implement a transactional outbox, cross-process command claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
+Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, failure detection, transactional desired/actual snapshots, policy-governed drift planning, and a leased at-least-once SQLite command outbox now have local foundations. Still required: make the state repository authoritative for scheduler and deployment workflows, run periodic leader-elected reconciliation, implement cross-process node-inbox claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
 
 ### M4 — Workload, network, and storage runtime
 
@@ -152,12 +152,11 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 ## Current engineering gate
 
-- The control-plane package integration, scheduler fencing, persistent node registry, and replay-protection foundation were merged into main through PR #14 after successful CI (159 tests).
-- The command contract and local node-agent execution increments were consolidated in PR #17 and merged directly into main after 188 tests passed.
-- PR #18 merged the durable desired/actual SQLite state repository after 197 tests passed.
-- Policy-governed reconciliation and local command enqueue are being developed in the next integration increment; the complete regression suite must pass before merge.
-- The source execution branch passed 188 tests; the rebased integrated PR head is undergoing its own full CI run.
-- Production remote transport, multi-process execution claims, persistent desired/actual workload reconciliation, build/deploy workflows, networking, storage, identity, provider integrations, and managed hosting remain incomplete and are tracked in the milestones above.
+- PR #14 merged the control-plane package, scheduler fencing, persistent node registry, and replay protection after 159 tests passed.
+- PR #17 merged durable node commands and local OCI execution after 188 tests passed.
+- PR #18 merged the transactional desired/actual state repository after 197 tests passed.
+- PR #19 merged policy-governed drift planning and local command enqueue after 209 tests passed.
+- The durable command outbox and leased at-least-once dispatcher are the next integration increment. The full suite must pass on the final PR head before merge.
 
 ## Definition of done for a capability
 
