@@ -260,7 +260,14 @@ class LocalControlPlaneRuntime:
             if self._started:
                 self.api.shutdown()
             for thread in self._threads:
-                thread.join(timeout=5)
+                thread.join(timeout=45)
+            still_running = [thread.name for thread in self._threads if thread.is_alive()]
+            if still_running:
+                # Leave SQLite connections open rather than risk a background
+                # worker using a connection after it has been closed.
+                raise LocalRuntimeError(
+                    "runtime workers did not stop cleanly: " + ", ".join(still_running)
+                )
             self.api.server_close()
             self.inbox.close()
             self.scheduler.close()
