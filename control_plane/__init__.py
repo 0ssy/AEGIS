@@ -1,7 +1,13 @@
 """AEGIS modular-monolith control plane."""
 
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
+from .agent_commands import (
+    AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement,
+    AgentCommandInbox, AgentOperation, CommandAcceptance,
+    CommandInboxFullError, IdempotencyConflictError,
+)
 from .agent_protocol import AcceptedAgentMessage, NodeAgentMessage, NodeAgentTransportBoundary
+from .node_agent import AgentRunResult, DockerCLIAdapter, NodeAgent, RuntimeExecutionError, WorkloadRuntime
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
 from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
@@ -38,7 +44,10 @@ from .durable_scheduler import (
 )
 
 __all__ = [
-    "AcceptedAgentMessage", "ActualState", "AegisControlPlane", "AgentCredential",
+    "AcceptedAgentMessage", "AcknowledgementStatus", "ActualState", "AgentCommand",
+    "AgentCommandAcknowledgement", "AgentCommandInbox", "AgentOperation", "CommandAcceptance",
+    "CommandInboxFullError", "IdempotencyConflictError", "AgentRunResult", "DockerCLIAdapter",
+    "NodeAgent", "RuntimeExecutionError", "WorkloadRuntime", "AegisControlPlane", "AgentCredential",
     "Command", "ControlPlaneResult", "ControllerLease", "DesiredState", "DeterministicScheduler",
     "DispatchResult", "Drift", "DurableDispatch", "DurableSchedulerStore", "Event",
     "FencingError", "HmacEnvelopeSigner", "InMemoryCredentialProvider", "LeaseBusyError",
