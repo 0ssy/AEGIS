@@ -45,10 +45,12 @@ class OutboxDispatcher:
         limit: int = 32,
         lease_seconds: int = 30,
         max_attempts: int = 8,
+        command_ids: tuple[str, ...] | None = None,
     ) -> tuple[OutboxDeliveryResult, ...]:
         now = self.clock()
         leases = self.repository.claim_outbox(
-            worker_id, limit=limit, lease_seconds=lease_seconds, now=now
+            worker_id, limit=limit, lease_seconds=lease_seconds,
+            command_ids=command_ids, now=now
         )
         results = []
         for lease in leases:
