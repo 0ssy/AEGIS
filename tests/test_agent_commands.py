@@ -258,6 +258,31 @@ class TestAgentCommandInbox(unittest.TestCase):
         with self.assertRaises(CommandInboxFullError):
             self.accept(self.command(command_id="command-2",idempotency_key="idem-2"))
 
+    def test_terminal_acknowledgement_is_durable_until_reported(self):
+        command=self.command()
+        self.accept(command)
+        ack=AgentCommandAcknowledgement(
+            command_id=command.command_id,node_id="node-a",workload_id="web",
+            workload_generation=1,controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=self.now.isoformat(),correlation_id="trace-1",
+        )
+        self.inbox.acknowledge(ack)
+        self.assertEqual(self.inbox.unreported_acknowledgements(now=self.now),(ack,))
+        attempts=self.inbox.record_acknowledgement_delivery_failure(
+            command.command_id,"network unavailable",now=self.now
+        )
+        self.assertEqual(attempts,1)
+        self.assertEqual(self.inbox.unreported_acknowledgements(
+            now=self.now+timedelta(milliseconds=500)),())
+        self.assertEqual(len(self.inbox.unreported_acknowledgements(
+            now=self.now+timedelta(seconds=2))),1)
+        self.inbox.mark_acknowledgement_reported(
+            command.command_id,now=self.now+timedelta(seconds=2)
+        )
+        self.assertEqual(self.inbox.unreported_acknowledgements(
+            now=self.now+timedelta(seconds=3)),())
+
     def test_file_backed_inbox_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "commands.sqlite3")
