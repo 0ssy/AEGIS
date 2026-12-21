@@ -437,11 +437,20 @@ class DockerCLIAdapter:
             config = item.get("Config", {})
             health = state.get("Health") or {}
             host = item.get("HostConfig", {})
+            raw_secret_refs = labels.get("io.aegis.secret-refs", "{}")
+            try:
+                secret_refs = json.loads(raw_secret_refs)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeExecutionError("Malformed AEGIS secret-reference labels") from exc
+            if not isinstance(secret_refs, dict):
+                raise RuntimeExecutionError("Malformed AEGIS secret-reference labels")
             env = {}
             for entry in config.get("Env") or ():
                 if isinstance(entry, str) and "=" in entry:
                     key, value = entry.split("=", 1)
-                    env[key] = value
+                    # Never persist resolved secret values into observed state.
+                    if key not in secret_refs:
+                        env[key] = value
             restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
             restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
             network_value = host.get("NetworkMode", "none")
@@ -480,6 +489,7 @@ class DockerCLIAdapter:
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
                 "env": env,
+                "secret_refs": secret_refs,
                 "restart_policy": restart_policy or "never",
                 "network_mode": network_mode,
                 "ports": actual_ports,
