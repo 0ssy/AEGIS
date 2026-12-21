@@ -379,11 +379,45 @@ class DockerCLIAdapter:
                     env[key] = value
             restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
             restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
+            network_value = host.get("NetworkMode", "none")
+            network_mode = (
+                "isolated" if network_value == "none"
+                else "project" if isinstance(network_value, str) and network_value.startswith("aegis-net-")
+                else "unsupported"
+            )
+            actual_ports = []
+            for container_binding, bindings in (host.get("PortBindings") or {}).items():
+                try:
+                    container_port, protocol = container_binding.split("/", 1)
+                    container_port = int(container_port)
+                except (ValueError, AttributeError):
+                    continue
+                for binding in bindings or ():
+                    try:
+                        host_port = int(binding.get("HostPort", ""))
+                    except (TypeError, ValueError):
+                        continue
+                    mapped = {
+                        "container_port": container_port,
+                        "host_port": host_port,
+                        "protocol": protocol,
+                    }
+                    host_ip = binding.get("HostIp", "")
+                    if host_ip not in {"127.0.0.1", "::1"}:
+                        mapped["host_ip"] = host_ip
+                    actual_ports.append(mapped)
+            actual_ports.sort(
+                key=lambda item: (
+                    item["container_port"], item["host_port"], item["protocol"]
+                )
+            )
             actual_config = {
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
                 "env": env,
                 "restart_policy": restart_policy or "never",
+                "network_mode": network_mode,
+                "ports": actual_ports,
             }
             if config.get("WorkingDir"):
                 actual_config["working_directory"] = config["WorkingDir"]
