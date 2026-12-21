@@ -17,7 +17,7 @@ from control_plane.contracts import Ownership, ResourceRef
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.remote_agent_transport import (
-    AcknowledgementEnvelopeSigner, CommandEnvelopeSigner,
+    AcknowledgementEnvelopeSigner, CommandEnvelopeSigner, ControlPlaneAgentHTTPServer,
     ControlPlaneAcknowledgementHTTPServer, NodeAcknowledgementHTTPClient,
     NodeAcknowledgementReceiver, NodeCommandHTTPClient, NodeCommandHTTPServer,
     NodeCommandReceiver, NodeHeartbeat, NodeHeartbeatHTTPClient,
@@ -415,6 +415,68 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
                 sequences.close()
+                repository.close()
+
+    def test_combined_control_plane_listener_accepts_acknowledgements_and_heartbeats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs=make_certs(directory)
+            repository=SQLiteStateRepository(":memory:")
+            credential=AgentCredential("node-a","node-key",b"node-secret")
+            credentials=InMemoryCredentialProvider()
+            credentials.put(credential)
+            replay=ReplayGuard()
+            ack_receiver=NodeAcknowledgementReceiver(
+                repository=repository,credentials=credentials,replay_guard=replay,
+                clock=lambda:NOW,
+            )
+            heartbeat_receiver=NodeHeartbeatReceiver(
+                repository=repository,credentials=credentials,replay_guard=replay,
+                clock=lambda:NOW,
+            )
+            server=ControlPlaneAgentHTTPServer(
+                acknowledgement_receiver=ack_receiver,heartbeat_receiver=heartbeat_receiver,
+                host="127.0.0.1",port=0,
+                server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
+                client_ca=str(certs/"ca.crt"),
+            )
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            sequence=SQLiteSequenceStore(":memory:")
+            try:
+                repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+                command=make_command()
+                repository.enqueue_commands(
+                    "project-a",expected_desired_revision=0,expected_actual_revision=0,
+                    commands=(command,),now=NOW,
+                )
+                base_url=f"https://127.0.0.1:{server.address[1]}"
+                ack_client=NodeAcknowledgementHTTPClient(
+                    base_url,server_ca=str(certs/"ca.crt"),
+                    client_cert=str(certs/"client.crt"),client_key=str(certs/"client.key"),
+                    credential=credential,sequence_store=sequence,clock=lambda:NOW,
+                )
+                heartbeat_client=NodeHeartbeatHTTPClient(
+                    base_url,server_ca=str(certs/"ca.crt"),
+                    client_cert=str(certs/"client.crt"),client_key=str(certs/"client.key"),
+                    credential=credential,sequence_store=sequence,
+                )
+                ack=AgentCommandAcknowledgement(
+                    command_id=command.command_id,node_id="node-a",workload_id="web",
+                    workload_generation=1,controller_epoch=4,
+                    status=AcknowledgementStatus.SUCCEEDED,
+                    acknowledged_at=NOW.isoformat(),correlation_id=command.correlation_id,
+                )
+                self.assertTrue(ack_client.send(ack).accepted)
+                heartbeat=NodeHeartbeat("node-a",NOW.isoformat(),capabilities=("oci",))
+                receipt=heartbeat_client.send(heartbeat)
+                self.assertTrue(receipt.accepted)
+                self.assertEqual(receipt.sequence,2)
+                self.assertEqual(len(repository.agent_acknowledgements("project-a")),1)
+                self.assertEqual(repository.node_heartbeats()[0]["sequence"],2)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                sequence.close()
                 repository.close()
 
     def test_server_requires_https_on_client(self):
