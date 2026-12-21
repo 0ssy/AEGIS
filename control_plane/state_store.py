@@ -331,7 +331,7 @@ class SQLiteStateRepository:
                     )
                     if sequence < previous_sequence:
                         raise ValueError("stale heartbeat sequence")
-                    if sent <= previous_sent_at and sequence > previous_sequence:
+                    if sent < previous_sent_at and sequence > previous_sequence:
                         raise ValueError("heartbeat timestamp did not advance with sequence")
                     if sequence == previous_sequence:
                         if existing["fingerprint"] != fingerprint:
