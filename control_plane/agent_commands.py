@@ -204,7 +204,12 @@ class AgentCommandInbox:
                         "command identity was already used for different content"
                     )
                 self.connection.execute("COMMIT")
-                return self._result(command, existing["accepted_at"], duplicate=True)
+                return self._result(
+                    command, existing["accepted_at"], duplicate=True,
+                    status=AcknowledgementStatus(existing["status"]),
+                    acknowledged_at=existing["acknowledged_at"],
+                    detail=existing["ack_detail"],
+                )
 
             pending = self.connection.execute(
                 "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
@@ -307,7 +312,10 @@ class AgentCommandInbox:
         return tuple(item for row in rows if (item := self.get(row["command_id"])) is not None)
 
     def _result(
-        self, command: AgentCommand, accepted_at: str, *, duplicate: bool
+        self, command: AgentCommand, accepted_at: str, *, duplicate: bool,
+        status: AcknowledgementStatus = AcknowledgementStatus.ACCEPTED,
+        acknowledged_at: Optional[str] = None,
+        detail: Optional[str] = None,
     ) -> CommandAcceptance:
         acknowledgement = AgentCommandAcknowledgement(
             command_id=command.command_id,
@@ -315,10 +323,13 @@ class AgentCommandInbox:
             workload_id=command.workload_id,
             workload_generation=command.workload_generation,
             controller_epoch=command.controller_epoch,
-            status=AcknowledgementStatus.ACCEPTED,
-            acknowledged_at=accepted_at,
+            status=status,
+            acknowledged_at=acknowledged_at or accepted_at,
             correlation_id=command.correlation_id,
-            detail="durably accepted; execution has not started",
+            detail=detail or (
+                "durably accepted; execution has not started"
+                if status == AcknowledgementStatus.ACCEPTED else None
+            ),
         )
         return CommandAcceptance(
             command_id=command.command_id,
