@@ -110,6 +110,44 @@ class TestNodeAgent(unittest.TestCase):
         self.assertEqual(self.runtime.calls[0][0],"start")
         self.assertEqual(self.inbox.pending(),())
 
+    def test_node_agent_reports_terminal_acknowledgement_to_sink(self):
+        self.enqueue()
+        sent=[]
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,clock=lambda:NOW,
+            acknowledgement_sink=sent.append,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(len(sent),1)
+        self.assertEqual(sent[0].command_id,"cmd-START_WORKLOAD")
+        self.assertEqual(self.inbox.unreported_acknowledgements(now=NOW),())
+
+    def test_failed_ack_delivery_is_retried_after_persisted_backoff(self):
+        self.enqueue()
+        current=[NOW]
+        attempts=[]
+        def sink(ack):
+            attempts.append(ack)
+            if len(attempts)==1:
+                raise RuntimeError("control plane offline")
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,clock=lambda:current[0],
+            acknowledgement_sink=sink,
+        )
+        agent.run_once()
+        self.assertEqual(len(attempts),1)
+        current[0]=NOW+timedelta(milliseconds=500)
+        self.assertEqual(agent.flush_acknowledgements(),0)
+        current[0]=NOW+timedelta(seconds=2)
+        self.assertEqual(agent.flush_acknowledgements(),1)
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(self.inbox.unreported_acknowledgements(now=current[0]),())
+
     def test_reentrant_worker_does_not_duplicate_batch(self):
         self.enqueue()
         self.agent._lock.acquire()

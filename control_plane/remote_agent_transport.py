@@ -346,6 +346,305 @@ class NodeCommandReceiver:
         return parsed.astimezone(timezone.utc)
 
 
+@dataclass(frozen=True)
+class SignedAcknowledgementEnvelope:
+    acknowledgement: AgentCommandAcknowledgement
+    key_id: str
+    nonce: str
+    message_id: str
+    sequence: int
+    signature: str
+
+
+@dataclass(frozen=True)
+class AcknowledgementReceipt:
+    command_id: str
+    accepted: bool
+    duplicate: bool
+
+
+class AcknowledgementEnvelopeSigner:
+    @staticmethod
+    def _body(ack: AgentCommandAcknowledgement, key_id: str, nonce: str,
+              message_id: str, sequence: int) -> bytes:
+        body = {
+            "acknowledgement": {
+                "command_id": ack.command_id,
+                "node_id": ack.node_id,
+                "workload_id": ack.workload_id,
+                "workload_generation": ack.workload_generation,
+                "controller_epoch": ack.controller_epoch,
+                "status": ack.status.value,
+                "acknowledged_at": ack.acknowledged_at,
+                "correlation_id": ack.correlation_id,
+                "detail": ack.detail,
+                "schema_version": ack.schema_version,
+            },
+            "key_id": key_id, "nonce": nonce,
+            "message_id": message_id, "sequence": sequence,
+        }
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+    def sign(self, ack: AgentCommandAcknowledgement, credential: AgentCredential,
+             *, nonce: str, message_id: str, sequence: int) -> SignedAcknowledgementEnvelope:
+        if credential.node_id != ack.node_id:
+            raise PermissionError("credential does not belong to acknowledgement node")
+        if not nonce.strip() or not message_id.strip():
+            raise ValueError("nonce and message_id are required")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+            raise ValueError("sequence must be a positive integer")
+        signature = hmac.new(
+            credential.secret,
+            self._body(ack, credential.key_id, nonce, message_id, sequence),
+            hashlib.sha256,
+        ).hexdigest()
+        return SignedAcknowledgementEnvelope(
+            ack, credential.key_id, nonce, message_id, sequence, signature
+        )
+
+    def verify(self, envelope: SignedAcknowledgementEnvelope,
+               credential: AgentCredential) -> bool:
+        expected = hmac.new(
+            credential.secret,
+            self._body(
+                envelope.acknowledgement, envelope.key_id, envelope.nonce,
+                envelope.message_id, envelope.sequence,
+            ),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(expected, envelope.signature)
+
+
+class NodeAcknowledgementReceiver:
+    """Authenticate and persist node execution evidence at the control plane."""
+
+    def __init__(
+        self, *, repository, credentials: CredentialProvider,
+        replay_guard: ReplayGuard, signer: Optional[AcknowledgementEnvelopeSigner] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        max_clock_skew_seconds: int = 30, max_age_seconds: int = 7 * 24 * 3600,
+    ):
+        self.repository, self.credentials, self.replay_guard = repository, credentials, replay_guard
+        if max_clock_skew_seconds < 0 or max_age_seconds < 1:
+            raise ValueError("invalid acknowledgement time limits")
+        self.signer = signer or AcknowledgementEnvelopeSigner()
+        self.clock, self.max_clock_skew_seconds = clock, max_clock_skew_seconds
+        self.max_age_seconds = max_age_seconds
+
+    def receive(self, envelope: SignedAcknowledgementEnvelope) -> AcknowledgementReceipt:
+        ack = envelope.acknowledgement
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("receiver clock must be timezone-aware")
+        now = now.astimezone(timezone.utc)
+        if (
+            not envelope.nonce.strip() or not envelope.message_id.strip()
+            or not isinstance(envelope.sequence, int) or isinstance(envelope.sequence, bool)
+            or envelope.sequence < 1
+        ):
+            raise ValueError("nonce, message_id, and positive sequence are required")
+        if (
+            not isinstance(ack.status, AcknowledgementStatus)
+            or ack.status == AcknowledgementStatus.ACCEPTED
+        ):
+            raise ValueError("only terminal execution acknowledgements are accepted")
+        credential = self.credentials.get(ack.node_id, envelope.key_id)
+        if credential.node_id != ack.node_id:
+            raise PermissionError("credential identity does not match acknowledgement node")
+        if credential.revoked:
+            raise PermissionError("node credential is revoked")
+        if credential.expires_at:
+            credential_expiry = datetime.fromisoformat(credential.expires_at)
+            if credential_expiry.tzinfo is None:
+                raise ValueError("node credential expiry must include timezone")
+            if credential_expiry.astimezone(timezone.utc) <= now:
+                raise PermissionError("node credential is expired")
+        acknowledged_at = datetime.fromisoformat(ack.acknowledged_at)
+        if acknowledged_at.tzinfo is None:
+            raise ValueError("acknowledgement timestamp must include timezone")
+        acknowledged_at = acknowledged_at.astimezone(timezone.utc)
+        if acknowledged_at > now + timedelta(seconds=self.max_clock_skew_seconds):
+            raise PermissionError("acknowledgement timestamp is too far in the future")
+        if acknowledged_at < now - timedelta(seconds=self.max_age_seconds):
+            raise PermissionError("acknowledgement is too old")
+        if not self.signer.verify(envelope, credential):
+            raise PermissionError("node acknowledgement signature verification failed")
+        self.replay_guard.accept(
+            ack.node_id, envelope.nonce,
+            expires_at=now + timedelta(seconds=self.max_age_seconds),
+            now=now, message_id=envelope.message_id, sequence=envelope.sequence,
+        )
+        inserted = self.repository.record_agent_acknowledgement(ack, now=now)
+        return AcknowledgementReceipt(ack.command_id, True, not inserted)
+
+
+class NodeAcknowledgementHTTPClient:
+    """mTLS client that sends signed terminal acknowledgements to the control plane."""
+
+    def __init__(
+        self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
+        credential: AgentCredential, sequence_store: SQLiteSequenceStore,
+        timeout_seconds: float = 10.0,
+        signer: Optional[AcknowledgementEnvelopeSigner] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        if not base_url.startswith("https://"):
+            raise ValueError("acknowledgement transport requires HTTPS")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self.url = base_url.rstrip("/") + "/v1/acknowledgements"
+        self.credential, self.sequence_store = credential, sequence_store
+        self.timeout_seconds, self.signer, self.clock = timeout_seconds, signer or AcknowledgementEnvelopeSigner(), clock
+        self.context = ssl.create_default_context(cafile=server_ca)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(client_cert, client_key)
+
+    def send(self, ack: AgentCommandAcknowledgement) -> AcknowledgementReceipt:
+        envelope = self.signer.sign(
+            ack, self.credential, nonce=secrets.token_urlsafe(24),
+            message_id=str(uuid.uuid4()),
+            sequence=self.sequence_store.next(ack.node_id),
+        )
+        body = {
+            "acknowledgement": {
+                "command_id": ack.command_id, "node_id": ack.node_id,
+                "workload_id": ack.workload_id,
+                "workload_generation": ack.workload_generation,
+                "controller_epoch": ack.controller_epoch,
+                "status": ack.status.value, "acknowledged_at": ack.acknowledged_at,
+                "correlation_id": ack.correlation_id, "detail": ack.detail,
+                "schema_version": ack.schema_version,
+            },
+            "key_id": envelope.key_id, "nonce": envelope.nonce,
+            "message_id": envelope.message_id, "sequence": envelope.sequence,
+            "signature": envelope.signature,
+        }
+        request = Request(
+            self.url, data=json.dumps(body, sort_keys=True).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urlopen(request, context=self.context, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read())
+                if not result.get("accepted"):
+                    raise RemoteDeliveryError("control plane did not accept acknowledgement")
+                return AcknowledgementReceipt(
+                    result["command_id"], True, bool(result.get("duplicate"))
+                )
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            raise RemoteDeliveryError(f"control plane returned HTTP {exc.code}: {detail}") from exc
+        except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+            raise RemoteDeliveryError(f"acknowledgement delivery failed: {exc}") from exc
+
+
+class ControlPlaneAcknowledgementHTTPServer:
+    """mTLS endpoint for terminal node execution acknowledgements."""
+
+    def __init__(
+        self, receiver: NodeAcknowledgementReceiver, *, host: str, port: int,
+        server_cert: str, server_key: str, client_ca: str,
+        max_body_bytes: int = 1024 * 1024,
+    ):
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5.0)
+
+            def do_POST(self):
+                if self.path != "/v1/acknowledgements":
+                    self.send_error(404)
+                    return
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self.send_error(400)
+                    return
+                if length < 1 or length > outer.max_body_bytes:
+                    self.send_error(413 if length > outer.max_body_bytes else 400)
+                    return
+                try:
+                    body = json.loads(self.rfile.read(length))
+                    envelope = outer._envelope_from_body(body)
+                    receipt = outer.receiver.receive(envelope)
+                    self._json(200, {
+                        "command_id": receipt.command_id,
+                        "accepted": receipt.accepted,
+                        "duplicate": receipt.duplicate,
+                    })
+                except PermissionError as exc:
+                    self._json(403, {"error": str(exc)[:1000]})
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._json(400, {"error": str(exc)[:1000]})
+                except Exception:
+                    self._json(500, {"error": "internal acknowledgement receiver error"})
+
+            def _json(self, status: int, value: Mapping[str, Any]):
+                encoded = json.dumps(value, sort_keys=True).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                return
+
+        self.max_body_bytes = max_body_bytes
+        self.receiver = receiver
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def serve_forever(self):
+        self.server.serve_forever()
+
+    def shutdown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @staticmethod
+    def _envelope_from_body(body: Mapping[str, Any]) -> SignedAcknowledgementEnvelope:
+        data = body["acknowledgement"]
+        for field in ("workload_generation", "controller_epoch"):
+            value = data[field]
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{field} must be an integer")
+        sequence = body["sequence"]
+        if not isinstance(sequence, int) or isinstance(sequence, bool):
+            raise ValueError("sequence must be an integer")
+        ack = AgentCommandAcknowledgement(
+            command_id=data["command_id"], node_id=data["node_id"],
+            workload_id=data["workload_id"],
+            workload_generation=int(data["workload_generation"]),
+            controller_epoch=int(data["controller_epoch"]),
+            status=AcknowledgementStatus(data["status"]),
+            acknowledged_at=data["acknowledged_at"],
+            correlation_id=data["correlation_id"], detail=data.get("detail"),
+            schema_version=data["schema_version"],
+        )
+        return SignedAcknowledgementEnvelope(
+            ack, body["key_id"], body["nonce"], body["message_id"],
+            sequence, body["signature"],
+        )
+
+
 class NodeCommandHTTPServer:
     """HTTPS endpoint requiring a client certificate signed by a trusted CA."""
 

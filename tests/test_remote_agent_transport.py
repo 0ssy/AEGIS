@@ -10,18 +10,22 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from control_plane import NodeCommandHTTPServer as PublicNodeCommandHTTPServer
-from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, AcknowledgementStatus
+from control_plane.agent_commands import AgentCommand, AgentCommandAcknowledgement, AgentCommandInbox, AgentOperation, AcknowledgementStatus
 from control_plane.node_agent import NodeAgent
 from control_plane.outbox import OutboxDispatcher
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.state import DesiredState, ResourceState
+from control_plane.state import DesiredState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.remote_agent_transport import (
-    CommandEnvelopeSigner, NodeCommandHTTPClient, NodeCommandHTTPServer,
+    AcknowledgementEnvelopeSigner, CommandEnvelopeSigner,
+    ControlPlaneAcknowledgementHTTPServer, NodeAcknowledgementHTTPClient,
+    NodeAcknowledgementReceiver, NodeCommandHTTPClient, NodeCommandHTTPServer,
     NodeCommandReceiver, RemoteNodeInbox, SQLiteControllerFenceStore,
     SQLiteSequenceStore,
 )
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider, ReplayGuard
+from control_plane.state_store import SQLiteStateRepository
 
 NOW=datetime(2026,12,21,17,0,tzinfo=timezone.utc)
 LEASE=(NOW+timedelta(seconds=30)).isoformat()
@@ -236,6 +240,126 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
                 sequences.close()
+                repository.close()
+
+    def test_signed_node_acknowledgement_is_persisted_and_deduplicated(self):
+        repository=SQLiteStateRepository()
+        node_credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(node_credential)
+        command=make_command()
+        repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+        repository.enqueue_commands(
+            "project-a",expected_desired_revision=0,expected_actual_revision=0,
+            commands=(command,),now=NOW,
+        )
+        receiver=NodeAcknowledgementReceiver(
+            repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        from control_plane.agent_commands import AgentCommandAcknowledgement
+        ack=AgentCommandAcknowledgement(
+            command_id="cmd-1",node_id="node-a",workload_id="web",
+            workload_generation=1,controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=NOW.isoformat(),correlation_id="trace-1",
+        )
+        signer=AcknowledgementEnvelopeSigner()
+        first=signer.sign(ack,node_credential,nonce="ack-n1",message_id="ack-m1",sequence=1)
+        receipt=receiver.receive(first)
+        second=signer.sign(ack,node_credential,nonce="ack-n2",message_id="ack-m2",sequence=2)
+        duplicate=receiver.receive(second)
+        self.assertTrue(receipt.accepted)
+        self.assertFalse(receipt.duplicate)
+        self.assertTrue(duplicate.duplicate)
+        self.assertEqual(repository.agent_acknowledgements("project-a")[0]["status"],"SUCCEEDED")
+        repository.close()
+
+    def test_acknowledgement_replay_and_invalid_signature_are_rejected(self):
+        repository=SQLiteStateRepository()
+        node_credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(node_credential)
+        command=make_command()
+        repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+        repository.enqueue_commands(
+            "project-a",expected_desired_revision=0,expected_actual_revision=0,
+            commands=(command,),now=NOW,
+        )
+        receiver=NodeAcknowledgementReceiver(
+            repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        ack=AgentCommandAcknowledgement(
+            command_id="cmd-1",node_id="node-a",workload_id="web",
+            workload_generation=1,controller_epoch=4,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=NOW.isoformat(),correlation_id="trace-1",
+        )
+        signer=AcknowledgementEnvelopeSigner()
+        envelope=signer.sign(ack,node_credential,nonce="ack-n1",message_id="ack-m1",sequence=1)
+        receiver.receive(envelope)
+        with self.assertRaisesRegex(ValueError,"replayed|duplicate"):
+            receiver.receive(envelope)
+        bad=type(envelope)(
+            envelope.acknowledgement,envelope.key_id,envelope.nonce,
+            "ack-m2",2,"0"*64,
+        )
+        with self.assertRaisesRegex(PermissionError,"signature"):
+            receiver.receive(bad)
+        repository.close()
+
+    def test_mtls_acknowledgement_round_trip_from_node_agent_to_control_plane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs=make_certs(directory)
+            repository=SQLiteStateRepository(":memory:")
+            node_credential=AgentCredential("node-a","node-key",b"node-secret")
+            credentials=InMemoryCredentialProvider()
+            credentials.put(node_credential)
+            receiver=NodeAcknowledgementReceiver(
+                repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
+                clock=lambda:NOW,
+            )
+            server=ControlPlaneAcknowledgementHTTPServer(
+                receiver,host="127.0.0.1",port=0,
+                server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
+                client_ca=str(certs/"ca.crt"),
+            )
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            sequence=SQLiteSequenceStore(":memory:")
+            try:
+                command=make_command()
+                repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+                repository.enqueue_commands(
+                    "project-a",expected_desired_revision=0,expected_actual_revision=0,
+                    commands=(command,),now=NOW,
+                )
+                client=NodeAcknowledgementHTTPClient(
+                    f"https://127.0.0.1:{server.address[1]}",
+                    server_ca=str(certs/"ca.crt"),client_cert=str(certs/"client.crt"),
+                    client_key=str(certs/"client.key"),credential=node_credential,
+                    sequence_store=sequence,clock=lambda:NOW,
+                )
+                self.inbox.accept(command,current_controller_id="controller-a",
+                    current_controller_epoch=4,now=NOW)
+                self.fence.accept("controller-a",4,LEASE,now=NOW)
+                runtime=FakeRuntime()
+                agent=NodeAgent(
+                    node_id="node-a",inbox=self.inbox,runtime=runtime,
+                    current_controller=lambda:self.fence.current(now=NOW),
+                    desired_generation=lambda workload:1,clock=lambda:NOW,
+                    acknowledgement_sink=client.send,
+                )
+                result=agent.run_once()
+                self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+                self.assertEqual(len(repository.agent_acknowledgements("project-a")),1)
+                self.assertEqual(repository.agent_acknowledgements("project-a")[0]["status"],"SUCCEEDED")
+                self.assertEqual(self.inbox.unreported_acknowledgements(now=NOW),())
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                sequence.close()
                 repository.close()
 
     def test_server_requires_https_on_client(self):

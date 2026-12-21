@@ -9,7 +9,10 @@ import sqlite3
 import threading
 from typing import Any, Mapping, Optional
 
-from .agent_commands import AgentCommand, AgentOperation
+from .agent_commands import (
+    AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement, AgentOperation,
+    COMMAND_SCHEMA_VERSION,
+)
 from .contracts import CONTRACT_VERSION, Ownership, ResourceRef
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
@@ -114,6 +117,22 @@ class SQLiteStateRepository:
             );
             CREATE INDEX IF NOT EXISTS idx_aegis_outbox_ready
                 ON aegis_command_outbox(status, available_at, lease_until);
+            CREATE TABLE IF NOT EXISTS agent_acknowledgement (
+                command_id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL,
+                workload_id TEXT NOT NULL,
+                workload_generation INTEGER NOT NULL,
+                controller_epoch INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                acknowledged_at TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                detail TEXT,
+                fingerprint TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                FOREIGN KEY(command_id) REFERENCES aegis_command_outbox(command_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_ack_node_time
+                ON agent_acknowledgement(node_id, acknowledged_at);
             """
         )
 
@@ -450,6 +469,125 @@ class SQLiteStateRepository:
             else:
                 rows = self._db.execute(
                     "SELECT * FROM aegis_command_outbox WHERE scope=? ORDER BY created_at,command_id",
+                    (scope,),
+                ).fetchall()
+            return tuple(dict(row) for row in rows)
+
+    def record_agent_acknowledgement(
+        self,
+        acknowledgement: AgentCommandAcknowledgement,
+        *,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """Persist execution evidence only when it matches a staged command."""
+        if acknowledgement.schema_version != COMMAND_SCHEMA_VERSION:
+            raise ValueError("unsupported acknowledgement contract version")
+        if acknowledgement.status == AcknowledgementStatus.ACCEPTED:
+            raise ValueError("only terminal execution acknowledgements are persisted")
+        if not isinstance(acknowledgement.status, AcknowledgementStatus):
+            raise ValueError("acknowledgement status is not allow-listed")
+        if (
+            not acknowledgement.command_id.strip()
+            or not acknowledgement.node_id.strip()
+            or not acknowledgement.workload_id.strip()
+            or not isinstance(acknowledgement.workload_generation, int)
+            or isinstance(acknowledgement.workload_generation, bool)
+            or acknowledgement.workload_generation < 1
+            or not isinstance(acknowledgement.controller_epoch, int)
+            or isinstance(acknowledgement.controller_epoch, bool)
+            or acknowledgement.controller_epoch < 1
+        ):
+            raise ValueError("acknowledgement identity fields are invalid")
+        acknowledged_at = self._timestamp(
+            acknowledgement.acknowledged_at, "acknowledged_at"
+        )
+        received_at = self._aware_now(now).isoformat()
+        body = {
+            "command_id": acknowledgement.command_id,
+            "node_id": acknowledgement.node_id,
+            "workload_id": acknowledgement.workload_id,
+            "workload_generation": acknowledgement.workload_generation,
+            "controller_epoch": acknowledgement.controller_epoch,
+            "status": acknowledgement.status.value,
+            "acknowledged_at": acknowledged_at,
+            "correlation_id": acknowledgement.correlation_id,
+            "detail": acknowledgement.detail,
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                command_row = self._db.execute(
+                    "SELECT command_json FROM aegis_command_outbox WHERE command_id=?",
+                    (acknowledgement.command_id,),
+                ).fetchone()
+                if command_row is None:
+                    raise KeyError("acknowledgement references an unknown outbox command")
+                command = self._command_from_json(command_row["command_json"])
+                expected = (
+                    command.target_node_id, command.workload_id,
+                    command.workload_generation, command.controller_epoch,
+                    command.correlation_id,
+                )
+                received = (
+                    acknowledgement.node_id, acknowledgement.workload_id,
+                    acknowledgement.workload_generation, acknowledgement.controller_epoch,
+                    acknowledgement.correlation_id,
+                )
+                if expected != received:
+                    raise PermissionError("acknowledgement does not match staged command identity")
+                existing = self._db.execute(
+                    "SELECT fingerprint FROM agent_acknowledgement WHERE command_id=?",
+                    (acknowledgement.command_id,),
+                ).fetchone()
+                if existing is not None:
+                    if existing["fingerprint"] != fingerprint:
+                        raise ValueError("command already has a conflicting terminal acknowledgement")
+                    self._db.execute("COMMIT")
+                    return False
+                self._db.execute(
+                    """
+                    INSERT INTO agent_acknowledgement(
+                        command_id,node_id,workload_id,workload_generation,
+                        controller_epoch,status,acknowledged_at,correlation_id,
+                        detail,fingerprint,received_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        acknowledgement.command_id, acknowledgement.node_id,
+                        acknowledgement.workload_id, acknowledgement.workload_generation,
+                        acknowledgement.controller_epoch, acknowledgement.status.value,
+                        acknowledged_at, acknowledgement.correlation_id,
+                        acknowledgement.detail, fingerprint, received_at,
+                    ),
+                )
+                self._db.execute("COMMIT")
+                return True
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
+    def agent_acknowledgements(
+        self, scope: Optional[str] = None
+    ) -> tuple[dict[str, Any], ...]:
+        with self._lock:
+            if scope is None:
+                rows = self._db.execute(
+                    """
+                    SELECT a.*,o.scope FROM agent_acknowledgement a
+                    JOIN aegis_command_outbox o USING(command_id)
+                    ORDER BY a.received_at,a.command_id
+                    """
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    """
+                    SELECT a.*,o.scope FROM agent_acknowledgement a
+                    JOIN aegis_command_outbox o USING(command_id)
+                    WHERE o.scope=? ORDER BY a.received_at,a.command_id
+                    """,
                     (scope,),
                 ).fetchall()
             return tuple(dict(row) for row in rows)

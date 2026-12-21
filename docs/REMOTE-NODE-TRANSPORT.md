@@ -54,10 +54,25 @@ Provide a `RemoteNodeInbox` for each remote node to the existing outbox dispatch
 
 The TLS client certificate is validated against the configured CA, while the HMAC credential binds the logical controller ID. This implementation does not yet map certificate subject/SAN identities to controller IDs or provide a production PKI enrollment and rotation workflow.
 
+## Execution acknowledgement path
+
+The node agent can now report terminal execution evidence back to the control plane:
+
+1. NodeAgent persists SUCCEEDED, FAILED, or REJECTED in its local command inbox.
+2. The terminal acknowledgement remains in a local unreported queue until delivery is confirmed.
+3. Failed delivery attempts and next-attempt timestamps are persisted with exponential backoff.
+4. NodeAcknowledgementHTTPClient signs the acknowledgement with the node credential and sends it over mTLS.
+5. ControlPlaneAcknowledgementHTTPServer requires a trusted node client certificate.
+6. NodeAcknowledgementReceiver validates node credential identity, revocation/expiry, acknowledgement age and clock skew, HMAC signature, and replay sequence.
+7. SQLiteStateRepository checks that the acknowledgement matches the original staged command's node, workload, generation, controller epoch, and correlation ID before persisting it.
+8. Duplicate delivery is idempotent. The node marks the local acknowledgement reported only after the control plane confirms durable acceptance.
+
+The acknowledgement is execution evidence, not a complete runtime observation. It does not by itself prove that a service is healthy or reachable. Actual-state observation, health checks, and reconciliation against runtime telemetry remain separate capabilities.
+
 ## Explicit limitations
 
 - The server is a library component; systemd/Windows service packaging and process supervision are not included.
 - The default in-memory credential provider is for development. A production secret store, key rotation, revocation distribution, and bootstrap enrollment are required.
-- No agent heartbeat/telemetry channel, bidirectional streaming, certificate pinning, network discovery, or multi-region routing.
+- No periodic idle-node heartbeat/telemetry channel, bidirectional streaming, certificate pinning, network discovery, or multi-region routing.
 - Controller lease updates reach the node with signed commands; a separate authenticated heartbeat/lease-renewal channel is still required for long-lived idle nodes.
 - Remote execution is at-least-once, not exactly-once. The node's runtime and command operations must be idempotent or recoverable.
