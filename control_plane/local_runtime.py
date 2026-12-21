@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 import threading
+import time
+import uuid
 from typing import Any, Callable, Optional
 
 from .agent_commands import AgentCommandInbox
@@ -61,7 +63,10 @@ class LocalControlPlaneRuntime:
         if not callable(clock):
             raise ValueError("clock must be callable")
         self.node_id = node_id
-        self.controller_id = controller_id or f"aegis-local-{node_id}"
+        controller_name = controller_id or f"aegis-local-{node_id}"
+        # Each runtime instance gets a distinct controller identity, even when
+        # two processes or test instances target the same local node.
+        self.controller_id = f"{controller_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -82,8 +87,10 @@ class LocalControlPlaneRuntime:
         self.builder = builder or LocalOCIBuilder(
             allowed_roots=build_roots, executable=oci_executable
         )
+        self.secret_tmp_dir = str(self.data_dir / "tmp")
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
-            executable=oci_executable
+            executable=oci_executable,
+            secret_tmp_dir=self.secret_tmp_dir,
         )
         self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
 
@@ -211,6 +218,24 @@ class LocalControlPlaneRuntime:
                 observed_at=heartbeat.sent_at,
             )
 
+    def _cleanup_stale_secret_env_files(self) -> None:
+        if not os.path.isdir(self.secret_tmp_dir):
+            return
+        cutoff = time.time() - 3600
+        try:
+            for entry in os.scandir(self.secret_tmp_dir):
+                if (
+                    entry.name.startswith("aegis-env-")
+                    and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff
+                ):
+                    try:
+                        os.unlink(entry.path)
+                    except FileNotFoundError:
+                        pass
+        except OSError as exc:
+            self._report("secret-temp-cleanup", exc)
+
     def _report(self, component: str, exc: Exception) -> None:
         # Keep background threads alive; an optional caller callback receives
         # structured component/error information for its own logging system.
@@ -233,6 +258,7 @@ class LocalControlPlaneRuntime:
                 return
             # Acquire the controller lease before exposing deployment routes.
             self.reconciliation_service.run_once()
+            self._cleanup_stale_secret_env_files()
             self._threads = [
                 threading.Thread(
                     target=self.node_agent_service.run_forever,
