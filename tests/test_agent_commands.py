@@ -83,6 +83,22 @@ class TestAgentCommandInbox(unittest.TestCase):
         self.assertTrue(retry.duplicate)
         self.assertEqual(retry.acknowledgement.correlation_id, "trace-1")
 
+    def test_inbox_rejects_stale_generations_and_exposes_current_generation(self):
+        first=self.command()
+        self.accept(first)
+        newer=self.command(
+            command_id="command-2",idempotency_key="idem-2",
+            workload_generation=2,
+        )
+        self.accept(newer)
+        self.assertEqual(self.inbox.current_generation("web"),2)
+        stale=self.command(
+            command_id="command-3",idempotency_key="idem-3",
+            workload_generation=1,
+        )
+        with self.assertRaisesRegex(PermissionError,"generation is stale"):
+            self.accept(stale)
+
     def test_reused_idempotency_key_with_changed_content_is_rejected(self):
         self.accept(self.command())
         changed = self.command(command_id="command-2", payload={
