@@ -2,7 +2,9 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from control_plane import ReconciliationController as PublicReconciliationController
-from control_plane.agent_commands import AgentCommandInbox, AgentOperation
+from control_plane.agent_commands import (
+    AcknowledgementStatus, AgentCommandAcknowledgement, AgentCommandInbox, AgentOperation,
+)
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.reconciliation_controller import ReconciliationController
 from control_plane.node_agent import NodeAgent
@@ -73,6 +75,32 @@ class TestReconciliationController(unittest.TestCase):
         result=agent.run_once()
         self.assertEqual(result[0].status.value,"SUCCEEDED")
         self.assertEqual(runtime.calls[0][0],"restart")
+
+    def test_failed_execution_acknowledgement_generates_new_retry_command(self):
+        spec={"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}
+        self.repo.replace_desired(self.desired(spec))
+        self.repo.record_actual(self.actual({
+            **spec,"_aegis_running":False,"_aegis_status":"exited",
+        }))
+        batch=self.plan()
+        original=batch.decisions[0].command
+        self.controller.enqueue(
+            batch,inbox_for_node=lambda node:self.inbox,
+            current_controller_id="controller-a",current_controller_epoch=4,
+        )
+        acknowledgement=AgentCommandAcknowledgement(
+            command_id=original.command_id,node_id="node-a",
+            workload_id="web",workload_generation=1,controller_epoch=4,
+            status=AcknowledgementStatus.FAILED,
+            acknowledged_at=(NOW+timedelta(seconds=1)).isoformat(),
+            correlation_id=original.correlation_id,detail="runtime restart failed",
+        )
+        self.repo.record_agent_acknowledgement(
+            acknowledgement,now=NOW+timedelta(seconds=1)
+        )
+        retried=self.plan().decisions[0].command
+        self.assertNotEqual(retried.command_id,original.command_id)
+        self.assertEqual(retried.operation,AgentOperation.RESTART_WORKLOAD)
 
     def test_missing_aegis_workload_creates_start_command(self):
         self.repo.replace_desired(self.desired({
