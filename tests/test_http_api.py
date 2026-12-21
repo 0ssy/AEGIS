@@ -80,6 +80,10 @@ class TestAegisHTTPAPI(unittest.TestCase):
         except HTTPError as exc:
             return exc.code,json.loads(exc.read())
 
+    def test_server_does_not_abandon_inflight_handler_threads_on_close(self):
+        self.assertFalse(self.api.server.daemon_threads)
+        self.assertTrue(self.api.server.block_on_close)
+
     def test_health_endpoint_is_available_without_authentication(self):
         status,body=self.request("/healthz",token=None)
         self.assertEqual(status,200)
