@@ -24,6 +24,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
 - A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- Local workload networking defaults to isolation; deployments can opt into internal per-project bridge networks with workload aliases and explicit loopback-only host port mappings.
 - Scope-aware workload generation checks and OCI container identities: projects may reuse workload IDs without cross-project commands selecting or stopping the wrong container.
 - A bounded local OCI build pipeline with allowed-root context validation, relative Dockerfile enforcement, network-disabled/no-pull builds, immutable image-ID verification, and durable SQLite build records with leased worker claims, crash recovery, attempt limits, and stale-worker fencing.
 - A local build-to-deployment service that updates only the target workload in desired state, applies policy-governed reconciliation, and dispatches the resulting command to the local node agent. It does not claim remote artifact distribution or rollout/rollback support.
