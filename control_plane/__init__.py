@@ -6,6 +6,7 @@ from .deployment import (
     DeploymentResult, DeploymentService, DeploymentStatus,
 )
 from .http_api import APIError, AegisHTTPAPI
+from .local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -68,6 +69,7 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "LocalControlPlaneRuntime", "LocalRuntimeError",
     "APIError", "AegisHTTPAPI",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
     "DeploymentResult", "DeploymentService", "DeploymentStatus",
