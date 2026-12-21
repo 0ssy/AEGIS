@@ -193,6 +193,18 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             self.service.deploy(self.request(generation=3))
         self.assertEqual(self.runner.calls,[])
 
+    def test_deployment_does_not_implicitly_adopt_external_workload(self):
+        external = ResourceRef(
+            "web","workload","local",Ownership.EXTERNAL,{"node_id":"node-a"}
+        )
+        self.state_repository.record_actual(ActualState(
+            resources=(ResourceState(external,{"generation":1,"runtime":"oci"}),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"cannot take ownership"):
+            self.service.deploy(self.request(generation=2))
+        self.assertEqual(self.runner.calls,[])
+
     def test_workload_id_collision_with_other_resource_type_is_rejected(self):
         collision = ResourceRef(
             "web","database","local",Ownership.AEGIS,{"node_id":"node-a"}
