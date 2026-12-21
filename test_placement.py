@@ -63,6 +63,33 @@ class TestPlacementOrchestration(unittest.TestCase):
         self.assertTrue(second.duplicate)
         self.assertEqual(len(calls), 1)
 
+    def test_dispatch_preserves_other_desired_workloads_on_same_node(self):
+        orchestrator = MultiNodeOrchestrator(self.registry)
+        first = orchestrator.dispatch(
+            WorkloadSpec("job-1", cpu_cores=1),
+            lambda node, item: True,
+        )
+        second = orchestrator.dispatch(
+            WorkloadSpec("job-2", cpu_cores=1),
+            lambda node, item: True,
+        )
+        self.assertEqual(first.node_id, "node-a")
+        self.assertEqual(second.node_id, "node-a")
+        self.assertEqual(
+            orchestrator.local_state.snapshot("node-a").desired_workloads,
+            {"job-1", "job-2"},
+        )
+
+    def test_reassignment_releases_old_node_reservation(self):
+        scheduler = DeterministicScheduler(self.registry)
+        workload = WorkloadSpec("job-1", cpu_cores=4, memory_mb=1024)
+        self.assertEqual(scheduler.placement(workload).node_id, "node-a")
+        self.registry.mark_offline("node-a")
+        reassigned = scheduler.placement(workload)
+        self.assertEqual(reassigned.node_id, "node-b")
+        self.assertEqual(scheduler._reserved_cpu["node-a"], 0)
+        self.assertEqual(scheduler._reserved_memory["node-a"], 0)
+
     def test_failure_detection_uses_heartbeat_age(self):
         old = datetime.now(timezone.utc) - timedelta(seconds=120)
         node = self.registry.get("node-a")
