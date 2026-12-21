@@ -102,6 +102,31 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 config={"restart_policy":[]},
             )
 
+    def test_deployment_accepts_version_pinned_secret_references(self):
+        request=self.request(config={
+            "secret_refs":{
+                "DATABASE_PASSWORD":{"secret_id":"secret-123","version":2}
+            }
+        })
+        self.assertEqual(request.config["secret_refs"],{
+            "DATABASE_PASSWORD":{"secret_id":"secret-123","version":2}
+        })
+        self.assertNotIn("DATABASE_PASSWORD",request.config["env"])
+
+    def test_deployment_rejects_invalid_or_conflicting_secret_references(self):
+        invalid=[
+            {"secret_refs":{"bad/name":{"secret_id":"secret-1","version":1}}},
+            {"secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":0}}},
+            {"secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":True}}},
+            {
+                "env":{"PASSWORD":"plaintext"},
+                "secret_refs":{"PASSWORD":{"secret_id":"secret-1","version":1}},
+            },
+        ]
+        for config in invalid:
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                self.request(config=config)
+
     def test_deployment_normalizes_isolated_network_defaults(self):
         request = self.request(config={"memory_mb":256})
         self.assertEqual(request.config["network_mode"],"isolated")
