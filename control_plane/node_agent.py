@@ -311,6 +311,7 @@ class NodeAgent:
     def __init__(self, *, node_id: str, inbox: AgentCommandInbox, runtime: WorkloadRuntime,
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
+                 desired_generation_for_scope: Optional[Callable[[str, str], Optional[int]]] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
                  claim_lease_seconds: int = 300,
@@ -320,7 +321,12 @@ class NodeAgent:
         self.node_id, self.inbox, self.runtime = node_id, inbox, runtime
         if not isinstance(claim_lease_seconds, int) or isinstance(claim_lease_seconds, bool) or claim_lease_seconds < 1:
             raise ValueError("claim_lease_seconds must be a positive integer")
-        self.current_controller, self.desired_generation, self.clock = current_controller, desired_generation, clock
+        if desired_generation_for_scope is not None and not callable(desired_generation_for_scope):
+            raise ValueError("desired_generation_for_scope must be callable")
+        self.current_controller = current_controller
+        self.desired_generation = desired_generation
+        self.desired_generation_for_scope = desired_generation_for_scope
+        self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
         self.acknowledgement_sink = acknowledgement_sink
@@ -420,7 +426,12 @@ class NodeAgent:
             controller, epoch = self.current_controller()
             if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
                 raise PermissionError("controller fence changed before execution")
-            generation = self.desired_generation(row["workload_id"])
+            payload = row["payload"]
+            scope = payload.get("scope") if isinstance(payload, Mapping) else None
+            if self.desired_generation_for_scope is not None and isinstance(scope, str):
+                generation = self.desired_generation_for_scope(row["workload_id"], scope)
+            else:
+                generation = self.desired_generation(row["workload_id"])
             op = AgentOperation(row["operation"])
             command_generation = int(row["workload_generation"])
             if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
@@ -434,13 +445,30 @@ class NodeAgent:
                     raise PermissionError("inspect command targets a future workload generation")
             args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
-                self.runtime.start(*args, row["payload"])
+                scoped_start = getattr(self.runtime, "start_scoped", None)
+                if isinstance(scope, str) and callable(scoped_start):
+                    scoped_start(self.node_id, scope, row["workload_id"], command_generation, payload)
+                else:
+                    self.runtime.start(*args, payload)
             elif op == AgentOperation.STOP_WORKLOAD:
-                self.runtime.stop(*args)
+                scoped_stop = getattr(self.runtime, "stop_scoped", None)
+                if isinstance(scope, str) and callable(scoped_stop):
+                    scoped_stop(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    self.runtime.stop(*args)
             elif op == AgentOperation.RESTART_WORKLOAD:
-                self.runtime.restart(*args)
+                scoped_restart = getattr(self.runtime, "restart_scoped", None)
+                if isinstance(scope, str) and callable(scoped_restart):
+                    scoped_restart(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    self.runtime.restart(*args)
             elif op == AgentOperation.INSPECT_WORKLOAD:
-                detail = json.dumps(self.runtime.inspect(*args), sort_keys=True)[:2000]
+                scoped_inspect = getattr(self.runtime, "inspect_scoped", None)
+                if isinstance(scope, str) and callable(scoped_inspect):
+                    inspected = scoped_inspect(self.node_id, scope, row["workload_id"], command_generation)
+                else:
+                    inspected = self.runtime.inspect(*args)
+                detail = json.dumps(inspected, sort_keys=True)[:2000]
         except PermissionError as exc:
             status, detail = AcknowledgementStatus.REJECTED, str(exc)
         except Exception as exc:
