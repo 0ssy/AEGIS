@@ -152,6 +152,20 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertIn("invalid immutable image ID", record.error)
         self.assertIsNone(record.artifact_id)
 
+    def test_service_rejects_invalid_artifact_from_injected_builder(self):
+        class InvalidBuilder:
+            timeout_seconds = 1
+            def build(self, request):
+                return "latest"
+        service = BuildService(
+            self.repository, InvalidBuilder(), clock=lambda: NOW,
+            lease_seconds=2,
+        )
+        record = service.build(self.request())
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("invalid immutable image ID", record.error)
+        self.assertIsNone(record.artifact_id)
+
     def test_build_id_cannot_be_reused_for_different_inputs(self):
         self.service.build(self.request())
         with self.assertRaises(BuildConflictError):
