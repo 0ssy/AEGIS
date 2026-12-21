@@ -13,7 +13,7 @@ from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
-from .state_store import PersistedStateSnapshot, SQLiteStateRepository, StateRevision, StateRevisionConflict
+from .state_store import OutboxLease, OutboxLeaseError, PersistedStateSnapshot, SQLiteStateRepository, StateRevision, StateRevisionConflict
 from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .reconciliation_controller import ReconciliationBatch, ReconciliationController, ReconciliationDecision
 from .placement import (
