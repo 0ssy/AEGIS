@@ -14,6 +14,8 @@ from .agent_commands import (
     AcknowledgementStatus, AgentCommandAcknowledgement,
     AgentCommandInbox, AgentOperation,
 )
+from .contracts import Ownership, ResourceRef
+from .state import ActualState, ResourceState
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -84,6 +86,11 @@ class DockerCLIAdapter:
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
         }
+        scope = payload.get("scope")
+        if scope is not None:
+            if not isinstance(scope, str) or not scope.strip():
+                raise ValueError("scope must be a non-empty string")
+            labels["io.aegis.scope"] = scope
         existing = self._inspect(name)
         if existing is not None:
             actual = existing.get("Config", {}).get("Labels") or {}
@@ -158,6 +165,54 @@ class DockerCLIAdapter:
         return {"exists": True, "running": bool(item.get("State", {}).get("Running")),
                 "status": item.get("State", {}).get("Status"), "image": item.get("Image"),
                 "container_id": item.get("Id")}
+
+    def list_managed_workloads(self, node_id: str) -> tuple[dict[str, Any], ...]:
+        """Observe only containers carrying AEGIS ownership and node labels."""
+        result = self._run([
+            "container", "ls", "--all", "--quiet",
+            "--filter", "label=io.aegis.managed=true",
+        ])
+        identifiers = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if not identifiers:
+            return ()
+        inspected = self._run(["container", "inspect", *identifiers])
+        try:
+            containers = json.loads(inspected.stdout)
+        except (ValueError, TypeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI workload listing") from exc
+        observations = []
+        for item in containers:
+            labels = item.get("Config", {}).get("Labels") or {}
+            if labels.get("io.aegis.managed") != "true" or labels.get("io.aegis.node") != node_id:
+                continue
+            scope = labels.get("io.aegis.scope")
+            workload_id = labels.get("io.aegis.workload")
+            try:
+                generation = int(labels.get("io.aegis.generation", ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(scope, str) or not scope.strip() or not workload_id or generation < 1:
+                continue
+            state = item.get("State", {})
+            observations.append({
+                "scope": scope,
+                "resource": ResourceRef(
+                    resource_id=workload_id, resource_type="workload",
+                    provider="local", ownership=Ownership.AEGIS,
+                    metadata={"node_id": node_id},
+                ),
+                "spec": {
+                    "generation": generation,
+                    "runtime": "oci",
+                    "artifact_id": item.get("Image"),
+                    "status": state.get("Status", "unknown"),
+                    "running": bool(state.get("Running")),
+                    "exit_code": state.get("ExitCode"),
+                    "started_at": state.get("StartedAt"),
+                    "finished_at": state.get("FinishedAt"),
+                },
+            })
+        return tuple(observations)
 
 class NodeAgent:
     """Lease-claiming node worker; revalidates authority and generation before execution."""
