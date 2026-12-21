@@ -188,6 +188,7 @@ class SQLiteReplayGuard(ReplayGuard):
             isolation_level=None,
             check_same_thread=False,
         )
+        self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA busy_timeout = 5000")
         if path != ":memory:":
             self._connection.execute("PRAGMA journal_mode = WAL")
