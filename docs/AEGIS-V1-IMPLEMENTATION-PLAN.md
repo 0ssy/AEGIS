@@ -182,6 +182,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 - The local OCI runtime now supports isolated-by-default workloads and opt-in per-project internal bridge networks. Workloads receive project-local network aliases, and explicit host port mappings bind only to 127.0.0.1. Cross-project networking, external egress, public ingress, gateways, and managed DNS remain unimplemented.
 
+- An optional encrypted project secret store is integrated with the local API, CLI, deployment contract, and node agent. Secret values are Fernet-encrypted at rest, versions are retained for pinned deployments, commands carry references rather than values, and the Docker adapter uses a short-lived protected env file. The Docker daemon still retains environment metadata; external KMS, secret mounts, key rotation, and remote-node secret distribution remain planned.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
