@@ -113,6 +113,7 @@ class TestReconciliationController(unittest.TestCase):
         self.assertTrue(decision.authorized)
         self.assertEqual(decision.command.operation,AgentOperation.START_WORKLOAD)
         self.assertEqual(decision.command.target_node_id,"node-a")
+        self.assertEqual(decision.command.payload["scope"],"project-a")
 
     def test_external_resource_is_never_mutated(self):
         external=ResourceRef("database","workload","external",Ownership.EXTERNAL,{"node_id":"node-a"})
