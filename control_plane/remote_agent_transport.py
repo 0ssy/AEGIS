@@ -967,10 +967,21 @@ class ControlPlaneHeartbeatHTTPServer:
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedHeartbeatEnvelope:
         signed_body = json.loads(body["heartbeat"])
         data = signed_body["heartbeat"]
+        if (
+            not isinstance(data["capabilities"], list)
+            or any(not isinstance(item, str) or not item.strip() for item in data["capabilities"])
+            or not isinstance(data["health"], dict)
+            or not isinstance(data["actual_states"], list)
+        ):
+            raise ValueError("heartbeat capabilities, health, or actual_states have invalid types")
         actual_states = []
         for state in data["actual_states"]:
+            if not isinstance(state, dict) or not isinstance(state.get("resources"), list):
+                raise ValueError("heartbeat actual-state envelope is malformed")
             resources = []
             for item in state["resources"]:
+                if not isinstance(item, dict) or not isinstance(item.get("resource"), dict) or not isinstance(item.get("spec"), dict):
+                    raise ValueError("heartbeat resource observation is malformed")
                 resource = item["resource"]
                 resources.append(ResourceState(
                     ResourceRef(
