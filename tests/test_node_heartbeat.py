@@ -178,8 +178,9 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
                     "io.aegis.managed":"true","io.aegis.node":"node-a",
                     "io.aegis.scope":"project-a","io.aegis.workload":"web",
                     "io.aegis.generation":"2",
-                }},
+                },"Image":"sha256:"+"a"*64,"Env":["APP_MODE=production"]},
                 "Image":"sha256:"+"a"*64,
+                "HostConfig":{"NanoCpus":500000000,"Memory":268435456,"RestartPolicy":{"Name":"always"}},
                 "State":{"Status":"running","Running":True,"ExitCode":0,
                     "StartedAt":"2026-12-21T17:00:00Z","FinishedAt":""},
             },
@@ -202,5 +203,10 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         self.assertEqual(observed[0]["scope"],"project-a")
         self.assertEqual(observed[0]["resource"].resource_id,"web")
         self.assertEqual(observed[0]["spec"]["generation"],2)
+        self.assertEqual(observed[0]["spec"]["artifact_id"],"sha256:"+"a"*64)
+        self.assertEqual(observed[0]["spec"]["config"]["cpu_millis"],500)
+        self.assertEqual(observed[0]["spec"]["config"]["memory_mb"],256)
+        self.assertEqual(observed[0]["spec"]["config"]["env"],{"APP_MODE":"production"})
+        self.assertFalse(observed[0]["spec"]["_aegis_running"] is False)
 
 if __name__=="__main__": unittest.main()
