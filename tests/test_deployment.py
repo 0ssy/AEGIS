@@ -149,7 +149,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
     def test_remote_target_is_rejected_before_local_build(self):
         with self.assertRaisesRegex(DeploymentError,"remote nodes"):
             self.service.deploy(self.request(node_id="node-b"))
-        self.assertEqual(self.runner.calls,())
+        self.assertEqual(self.runner.calls,[])
 
     def test_generation_cannot_move_backwards(self):
         self.service.deploy(self.request(generation=2))
