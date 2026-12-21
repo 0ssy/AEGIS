@@ -262,6 +262,8 @@ class SQLiteStateRepository:
         self._validate_scope(scope)
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
+        if not isinstance(max_retries, int) or isinstance(max_retries, bool) or max_retries < 1:
+            raise ValueError("max_retries must be a positive integer")
         if not isinstance(resources, tuple):
             raise ValueError("resources must be a tuple")
         for item in resources:
@@ -322,8 +324,15 @@ class SQLiteStateRepository:
                 ).fetchone()
                 if existing is not None:
                     previous_sequence = int(existing["sequence"])
+                    previous_sent_at = self._timestamp(
+                        self._db.execute(
+                            "SELECT sent_at FROM node_heartbeat WHERE node_id=?", (node_id,)
+                        ).fetchone()["sent_at"], "sent_at"
+                    )
                     if sequence < previous_sequence:
                         raise ValueError("stale heartbeat sequence")
+                    if sent <= previous_sent_at and sequence > previous_sequence:
+                        raise ValueError("heartbeat timestamp did not advance with sequence")
                     if sequence == previous_sequence:
                         if existing["fingerprint"] != fingerprint:
                             raise ValueError("heartbeat sequence reused with different content")
