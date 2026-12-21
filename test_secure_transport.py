@@ -138,6 +138,40 @@ class TestSecureNodeAgentTransport(unittest.TestCase):
             finally:
                 guard.close()
 
+    def test_sqlite_replay_guard_persists_message_sequence_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "replay.sqlite3")
+            expiry = self.clock() + timedelta(minutes=5)
+            first = SQLiteReplayGuard(path)
+            first.accept(
+                "node-1", "nonce-5", expires_at=expiry, now=self.clock(),
+                message_id="message-5", sequence=5,
+            )
+            first.close()
+
+            reopened = SQLiteReplayGuard(path)
+            try:
+                with self.assertRaisesRegex(ValueError, "sequence must increase"):
+                    reopened.accept(
+                        "node-1", "nonce-4", expires_at=expiry, now=self.clock(),
+                        message_id="message-4", sequence=4,
+                    )
+                with self.assertRaisesRegex(ValueError, "duplicate node-agent message"):
+                    reopened.accept(
+                        "node-1", "nonce-6", expires_at=expiry, now=self.clock(),
+                        message_id="message-5", sequence=6,
+                    )
+            finally:
+                reopened.close()
+
+    def test_rejects_non_increasing_sequence_with_new_nonce(self):
+        self.transport.receive(self.envelope())
+        older = self.message.__class__(
+            **{**self.message.__dict__, "message_id": "m-2", "sequence": 1}
+        )
+        with self.assertRaisesRegex(ValueError, "sequence must increase"):
+            self.transport.receive(self.envelope(message=older, nonce="nonce-2"))
+
     def test_sqlite_replay_guard_requires_expiry(self):
         with tempfile.TemporaryDirectory() as directory:
             guard = SQLiteReplayGuard(str(Path(directory) / "replay.sqlite3"))
