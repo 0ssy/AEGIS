@@ -60,6 +60,22 @@ class TestAgentCommandInbox(unittest.TestCase):
         self.assertIn("execution has not started", result.acknowledgement.detail)
         self.assertEqual(self.inbox.get("command-1")["operation"], "START_WORKLOAD")
 
+    def test_oci_healthcheck_readiness_probe_is_allow_listed(self):
+        command=self.command(payload={
+            "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "runtime":"oci","readiness_probe":"oci_healthcheck",
+        })
+        self.assertTrue(self.accept(command).accepted)
+        invalid=self.command(
+            command_id="command-2",idempotency_key="idem-2",
+            payload={
+                "artifact_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "runtime":"oci","readiness_probe":"http://127.0.0.1/",
+            },
+        )
+        with self.assertRaisesRegex(ValueError,"readiness_probe"):
+            self.accept(invalid)
+
     def test_same_command_retry_is_idempotent(self):
         self.accept(self.command())
         retry = self.accept(self.command())
