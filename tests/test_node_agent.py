@@ -229,12 +229,15 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 "io.aegis.scope":"project-a",
             },
         }
-        self.runner.return_value=subprocess.CompletedProcess(
-            [],0,stdout=json.dumps([network]),stderr=""
-        )
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such network")
+        self.runner.side_effect=[
+            missing,
+            subprocess.CompletedProcess([],0,stdout="created",stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([network]),stderr=""),
+        ]
         name=self.adapter._ensure_project_network("node-a","project-a")
         self.assertTrue(name.startswith("aegis-net-"))
-        args=self.runner.call_args.args[0]
+        args=self.runner.call_args_list[1].args[0]
         self.assertIn("network",args)
         self.assertIn("--internal",args)
 
