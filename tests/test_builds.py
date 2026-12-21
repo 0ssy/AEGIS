@@ -1,0 +1,166 @@
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from control_plane.builds import (
+    BuildConflictError, BuildExecutionError, BuildRepository, BuildRequest,
+    BuildService, BuildStatus, LocalOCIBuilder,
+)
+
+NOW = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)
+IMAGE_ID = "sha256:" + "a" * 64
+
+
+class FakeRunner:
+    def __init__(self, *, returncode=0, image_id=IMAGE_ID, stderr=""):
+        self.returncode = returncode
+        self.image_id = image_id
+        self.stderr = stderr
+        self.calls = []
+
+    def __call__(self, command, **kwargs):
+        self.calls.append((command, kwargs))
+        if self.returncode == 0:
+            iidfile = Path(command[command.index("--iidfile") + 1])
+            iidfile.write_text(self.image_id, encoding="utf-8")
+        return subprocess.CompletedProcess(
+            command, self.returncode, stdout="build output", stderr=self.stderr
+        )
+
+
+class TestLocalBuildPipeline(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.context = self.root / "app"
+        self.context.mkdir()
+        (self.context / "Dockerfile").write_text(
+            "FROM scratch\n", encoding="utf-8"
+        )
+        self.repository = BuildRepository()
+        self.runner = FakeRunner()
+        self.builder = LocalOCIBuilder(
+            allowed_roots=(str(self.root),),
+            executable="/usr/bin/docker",
+            runner=self.runner,
+        )
+        self.service = BuildService(
+            self.repository, self.builder, clock=lambda: NOW
+        )
+
+    def tearDown(self):
+        self.repository.close()
+        self.temp.cleanup()
+
+    def request(self, **overrides):
+        values = {
+            "scope": "project-a",
+            "context_path": str(self.context),
+            "dockerfile": "Dockerfile",
+            "build_id": "build-001",
+        }
+        values.update(overrides)
+        return BuildRequest(**values)
+
+    def test_local_build_returns_immutable_artifact_and_persists_success(self):
+        record = self.service.build(self.request())
+        self.assertEqual(record.status, BuildStatus.SUCCEEDED)
+        self.assertEqual(record.artifact_id, IMAGE_ID)
+        self.assertIsNotNone(record.started_at)
+        self.assertIsNotNone(record.completed_at)
+        command, kwargs = self.runner.calls[0]
+        self.assertIn("--network=none", command)
+        self.assertIn("--pull=false", command)
+        self.assertIn("--iidfile", command)
+        self.assertIn(str(self.context), command)
+        self.assertTrue(kwargs["capture_output"])
+        self.assertTrue(kwargs["text"])
+        self.assertNotIn("shell", kwargs)
+        self.assertEqual(self.repository.get("build-001"), record)
+
+    def test_build_failure_persists_safe_error_without_raw_builder_output(self):
+        self.runner.returncode = 17
+        self.runner.stderr = "password=super-secret"
+        record = self.service.build(self.request())
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("exit code 17", record.error)
+        self.assertNotIn("super-secret", record.error)
+        self.assertIsNone(record.artifact_id)
+
+    def test_build_context_outside_allowed_roots_is_rejected_before_execution(self):
+        outside = Path(self.temp.name).parent
+        record = self.service.build(self.request(context_path=str(outside)))
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("outside configured allowed roots", record.error)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_dockerfile_path_traversal_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "safe path"):
+            self.request(dockerfile="../Dockerfile")
+
+    def test_dockerfile_symlink_is_rejected(self):
+        external = self.root / "external.Dockerfile"
+        external.write_text("FROM scratch\n", encoding="utf-8")
+        link = self.context / "LinkedDockerfile"
+        link.symlink_to(external)
+        record = self.service.build(self.request(
+            build_id="build-link", dockerfile="LinkedDockerfile"
+        ))
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("symlinks are not allowed", record.error)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_builder_timeout_is_persisted_as_failure(self):
+        def timeout_runner(command, **kwargs):
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        builder = LocalOCIBuilder(
+            allowed_roots=(str(self.root),),
+            executable="/usr/bin/docker",
+            timeout_seconds=1,
+            runner=timeout_runner,
+        )
+        service = BuildService(self.repository, builder, clock=lambda: NOW)
+        record = service.build(self.request(build_id="build-timeout"))
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("exceeded its timeout", record.error)
+
+    def test_invalid_image_id_is_not_registered_as_success(self):
+        self.runner.image_id = "latest"
+        record = self.service.build(self.request())
+        self.assertEqual(record.status, BuildStatus.FAILED)
+        self.assertIn("invalid immutable image ID", record.error)
+        self.assertIsNone(record.artifact_id)
+
+    def test_build_id_cannot_be_reused_for_different_inputs(self):
+        self.service.build(self.request())
+        with self.assertRaises(BuildConflictError):
+            self.repository.create(
+                self.request(dockerfile="Otherfile"),
+                now=NOW,
+            )
+
+    def test_file_backed_build_history_survives_repository_restart(self):
+        path = str(self.root / "builds.sqlite")
+        repository = BuildRepository(path)
+        builder = LocalOCIBuilder(
+            allowed_roots=(str(self.root),),
+            executable="/usr/bin/docker",
+            runner=FakeRunner(),
+        )
+        record = BuildService(repository, builder, clock=lambda: NOW).build(
+            self.request(build_id="build-persistent")
+        )
+        repository.close()
+        reopened = BuildRepository(path)
+        try:
+            restored = reopened.get("build-persistent")
+            self.assertEqual(restored.status, BuildStatus.SUCCEEDED)
+            self.assertEqual(restored.artifact_id, record.artifact_id)
+        finally:
+            reopened.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
