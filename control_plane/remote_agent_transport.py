@@ -12,6 +12,7 @@ import socket
 import ssl
 import sqlite3
 import threading
+import uuid
 from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -172,6 +173,7 @@ class SignedCommandEnvelope:
     command: AgentCommand
     key_id: str
     nonce: str
+    message_id: str
     sequence: int
     controller_lease_until: str
     signature: str
@@ -182,7 +184,7 @@ class CommandEnvelopeSigner:
 
     @staticmethod
     def _body(
-        command: AgentCommand, key_id: str, nonce: str,
+        command: AgentCommand, key_id: str, nonce: str, message_id: str,
         sequence: int, controller_lease_until: str,
     ) -> bytes:
         body = {
@@ -203,6 +205,7 @@ class CommandEnvelopeSigner:
             },
             "key_id": key_id,
             "nonce": nonce,
+            "message_id": message_id,
             "sequence": sequence,
             "controller_lease_until": controller_lease_until,
         }
@@ -210,17 +213,17 @@ class CommandEnvelopeSigner:
 
     def sign(
         self, command: AgentCommand, credential: AgentCredential, *,
-        nonce: str, sequence: int, controller_lease_until: str,
+        nonce: str, message_id: str, sequence: int, controller_lease_until: str,
     ) -> SignedCommandEnvelope:
         if credential.node_id != command.controller_id:
             raise PermissionError("credential does not belong to the command controller")
         digest = hmac.new(
             credential.secret,
-            self._body(command, credential.key_id, nonce, sequence, controller_lease_until),
+            self._body(command, credential.key_id, nonce, message_id, sequence, controller_lease_until),
             hashlib.sha256,
         ).hexdigest()
         return SignedCommandEnvelope(
-            command, credential.key_id, nonce, sequence,
+            command, credential.key_id, nonce, message_id, sequence,
             controller_lease_until, digest,
         )
 
@@ -228,7 +231,7 @@ class CommandEnvelopeSigner:
         expected = hmac.new(
             credential.secret,
             self._body(
-                envelope.command, envelope.key_id, envelope.nonce,
+                envelope.command, envelope.key_id, envelope.nonce, envelope.message_id,
                 envelope.sequence, envelope.controller_lease_until,
             ),
             hashlib.sha256,
@@ -265,7 +268,7 @@ class NodeCommandReceiver:
         now = self._now()
         if command.target_node_id != self.node_id:
             raise PermissionError("command targets a different node")
-        if not envelope.nonce.strip() or envelope.sequence < 1:
+        if not envelope.nonce.strip() or not envelope.message_id.strip() or envelope.sequence < 1:
             raise ValueError("nonce and positive sequence are required")
         credential = self.credentials.get(command.controller_id, envelope.key_id)
         if credential.node_id != command.controller_id:
@@ -292,7 +295,7 @@ class NodeCommandReceiver:
             envelope.nonce,
             expires_at=min(deadline, lease_until),
             now=now,
-            message_id=command.command_id,
+            message_id=envelope.message_id,
             sequence=envelope.sequence,
         )
         self.fence_store.accept(
@@ -442,6 +445,7 @@ class NodeCommandHTTPServer:
             command=command,
             key_id=body["key_id"],
             nonce=body["nonce"],
+            message_id=body["message_id"],
             sequence=int(body["sequence"]),
             controller_lease_until=body["controller_lease_until"],
             signature=body["signature"],
@@ -489,6 +493,7 @@ class NodeCommandHTTPClient:
             },
             "key_id": envelope.key_id,
             "nonce": envelope.nonce,
+            "message_id": envelope.message_id,
             "sequence": envelope.sequence,
             "controller_lease_until": envelope.controller_lease_until,
             "signature": envelope.signature,
@@ -553,6 +558,7 @@ class RemoteNodeInbox:
         envelope = self.signer.sign(
             command, self.credential,
             nonce=secrets.token_urlsafe(24),
+            message_id=str(uuid.uuid4()),
             sequence=self.sequence_store.next(self.node_id),
             controller_lease_until=lease_until,
         )
