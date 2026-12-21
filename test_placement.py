@@ -80,6 +80,16 @@ class TestPlacementOrchestration(unittest.TestCase):
             {"job-1", "job-2"},
         )
 
+    def test_existing_assignment_updates_its_own_reservation(self):
+        scheduler = DeterministicScheduler(self.registry)
+        small = WorkloadSpec("job-1", cpu_cores=1, memory_mb=256)
+        larger = WorkloadSpec("job-1", cpu_cores=3, memory_mb=1024)
+        first = scheduler.placement(small)
+        second = scheduler.placement(larger)
+        self.assertEqual(first.node_id, second.node_id)
+        self.assertEqual(scheduler._reserved_cpu["node-a"], 3)
+        self.assertEqual(scheduler._reserved_memory["node-a"], 1024)
+
     def test_reassignment_releases_old_node_reservation(self):
         scheduler = DeterministicScheduler(self.registry)
         workload = WorkloadSpec("job-1", cpu_cores=4, memory_mb=1024)
