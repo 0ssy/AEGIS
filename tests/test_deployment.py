@@ -261,7 +261,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(self.state_repository.load_snapshot("project-a").desired.resources,())
 
     def test_remote_target_is_rejected_before_local_build(self):
-        with self.assertRaisesRegex(DeploymentError,"remote nodes"):
+        with self.assertRaisesRegex(DeploymentError,"artifact publisher"):
             self.service.deploy(self.request(node_id="node-b"))
         self.assertEqual(self.runner.calls,[])
 
@@ -303,6 +303,37 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         with self.assertRaisesRegex(DeploymentConflictError,"collides"):
             self.service.deploy(self.request())
         self.assertEqual(self.runner.calls,[])
+
+    def test_remote_deployment_publishes_manifest_and_dispatches_reference(self):
+        from control_plane.artifacts import ArtifactManifest
+        remote_inbox=AgentCommandInbox(local_node_id="node-b")
+        manifest=ArtifactManifest(
+            artifact_id=IMAGE_ID,
+            bundle_digest="sha256:"+"c"*64,
+            size_bytes=4096,
+        )
+        calls=[]
+        service=DeploymentService(
+            build_service=self.build_service,repository=self.state_repository,
+            reconciliation=self.controller,local_node_id="node-a",
+            current_controller=lambda:("controller-a",3),
+            inbox_for_node=lambda node:remote_inbox,
+            clock=lambda:NOW,
+            artifact_publisher=lambda image_id:(calls.append(image_id) or manifest),
+        )
+        try:
+            result=service.deploy(self.request(node_id="node-b"))
+            self.assertEqual(result.status,DeploymentStatus.DISPATCHED)
+            self.assertEqual(calls,[IMAGE_ID])
+            desired=self.state_repository.load_snapshot("project-a").desired.resources[0]
+            self.assertEqual(desired.spec["artifact_manifest"],manifest.to_dict())
+            pending=remote_inbox.pending()
+            self.assertEqual(len(pending),1)
+            self.assertEqual(
+                pending[0]["payload"]["artifact_manifest"],manifest.to_dict()
+            )
+        finally:
+            remote_inbox.close()
 
     def test_generation_cannot_move_backwards(self):
         self.service.deploy(self.request(generation=2))
