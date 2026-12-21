@@ -24,7 +24,7 @@ Each `AgentCommand` carries:
 
 Supported operations are `START_WORKLOAD`, `STOP_WORKLOAD`, `RESTART_WORKLOAD`, and `INSPECT_WORKLOAD`.
 
-For `START_WORKLOAD`, the current payload contract accepts an artifact identifier, an allow-listed runtime (`oci` or `python`), and optional bounded configuration. Other operations currently accept no payload. Shell commands, executable strings, and arbitrary operation names are rejected.
+For `START_WORKLOAD`, the current payload contract accepts an artifact identifier, an allow-listed runtime (`oci` or `python`), and optional bounded configuration. Configuration is limited to declarative environment values, ports, CPU/memory limits, restart policy, and normalized working directory. Other operations currently accept no payload. Shell commands, executable strings, unsupported configuration fields, and arbitrary operation names are rejected.
 
 ## Acceptance guarantees
 
