@@ -214,7 +214,7 @@ class DeploymentService:
 
     def _validate_generation(self, request: DeploymentRequest) -> None:
         snapshot = self.repository.load_snapshot(request.build.scope)
-        for item in snapshot.desired.resources:
+        for item in snapshot.desired.resources + snapshot.actual.resources:
             if (
                 item.resource.resource_id == request.workload_id
                 and not (
