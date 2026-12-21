@@ -43,14 +43,29 @@ class DockerCLIAdapter:
     ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
     RESTART = {"never": "no", "on-failure": "on-failure", "always": "always"}
 
-    def __init__(self, executable: str = "docker", *, timeout_seconds: float = 30.0,
-                 runner: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+    def __init__(
+        self,
+        executable: str = "docker",
+        *,
+        timeout_seconds: float = 30.0,
+        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+        secret_tmp_dir: Optional[str] = None,
+    ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
             raise RuntimeExecutionError(f"OCI runtime executable not found: {executable}")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
+        if secret_tmp_dir is not None:
+            if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
+                raise ValueError("secret_tmp_dir must be a non-empty path")
+            os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
+            try:
+                os.chmod(secret_tmp_dir, 0o700)
+            except OSError:
+                pass
+        self.secret_tmp_dir = secret_tmp_dir
 
     @staticmethod
     def _name(
@@ -320,7 +335,7 @@ class DockerCLIAdapter:
         env_file = None
         try:
             if environment:
-                descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-")
+                descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-", dir=self.secret_tmp_dir)
                 try:
                     if hasattr(os, "fchmod"):
                         os.fchmod(descriptor, 0o600)
