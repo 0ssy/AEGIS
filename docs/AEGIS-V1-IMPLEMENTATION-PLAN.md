@@ -156,10 +156,10 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #17 merged durable node commands and local OCI execution after 188 tests passed.
 - PR #18 merged the transactional desired/actual state repository after 197 tests passed.
 - PR #19 merged policy-governed drift planning and local command enqueue after 209 tests passed.
-- PR #20 merged the transactional leased command outbox and at-least-once dispatcher after 222 tests passed.
+- PR #20 merged the transactional leased outbox and at-least-once delivery after 222 tests passed.
 - PR #21 merged cross-process node inbox claims and crash recovery after 226 tests passed.
-- PR #22 merged the leader-elected local reconciliation service after 229 tests passed.
-- mTLS remote command transport is the next integration increment; production PKI, agent heartbeat, and supervised daemon packaging remain outstanding.
+- PR #22 merged the leader-elected reconciliation service after 229 tests passed.
+- mTLS remote command transport is implemented on the current feature branch and has passed 239 tests; its final integrated PR check must pass before merge.
 
 ## Definition of done for a capability
 
