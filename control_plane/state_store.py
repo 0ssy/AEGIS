@@ -310,6 +310,7 @@ class SQLiteStateRepository:
         *,
         limit: int = 32,
         lease_seconds: int = 30,
+        command_ids: Optional[tuple[str, ...]] = None,
         now: Optional[datetime] = None,
     ) -> tuple[OutboxLease, ...]:
         if not isinstance(worker_id, str) or not worker_id.strip():
@@ -321,15 +322,22 @@ class SQLiteStateRepository:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                rows = self._db.execute(
-                    """
+                sql = """
                     SELECT command_id FROM aegis_command_outbox
-                    WHERE (status = 'PENDING' AND available_at <= ?)
-                       OR (status = 'CLAIMED' AND lease_until <= ?)
-                    ORDER BY created_at, command_id LIMIT ?
-                    """,
-                    (current.isoformat(), current.isoformat(), limit),
-                ).fetchall()
+                    WHERE ((status = 'PENDING' AND available_at <= ?)
+                       OR (status = 'CLAIMED' AND lease_until <= ?))
+                """
+                params: list[Any] = [current.isoformat(), current.isoformat()]
+                if command_ids is not None:
+                    if not command_ids:
+                        self._db.execute("COMMIT")
+                        return ()
+                    placeholders = ",".join("?" for _ in command_ids)
+                    sql += f" AND command_id IN ({placeholders})"
+                    params.extend(command_ids)
+                sql += " ORDER BY created_at, command_id LIMIT ?"
+                params.append(limit)
+                rows = self._db.execute(sql, tuple(params)).fetchall()
                 leases = []
                 for row in rows:
                     self._db.execute(
@@ -386,8 +394,8 @@ class SQLiteStateRepository:
         current = self._aware_now(now)
         with self._lock:
             row = self._db.execute(
-                "SELECT attempts FROM aegis_command_outbox WHERE command_id=? AND status='CLAIMED' AND lease_owner=?",
-                (command_id, worker_id),
+                "SELECT attempts FROM aegis_command_outbox WHERE command_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until > ?",
+                (command_id, worker_id, current.isoformat()),
             ).fetchone()
             if row is None:
                 raise OutboxLeaseError("worker does not own this outbox command")
@@ -411,14 +419,15 @@ class SQLiteStateRepository:
     def dead_letter_outbox(
         self, command_id: str, worker_id: str, error: str
     ) -> None:
+        current = datetime.now(timezone.utc).isoformat()
         with self._lock:
             cursor = self._db.execute(
                 """
                 UPDATE aegis_command_outbox
                 SET status='DEAD_LETTER', lease_owner=NULL, lease_until=NULL, last_error=?
-                WHERE command_id=? AND status='CLAIMED' AND lease_owner=?
+                WHERE command_id=? AND status='CLAIMED' AND lease_owner=? AND lease_until > ?
                 """,
-                (str(error)[:2000], command_id, worker_id),
+                (str(error)[:2000], command_id, worker_id, current),
             )
             if cursor.rowcount != 1:
                 raise OutboxLeaseError("worker does not own this outbox command")
