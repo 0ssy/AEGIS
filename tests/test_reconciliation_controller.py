@@ -83,7 +83,7 @@ class TestReconciliationController(unittest.TestCase):
         self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
         batch=self.plan()
         self.repo.replace_desired(self.desired({"generation":2,"runtime":"oci","artifact_id":"sha256:"+"b"*64}))
-        with self.assertRaisesRegex(RuntimeError,"state changed"):
+        with self.assertRaisesRegex(RuntimeError,"state revisions changed"):
             self.controller.enqueue(batch,inbox_for_node=lambda node:self.inbox,
                 current_controller_id="controller-a",current_controller_epoch=4)
 
@@ -93,17 +93,22 @@ class TestReconciliationController(unittest.TestCase):
         result=self.controller.enqueue(batch,inbox_for_node=lambda node:self.inbox,
             current_controller_id="controller-a",current_controller_epoch=4)
         self.assertEqual(len(result),1)
+        self.assertEqual(result[0].status,"DELIVERED")
+        self.assertTrue(result[0].acceptance.accepted)
         self.assertEqual(len(self.inbox.pending()),1)
+        self.assertEqual(self.repo.outbox_records("project-a")[0]["status"],"DELIVERED")
 
     def test_same_plan_command_is_stably_idempotent(self):
         self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}))
         first=self.plan()
         second=self.plan()
         self.assertEqual(first.decisions[0].command.command_id,second.decisions[0].command.command_id)
-        self.controller.enqueue(first,inbox_for_node=lambda node:self.inbox,
+        first_delivery=self.controller.enqueue(first,inbox_for_node=lambda node:self.inbox,
             current_controller_id="controller-a",current_controller_epoch=4)
         retry=self.controller.enqueue(second,inbox_for_node=lambda node:self.inbox,
             current_controller_id="controller-a",current_controller_epoch=4)
-        self.assertTrue(retry[0].duplicate)
+        self.assertEqual(first_delivery[0].status,"DELIVERED")
+        self.assertEqual(retry,())
+        self.assertEqual(len(self.inbox.pending()),1)
 
 if __name__=="__main__": unittest.main()
