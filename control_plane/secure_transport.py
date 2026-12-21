@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 from threading import RLock
 from typing import Mapping, Optional, Protocol
 
@@ -140,6 +141,98 @@ class ReplayGuard:
             if len(self._seen) >= self.max_entries:
                 raise ReplayCacheFullError("replay cache is full; refusing new messages")
             self._seen[key] = expires_at
+
+
+class SQLiteReplayGuard(ReplayGuard):
+    """SQLite-backed nonce guard that preserves replay history across restarts.
+
+    A persistent guard requires an expiry for every nonce so expired entries
+    can be safely pruned. Capacity exhaustion fails closed; valid entries are
+    never evicted to make room for new messages.
+    """
+
+    def __init__(self, path: str, *, max_entries: int = 10000, timeout_seconds: float = 5.0) -> None:
+        if not path:
+            raise ValueError("a database path is required")
+        if max_entries < 1:
+            raise ValueError("max_entries must be positive")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self.max_entries = max_entries
+        self._lock = RLock()
+        self._connection = sqlite3.connect(
+            path,
+            timeout=timeout_seconds,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        self._connection.execute("PRAGMA busy_timeout = 5000")
+        if path != ":memory:":
+            self._connection.execute("PRAGMA journal_mode = WAL")
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_nonce (
+                node_id TEXT NOT NULL,
+                nonce TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (node_id, nonce)
+            )
+            """
+        )
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_nonce_expiry ON agent_nonce(expires_at)"
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    def accept(
+        self,
+        node_id: str,
+        nonce: str,
+        *,
+        expires_at: Optional[datetime] = None,
+        now: Optional[datetime] = None,
+    ) -> None:
+        if not node_id.strip() or not nonce.strip():
+            raise ValueError("node_id and nonce are required")
+        if expires_at is None:
+            raise ValueError("persistent replay entries require expires_at")
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None or expires_at.tzinfo is None:
+            raise ValueError("replay timestamps must be timezone-aware")
+        current = current.astimezone(timezone.utc)
+        expiry = expires_at.astimezone(timezone.utc)
+        if expiry <= current:
+            raise ValueError("cannot register an expired replay nonce")
+
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._connection.execute(
+                    "DELETE FROM agent_nonce WHERE expires_at <= ?",
+                    (current.isoformat(),),
+                )
+                existing = self._connection.execute(
+                    "SELECT 1 FROM agent_nonce WHERE node_id = ? AND nonce = ?",
+                    (node_id, nonce),
+                ).fetchone()
+                if existing is not None:
+                    raise ValueError("replayed node-agent nonce")
+                count = self._connection.execute(
+                    "SELECT COUNT(*) FROM agent_nonce"
+                ).fetchone()[0]
+                if count >= self.max_entries:
+                    raise ReplayCacheFullError("replay cache is full; refusing new messages")
+                self._connection.execute(
+                    "INSERT INTO agent_nonce(node_id, nonce, expires_at) VALUES (?, ?, ?)",
+                    (node_id, nonce, expiry.isoformat()),
+                )
+                self._connection.execute("COMMIT")
+            except Exception:
+                self._connection.execute("ROLLBACK")
+                raise
 
 
 class NodeAgentTransport(Protocol):
