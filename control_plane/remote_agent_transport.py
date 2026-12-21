@@ -1,7 +1,7 @@
 """Mutually authenticated HTTPS delivery for signed AEGIS node commands."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
@@ -652,7 +652,7 @@ class NodeHeartbeat:
     node_id: str
     sent_at: str
     capabilities: tuple[str, ...] = ()
-    health: Mapping[str, Any] = None
+    health: Mapping[str, Any] = field(default_factory=dict)
     actual_states: tuple[ActualState, ...] = ()
 
 
@@ -992,6 +992,8 @@ class ControlPlaneHeartbeatHTTPServer:
             capabilities=tuple(data["capabilities"]), health=data["health"],
             actual_states=tuple(actual_states),
         )
+        if not isinstance(body["sequence"], int) or isinstance(body["sequence"], bool):
+            raise ValueError("heartbeat sequence must be an integer")
         if (
             signed_body["key_id"] != body["key_id"]
             or signed_body["nonce"] != body["nonce"]
@@ -1001,7 +1003,7 @@ class ControlPlaneHeartbeatHTTPServer:
             raise ValueError("heartbeat envelope metadata mismatch")
         return SignedHeartbeatEnvelope(
             heartbeat, body["key_id"], body["nonce"], body["message_id"],
-            int(body["sequence"]), body["signature"],
+            body["sequence"], body["signature"],
         )
 
 
