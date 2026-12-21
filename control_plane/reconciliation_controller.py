@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Mapping, Optional
 import uuid
 
-from .agent_commands import AgentCommand, AgentCommandInbox, AgentOperation, CommandAcceptance
+from .agent_commands import AgentCommand, AgentCommandInbox, AgentOperation
+from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .contracts import Ownership, ResourceRef
 from .state import ResourceState
 from .state_store import SQLiteStateRepository, StateRevision
@@ -93,33 +94,39 @@ class ReconciliationController:
         inbox_for_node: Callable[[str], AgentCommandInbox],
         current_controller_id: str,
         current_controller_epoch: int,
-    ) -> tuple[CommandAcceptance, ...]:
+        worker_id: Optional[str] = None,
+    ) -> tuple[OutboxDeliveryResult, ...]:
+        """Atomically stage authorized commands, then deliver them at-least-once."""
         if (
             current_controller_id != batch.controller_id
             or current_controller_epoch != batch.controller_epoch
         ):
             raise PermissionError("controller fence changed after reconciliation planning")
-        current = self.repository.revisions(batch.scope)
-        if (
-            current.desired_revision != batch.desired_revision
-            or current.actual_revision != batch.actual_revision
-        ):
-            raise RuntimeError("state changed after planning; reconcile again before enqueue")
-        accepted = []
-        for decision in batch.decisions:
-            command = decision.command
-            if not decision.authorized or command is None:
-                continue
-            inbox = inbox_for_node(command.target_node_id)
-            accepted.append(
-                inbox.accept(
-                    command,
-                    current_controller_id=current_controller_id,
-                    current_controller_epoch=current_controller_epoch,
-                    now=self.clock(),
-                )
-            )
-        return tuple(accepted)
+        commands = tuple(
+            decision.command
+            for decision in batch.decisions
+            if decision.authorized and decision.command is not None
+        )
+        if not commands:
+            return ()
+        command_ids = self.repository.enqueue_commands(
+            batch.scope,
+            expected_desired_revision=batch.desired_revision,
+            expected_actual_revision=batch.actual_revision,
+            commands=commands,
+            now=self.clock(),
+        )
+        dispatcher = OutboxDispatcher(
+            self.repository,
+            current_controller=lambda: (current_controller_id, current_controller_epoch),
+            clock=self.clock,
+        )
+        return dispatcher.dispatch_once(
+            worker_id or f"reconciler-{current_controller_id}-{current_controller_epoch}-{uuid.uuid4()}",
+            inbox_for_node=inbox_for_node,
+            limit=len(command_ids),
+            command_ids=command_ids,
+        )
 
     def _decision(
         self,
