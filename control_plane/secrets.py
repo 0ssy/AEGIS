@@ -90,6 +90,22 @@ class SQLiteSecretStore:
         self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_aegis_secret_scope ON aegis_secret(scope, name)"
         )
+        self._db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS aegis_secret_version (
+                secret_id TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version > 0),
+                ciphertext BLOB NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(secret_id, version),
+                FOREIGN KEY(secret_id) REFERENCES aegis_secret(secret_id) ON DELETE CASCADE
+            )
+            """
+        )
+        self._db.execute(
+            "INSERT OR IGNORE INTO aegis_secret_version(secret_id,version,ciphertext,created_at) "
+            "SELECT secret_id,version,ciphertext,updated_at FROM aegis_secret"
+        )
 
     @staticmethod
     def _validate_scope(scope: str) -> None:
@@ -154,20 +170,27 @@ class SQLiteSecretStore:
                 ).fetchone()
                 if existing is None:
                     identifier = secret_id or str(uuid.uuid4())
+                    version = 1
                     self._db.execute(
                         "INSERT INTO aegis_secret(secret_id,scope,name,version,ciphertext,created_at,updated_at) "
                         "VALUES(?,?,?,?,?,?,?)",
-                        (identifier, scope, name, 1, ciphertext, stamp, stamp),
+                        (identifier, scope, name, version, ciphertext, stamp, stamp),
                     )
                 else:
                     identifier = existing["secret_id"]
                     if secret_id is not None and secret_id != identifier:
                         raise SecretStoreError("secret name already exists with a different secret_id")
+                    version = int(existing["version"]) + 1
                     self._db.execute(
-                        "UPDATE aegis_secret SET version=version+1,ciphertext=?,updated_at=? "
+                        "UPDATE aegis_secret SET version=?,ciphertext=?,updated_at=? "
                         "WHERE secret_id=?",
-                        (ciphertext, stamp, identifier),
+                        (version, ciphertext, stamp, identifier),
                     )
+                self._db.execute(
+                    "INSERT INTO aegis_secret_version(secret_id,version,ciphertext,created_at) "
+                    "VALUES(?,?,?,?)",
+                    (identifier, version, ciphertext, stamp),
+                )
                 row = self._db.execute(
                     "SELECT * FROM aegis_secret WHERE secret_id=?", (identifier,)
                 ).fetchone()
@@ -202,14 +225,18 @@ class SQLiteSecretStore:
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
             raise ValueError("secret version must be a positive integer")
         with self._lock:
-            row = self._db.execute(
-                "SELECT version,ciphertext FROM aegis_secret WHERE scope=? AND secret_id=?",
+            owner = self._db.execute(
+                "SELECT 1 FROM aegis_secret WHERE scope=? AND secret_id=?",
                 (scope, secret_id),
             ).fetchone()
+            if owner is None:
+                raise SecretNotFoundError("secret was not found in this project scope")
+            row = self._db.execute(
+                "SELECT ciphertext FROM aegis_secret_version WHERE secret_id=? AND version=?",
+                (secret_id, version),
+            ).fetchone()
         if row is None:
-            raise SecretNotFoundError("secret was not found in this project scope")
-        if int(row["version"]) != version:
-            raise SecretVersionConflictError("requested secret version is no longer current")
+            raise SecretNotFoundError("requested secret version was not found")
         try:
             return self._fernet.decrypt(row["ciphertext"]).decode("utf-8")
         except (InvalidToken, UnicodeDecodeError) as exc:
