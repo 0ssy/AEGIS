@@ -206,7 +206,7 @@ class BuildRepository:
             try:
                 exhausted_query = (
                     "UPDATE builds SET status=?,error=?,completed_at=?,lease_owner=NULL,lease_expires_at=NULL "
-                    "WHERE status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=? AND attempts>=?"
+                    "WHERE status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND attempts>=?"
                 )
                 exhausted_args = (
                     BuildStatus.FAILED.value, "worker lease expired; maximum attempts exhausted",
@@ -218,7 +218,7 @@ class BuildRepository:
                 self._db.execute(exhausted_query, exhausted_args)
                 query = (
                     "SELECT build_id FROM builds WHERE "
-                    "(status=? OR (status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=? AND attempts<?))"
+                    "(status=? OR (status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND attempts<?))"
                 )
                 args = [BuildStatus.QUEUED.value, BuildStatus.RUNNING.value, timestamp, max_attempts]
                 if build_id is not None:
@@ -233,7 +233,7 @@ class BuildRepository:
                         """UPDATE builds SET status=?,lease_owner=?,lease_expires_at=?,
                            attempts=attempts+1,started_at=COALESCE(started_at,?),error=NULL
                            WHERE build_id=? AND (
-                               status=? OR (status=? AND lease_expires_at IS NOT NULL AND lease_expires_at<=?)
+                               status=? OR (status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?))
                            )""",
                         (
                             BuildStatus.RUNNING.value, worker_id, expiry, timestamp,
