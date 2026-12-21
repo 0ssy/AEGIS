@@ -8,6 +8,7 @@ from control_plane import (
     NodeHealth,
     NodeRegistry,
     NodeStateStore,
+    PersistentNodeRegistry,
     NodeTrustState,
     Ownership,
 )
@@ -77,9 +78,7 @@ class TestNodeStateStore(unittest.TestCase):
             def save(self, registry):
                 raise OSError("disk unavailable")
 
-        registry = __import__("control_plane").PersistentNodeRegistry(
-            FailingStore(), NodeRegistry()
-        )
+        registry = PersistentNodeRegistry(FailingStore(), NodeRegistry())
         with self.assertRaisesRegex(OSError, "disk unavailable"):
             registry.register("fingerprint-3", self.capabilities, node_id="node-3")
         self.assertEqual(registry.list(), ())
