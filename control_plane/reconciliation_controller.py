@@ -202,6 +202,7 @@ class ReconciliationController:
         if now.tzinfo is None:
             raise ValueError("reconciliation clock must be timezone-aware")
         failure_marker = ""
+        failure_time = ""
         for acknowledgement in self.repository.agent_acknowledgements(scope):
             if (
                 acknowledgement["node_id"] == node_id
@@ -209,7 +210,8 @@ class ReconciliationController:
                 and acknowledgement["workload_generation"] == generation
                 and acknowledgement["status"] in {"FAILED", "REJECTED"}
             ):
-                if acknowledgement["received_at"] >= failure_marker:
+                if acknowledgement["received_at"] >= failure_time:
+                    failure_time = acknowledgement["received_at"]
                     failure_marker = acknowledgement["fingerprint"]
         identity = f"{scope}|{resource.provider}|{resource.resource_type}|{resource.resource_id}|{operation.value}|{generation}|{revision.desired_revision}|{revision.actual_revision}|{controller_id}|{controller_epoch}|{failure_marker}"
         command_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "aegis-command:" + identity))
