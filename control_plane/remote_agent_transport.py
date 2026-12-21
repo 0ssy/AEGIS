@@ -21,6 +21,8 @@ from .agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement,
     AgentCommandInbox, AgentOperation, CommandAcceptance,
 )
+from .contracts import Ownership, ResourceRef
+from .state import ActualState, ResourceState
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
 
@@ -642,6 +644,364 @@ class ControlPlaneAcknowledgementHTTPServer:
         return SignedAcknowledgementEnvelope(
             ack, body["key_id"], body["nonce"], body["message_id"],
             sequence, body["signature"],
+        )
+
+
+@dataclass(frozen=True)
+class NodeHeartbeat:
+    node_id: str
+    sent_at: str
+    capabilities: tuple[str, ...] = ()
+    health: Mapping[str, Any] = None
+    actual_states: tuple[ActualState, ...] = ()
+
+
+@dataclass(frozen=True)
+class SignedHeartbeatEnvelope:
+    heartbeat: NodeHeartbeat
+    key_id: str
+    nonce: str
+    message_id: str
+    sequence: int
+    signature: str
+
+
+@dataclass(frozen=True)
+class HeartbeatReceipt:
+    node_id: str
+    sequence: int
+    accepted: bool
+    duplicate: bool
+
+
+class HeartbeatEnvelopeSigner:
+    @staticmethod
+    def _state_body(state: ActualState) -> dict[str, Any]:
+        return {
+            "scope": state.scope,
+            "contract_version": state.contract_version,
+            "observed_at": state.observed_at,
+            "resources": [
+                {
+                    "resource": {
+                        "resource_id": item.resource.resource_id,
+                        "resource_type": item.resource.resource_type,
+                        "provider": item.resource.provider,
+                        "ownership": item.resource.ownership.value,
+                        "metadata": dict(item.resource.metadata),
+                    },
+                    "spec": dict(item.spec),
+                }
+                for item in state.resources
+            ],
+        }
+
+    @classmethod
+    def _body(cls, heartbeat: NodeHeartbeat, key_id: str, nonce: str,
+              message_id: str, sequence: int) -> bytes:
+        body = {
+            "heartbeat": {
+                "node_id": heartbeat.node_id,
+                "sent_at": heartbeat.sent_at,
+                "capabilities": list(heartbeat.capabilities),
+                "health": dict(heartbeat.health or {}),
+                "actual_states": [cls._state_body(item) for item in heartbeat.actual_states],
+            },
+            "key_id": key_id, "nonce": nonce,
+            "message_id": message_id, "sequence": sequence,
+        }
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+    def sign(self, heartbeat: NodeHeartbeat, credential: AgentCredential, *,
+             nonce: str, message_id: str, sequence: int) -> SignedHeartbeatEnvelope:
+        if credential.node_id != heartbeat.node_id:
+            raise PermissionError("credential does not belong to heartbeat node")
+        if not nonce.strip() or not message_id.strip():
+            raise ValueError("nonce and message_id are required")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+            raise ValueError("sequence must be a positive integer")
+        signature = hmac.new(
+            credential.secret,
+            self._body(heartbeat, credential.key_id, nonce, message_id, sequence),
+            hashlib.sha256,
+        ).hexdigest()
+        return SignedHeartbeatEnvelope(
+            heartbeat, credential.key_id, nonce, message_id, sequence, signature
+        )
+
+    def verify(self, envelope: SignedHeartbeatEnvelope, credential: AgentCredential) -> bool:
+        expected = hmac.new(
+            credential.secret,
+            self._body(
+                envelope.heartbeat, envelope.key_id, envelope.nonce,
+                envelope.message_id, envelope.sequence,
+            ),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(expected, envelope.signature)
+
+
+class NodeHeartbeatReceiver:
+    """Authenticate a node heartbeat and merge only that node's actual resources."""
+
+    def __init__(
+        self, *, repository, credentials: CredentialProvider, replay_guard: ReplayGuard,
+        signer: Optional[HeartbeatEnvelopeSigner] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        max_clock_skew_seconds: int = 30, max_age_seconds: int = 300,
+    ):
+        if max_clock_skew_seconds < 0 or max_age_seconds < 1:
+            raise ValueError("invalid heartbeat time limits")
+        self.repository, self.credentials, self.replay_guard = repository, credentials, replay_guard
+        self.signer = signer or HeartbeatEnvelopeSigner()
+        self.clock, self.max_clock_skew_seconds, self.max_age_seconds = clock, max_clock_skew_seconds, max_age_seconds
+
+    def receive(self, envelope: SignedHeartbeatEnvelope) -> HeartbeatReceipt:
+        heartbeat = envelope.heartbeat
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("receiver clock must be timezone-aware")
+        now = now.astimezone(timezone.utc)
+        if (
+            not envelope.nonce.strip() or not envelope.message_id.strip()
+            or not isinstance(envelope.sequence, int) or isinstance(envelope.sequence, bool)
+            or envelope.sequence < 1
+        ):
+            raise ValueError("nonce, message_id, and positive sequence are required")
+        if not isinstance(heartbeat.node_id, str) or not heartbeat.node_id.strip():
+            raise ValueError("heartbeat node_id is required")
+        credential = self.credentials.get(heartbeat.node_id, envelope.key_id)
+        if credential.node_id != heartbeat.node_id:
+            raise PermissionError("credential identity does not match heartbeat node")
+        if credential.revoked:
+            raise PermissionError("node credential is revoked")
+        if credential.expires_at:
+            expiry = datetime.fromisoformat(credential.expires_at)
+            if expiry.tzinfo is None:
+                raise ValueError("node credential expiry must include timezone")
+            if expiry.astimezone(timezone.utc) <= now:
+                raise PermissionError("node credential is expired")
+        sent_at = datetime.fromisoformat(heartbeat.sent_at)
+        if sent_at.tzinfo is None:
+            raise ValueError("heartbeat timestamp must include timezone")
+        sent_at = sent_at.astimezone(timezone.utc)
+        if sent_at > now + timedelta(seconds=self.max_clock_skew_seconds):
+            raise PermissionError("heartbeat timestamp is too far in the future")
+        if sent_at < now - timedelta(seconds=self.max_age_seconds):
+            raise PermissionError("heartbeat is too old")
+        if not isinstance(heartbeat.capabilities, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in heartbeat.capabilities
+        ):
+            raise ValueError("heartbeat capabilities must be non-empty strings")
+        if not isinstance(heartbeat.health or {}, Mapping):
+            raise ValueError("heartbeat health must be an object")
+        if not isinstance(heartbeat.actual_states, tuple):
+            raise ValueError("heartbeat actual_states must be a tuple")
+        if not self.signer.verify(envelope, credential):
+            raise PermissionError("heartbeat signature verification failed")
+        self.replay_guard.accept(
+            heartbeat.node_id, envelope.nonce,
+            expires_at=now + timedelta(seconds=self.max_age_seconds),
+            now=now, message_id=envelope.message_id, sequence=envelope.sequence,
+        )
+        grouped: dict[str, tuple[ResourceState, ...]] = {}
+        for state in heartbeat.actual_states:
+            if not isinstance(state, ActualState):
+                raise ValueError("heartbeat actual state is malformed")
+            if state.scope in grouped:
+                raise ValueError("heartbeat contains duplicate actual-state scopes")
+            resources = state.resources
+            for item in resources:
+                if item.resource.metadata.get("node_id") != heartbeat.node_id:
+                    raise PermissionError("actual resource is not owned by reporting node")
+            grouped[state.scope] = resources
+        scopes = set(self.repository.list_scopes()) | set(grouped)
+        for scope in sorted(scopes):
+            self.repository.merge_actual_for_node(
+                scope, heartbeat.node_id, grouped.get(scope, ()),
+                observed_at=sent_at.isoformat(),
+            )
+        inserted = self.repository.record_node_heartbeat(
+            heartbeat.node_id, sequence=envelope.sequence,
+            sent_at=sent_at.isoformat(), capabilities=heartbeat.capabilities,
+            health=heartbeat.health or {}, now=now,
+        )
+        return HeartbeatReceipt(
+            heartbeat.node_id, envelope.sequence, True, not inserted
+        )
+
+
+class NodeHeartbeatHTTPClient:
+    """mTLS client for signed node heartbeat and actual-state observations."""
+
+    def __init__(
+        self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
+        credential: AgentCredential, sequence_store: SQLiteSequenceStore,
+        timeout_seconds: float = 10.0,
+        signer: Optional[HeartbeatEnvelopeSigner] = None,
+    ):
+        if not base_url.startswith("https://"):
+            raise ValueError("heartbeat transport requires HTTPS")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self.url = base_url.rstrip("/") + "/v1/heartbeats"
+        self.credential, self.sequence_store = credential, sequence_store
+        self.timeout_seconds, self.signer = timeout_seconds, signer or HeartbeatEnvelopeSigner()
+        self.context = ssl.create_default_context(cafile=server_ca)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(client_cert, client_key)
+
+    def send(self, heartbeat: NodeHeartbeat) -> HeartbeatReceipt:
+        envelope = self.signer.sign(
+            heartbeat, self.credential, nonce=secrets.token_urlsafe(24),
+            message_id=str(uuid.uuid4()),
+            sequence=self.sequence_store.next(heartbeat.node_id),
+        )
+        body = {
+            "heartbeat": self.signer._body(heartbeat, envelope.key_id, envelope.nonce,
+                envelope.message_id, envelope.sequence).decode(),
+            "key_id": envelope.key_id, "nonce": envelope.nonce,
+            "message_id": envelope.message_id, "sequence": envelope.sequence,
+            "signature": envelope.signature,
+        }
+        request = Request(
+            self.url, data=json.dumps(body, sort_keys=True).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        try:
+            with urlopen(request, context=self.context, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read())
+                if not result.get("accepted"):
+                    raise RemoteDeliveryError("control plane did not accept heartbeat")
+                return HeartbeatReceipt(
+                    result["node_id"], int(result["sequence"]), True,
+                    bool(result.get("duplicate")),
+                )
+        except HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:1000]
+            raise RemoteDeliveryError(f"control plane returned HTTP {exc.code}: {detail}") from exc
+        except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+            raise RemoteDeliveryError(f"heartbeat delivery failed: {exc}") from exc
+
+
+class ControlPlaneHeartbeatHTTPServer:
+    """mTLS endpoint for signed node heartbeats and observed workload state."""
+
+    def __init__(
+        self, receiver: NodeHeartbeatReceiver, *, host: str, port: int,
+        server_cert: str, server_key: str, client_ca: str,
+        max_body_bytes: int = 4 * 1024 * 1024,
+    ):
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5.0)
+
+            def do_POST(self):
+                if self.path != "/v1/heartbeats":
+                    self.send_error(404)
+                    return
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self.send_error(400)
+                    return
+                if length < 1 or length > outer.max_body_bytes:
+                    self.send_error(413 if length > outer.max_body_bytes else 400)
+                    return
+                try:
+                    body = json.loads(self.rfile.read(length))
+                    envelope = outer._envelope_from_body(body)
+                    receipt = outer.receiver.receive(envelope)
+                    self._json(200, {
+                        "node_id": receipt.node_id, "sequence": receipt.sequence,
+                        "accepted": receipt.accepted, "duplicate": receipt.duplicate,
+                    })
+                except PermissionError as exc:
+                    self._json(403, {"error": str(exc)[:1000]})
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._json(400, {"error": str(exc)[:1000]})
+                except Exception:
+                    self._json(500, {"error": "internal heartbeat receiver error"})
+
+            def _json(self, status: int, value: Mapping[str, Any]):
+                encoded = json.dumps(value, sort_keys=True).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                return
+
+        self.max_body_bytes, self.receiver = max_body_bytes, receiver
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def serve_forever(self):
+        self.server.serve_forever()
+
+    def shutdown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @staticmethod
+    def _envelope_from_body(body: Mapping[str, Any]) -> SignedHeartbeatEnvelope:
+        signed_body = json.loads(body["heartbeat"])
+        data = signed_body["heartbeat"]
+        actual_states = []
+        for state in data["actual_states"]:
+            resources = []
+            for item in state["resources"]:
+                resource = item["resource"]
+                resources.append(ResourceState(
+                    ResourceRef(
+                        resource_id=resource["resource_id"],
+                        resource_type=resource["resource_type"],
+                        provider=resource["provider"],
+                        ownership=Ownership(resource["ownership"]),
+                        metadata=resource["metadata"],
+                    ),
+                    item["spec"],
+                ))
+            actual_states.append(ActualState(
+                tuple(resources), scope=state["scope"],
+                contract_version=state["contract_version"],
+                observed_at=state["observed_at"],
+            ))
+        heartbeat = NodeHeartbeat(
+            node_id=data["node_id"], sent_at=data["sent_at"],
+            capabilities=tuple(data["capabilities"]), health=data["health"],
+            actual_states=tuple(actual_states),
+        )
+        if (
+            signed_body["key_id"] != body["key_id"]
+            or signed_body["nonce"] != body["nonce"]
+            or signed_body["message_id"] != body["message_id"]
+            or signed_body["sequence"] != body["sequence"]
+        ):
+            raise ValueError("heartbeat envelope metadata mismatch")
+        return SignedHeartbeatEnvelope(
+            heartbeat, body["key_id"], body["nonce"], body["message_id"],
+            int(body["sequence"]), body["signature"],
         )
 
 
