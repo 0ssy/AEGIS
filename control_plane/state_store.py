@@ -11,6 +11,7 @@ from typing import Any, Mapping, Optional
 
 from .agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement, AgentOperation,
+    COMMAND_SCHEMA_VERSION,
 )
 from .contracts import CONTRACT_VERSION, Ownership, ResourceRef
 from .reconciler import reconcile
@@ -480,8 +481,7 @@ class SQLiteStateRepository:
         now: Optional[datetime] = None,
     ) -> bool:
         """Persist execution evidence only when it matches a staged command."""
-        if acknowledgement.schema_version != CONTRACT_VERSION:
-            # Agent command and state contracts currently share the same version.
+        if acknowledgement.schema_version != COMMAND_SCHEMA_VERSION:
             raise ValueError("unsupported acknowledgement contract version")
         if acknowledgement.status == AcknowledgementStatus.ACCEPTED:
             raise ValueError("only terminal execution acknowledgements are persisted")
