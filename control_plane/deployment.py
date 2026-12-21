@@ -150,6 +150,13 @@ class DeploymentService:
                 "local build artifacts cannot be deployed to remote nodes until artifact distribution is implemented"
             )
         self._validate_generation(request)
+        controller_id, controller_epoch = self.current_controller()
+        if (
+            not isinstance(controller_id, str) or not controller_id.strip()
+            or not isinstance(controller_epoch, int) or isinstance(controller_epoch, bool)
+            or controller_epoch < 1
+        ):
+            raise DeploymentError("deployment requires a valid active controller identity and epoch")
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             return DeploymentResult(
@@ -174,7 +181,6 @@ class DeploymentService:
         desired_revision = self._upsert_desired(
             request.build.scope, ResourceState(resource, spec)
         )
-        controller_id, controller_epoch = self.current_controller()
         batch = self.reconciliation.plan(
             request.build.scope,
             controller_id=controller_id,
