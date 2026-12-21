@@ -10,6 +10,7 @@ from control_plane import (
 from control_plane.secure_transport import (
     HmacEnvelopeSigner,
     InMemoryCredentialProvider,
+    ReplayCacheFullError,
     ReplayGuard,
     SecureNodeAgentTransport,
     new_credential,
@@ -79,11 +80,31 @@ class TestSecureNodeAgentTransport(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.transport.receive(self.envelope())
 
-    def test_replay_guard_is_bounded(self):
+    def test_replay_guard_fails_closed_when_full(self):
         guard = ReplayGuard(max_entries=1)
-        guard.accept("node-1", "a")
-        guard.accept("node-1", "b")
+        expiry = datetime(2026, 1, 1, 0, 5, tzinfo=timezone.utc)
+        guard.accept("node-1", "a", expires_at=expiry, now=self.clock())
+        with self.assertRaises(ReplayCacheFullError):
+            guard.accept("node-1", "b", expires_at=expiry, now=self.clock())
         self.assertEqual(len(guard._seen), 1)
+
+    def test_replay_guard_prunes_only_expired_nonces(self):
+        guard = ReplayGuard(max_entries=1)
+        expired = datetime(2025, 12, 31, 23, 59, tzinfo=timezone.utc)
+        current = self.clock()
+        guard.accept("node-1", "old", expires_at=expired, now=current)
+        guard.accept(
+            "node-1", "new",
+            expires_at=current + timedelta(minutes=5),
+            now=current,
+        )
+        self.assertEqual(set(guard._seen), {("node-1", "new")})
+
+    def test_credential_repr_does_not_expose_secret(self):
+        self.assertNotIn(self.credential.secret.hex(), repr(self.credential))
+
+    def test_expiry_is_strict_at_current_time(self):
+        self.assertTrue(self.transport._expired(self.clock().isoformat()))
 
 
 if __name__ == "__main__":
