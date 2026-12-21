@@ -461,8 +461,15 @@ class AgentCommandInbox:
                 raise ValueError(f"{name} must be a non-empty string")
         if not isinstance(command.operation, AgentOperation):
             raise ValueError("operation is not allow-listed")
-        if command.workload_generation < 1 or command.controller_epoch < 1:
-            raise ValueError("workload_generation and controller_epoch must be positive")
+        if (
+            not isinstance(command.workload_generation, int)
+            or isinstance(command.workload_generation, bool)
+            or command.workload_generation < 1
+            or not isinstance(command.controller_epoch, int)
+            or isinstance(command.controller_epoch, bool)
+            or command.controller_epoch < 1
+        ):
+            raise ValueError("workload_generation and controller_epoch must be positive integers")
         issued = self._timestamp(command.issued_at, "issued_at")
         deadline = self._timestamp(command.deadline, "deadline")
         if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
