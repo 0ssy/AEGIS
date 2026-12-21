@@ -304,7 +304,7 @@ class DockerCLIAdapter:
             if (
                 not isinstance(key, str) or not self.ENV_NAME.fullmatch(key)
                 or not isinstance(value, str)
-                or any(char in value for char in ("\\x00", "\\r", "\\n"))
+                or any(char in value for char in ("\x00", "\r", "\n"))
             ):
                 raise ValueError("resolved secret environment values must be valid single-line strings")
             environment[key] = value
@@ -322,9 +322,9 @@ class DockerCLIAdapter:
                 descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-")
                 try:
                     os.fchmod(descriptor, 0o600)
-                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\\n") as handle:
+                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
                         for key, value in sorted(environment.items()):
-                            handle.write(f"{key}={value}\\n")
+                            handle.write(f"{key}={value}\n")
                 except Exception:
                     try:
                         os.close(descriptor)
