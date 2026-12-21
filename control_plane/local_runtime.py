@@ -23,7 +23,7 @@ from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
 from .state_store import SQLiteStateRepository
-
+from .secrets import SQLiteSecretStore\n
 
 class LocalRuntimeError(RuntimeError):
     """The local AEGIS runtime cannot be safely initialized or started."""
@@ -39,6 +39,7 @@ class LocalControlPlaneRuntime:
         node_id: str,
         build_roots: tuple[str, ...],
         api_token: str,
+        secret_key: Optional[str] = None,
         api_port: int = 8765,
         oci_executable: str = "docker",
         builder: Any = None,
@@ -72,6 +73,10 @@ class LocalControlPlaneRuntime:
         self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
         self.inbox = AgentCommandInbox(
             str(self.data_dir / "node-inbox.sqlite"), local_node_id=node_id
+        )
+        self.secret_store = (
+            SQLiteSecretStore(str(self.data_dir / "secrets.sqlite"), secret_key)
+            if secret_key else None
         )
         self.builder = builder or LocalOCIBuilder(
             allowed_roots=build_roots, executable=oci_executable
@@ -126,6 +131,16 @@ class LocalControlPlaneRuntime:
                 raise LocalRuntimeError("desired workload has an invalid generation")
             return generation
 
+        def resolve_secrets(scope: str, references):
+            if self.secret_store is None:
+                raise LocalRuntimeError("project secrets are not configured on this node")
+            return {
+                env_name: self.secret_store.resolve(
+                    scope, reference["secret_id"], reference["version"]
+                )
+                for env_name, reference in references.items()
+            }
+
         self.node_agent = NodeAgent(
             node_id=node_id,
             inbox=self.inbox,
@@ -133,6 +148,7 @@ class LocalControlPlaneRuntime:
             current_controller=current_controller,
             desired_generation=lambda workload_id: None,
             desired_generation_for_scope=desired_generation,
+            secret_resolver=resolve_secrets if self.secret_store is not None else None,
             acknowledgement_sink=self.repository.record_agent_acknowledgement,
             clock=clock,
         )
@@ -161,6 +177,7 @@ class LocalControlPlaneRuntime:
             repository=self.repository,
             deployment_service=self.deployment_service,
             bearer_token=api_token,
+            secret_store=self.secret_store,
             host="127.0.0.1",
             port=api_port,
         )
@@ -270,6 +287,8 @@ class LocalControlPlaneRuntime:
                 )
             self.api.server_close()
             self.inbox.close()
+            if self.secret_store is not None:
+                self.secret_store.close()
             self.scheduler.close()
             self.build_repository.close()
             self.repository.close()
