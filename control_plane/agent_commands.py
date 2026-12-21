@@ -216,6 +216,7 @@ class AgentCommandInbox:
                     status=AcknowledgementStatus(existing["status"]),
                     acknowledged_at=existing["acknowledged_at"],
                     detail=existing["ack_detail"],
+                    correlation_id=existing["correlation_id"],
                 )
 
             deadline = self._timestamp(command.deadline, "deadline")
@@ -331,6 +332,7 @@ class AgentCommandInbox:
         status: AcknowledgementStatus = AcknowledgementStatus.ACCEPTED,
         acknowledged_at: Optional[str] = None,
         detail: Optional[str] = None,
+        correlation_id: Optional[str] = None,
     ) -> CommandAcceptance:
         acknowledgement = AgentCommandAcknowledgement(
             command_id=command.command_id,
@@ -340,7 +342,7 @@ class AgentCommandInbox:
             controller_epoch=command.controller_epoch,
             status=status,
             acknowledged_at=acknowledged_at or accepted_at,
-            correlation_id=command.correlation_id,
+            correlation_id=correlation_id or command.correlation_id,
             detail=detail or (
                 "durably accepted; execution has not started"
                 if status == AcknowledgementStatus.ACCEPTED else None
@@ -451,9 +453,6 @@ class AgentCommandInbox:
             "controller_id": command.controller_id,
             "controller_epoch": command.controller_epoch,
             "idempotency_key": command.idempotency_key,
-            "correlation_id": command.correlation_id,
-            "issued_at": command.issued_at,
-            "deadline": command.deadline,
             "payload": dict(command.payload),
         }
         encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
