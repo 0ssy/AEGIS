@@ -65,35 +65,88 @@ class DeploymentRequest:
         ):
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
-            "env", "cpu_millis", "memory_mb", "restart_policy", "working_directory",
+            "env", "cpu_millis", "memory_mb", "restart_policy",
+            "working_directory", "network_mode", "ports",
         }
-        if not set(self.config).issubset(allowed):
+        config = dict(self.config)
+        if not set(config).issubset(allowed):
             raise ValueError("config contains unsupported fields")
-        if "env" in self.config and (
-            not isinstance(self.config["env"], Mapping)
+        if "env" in config and (
+            not isinstance(config["env"], Mapping)
             or any(
                 not isinstance(key, str) or not isinstance(value, str)
-                for key, value in self.config["env"].items()
+                for key, value in config["env"].items()
             )
         ):
             raise ValueError("config.env must map strings to strings")
         for key in ("cpu_millis", "memory_mb"):
-            if key in self.config and (
-                not isinstance(self.config[key], int)
-                or isinstance(self.config[key], bool)
-                or self.config[key] < 1
+            if key in config and (
+                not isinstance(config[key], int)
+                or isinstance(config[key], bool)
+                or config[key] < 1
             ):
                 raise ValueError(f"config.{key} must be a positive integer")
-        if "restart_policy" in self.config and (
-            not isinstance(self.config["restart_policy"], str)
-            or self.config["restart_policy"] not in {"never", "on-failure", "always"}
+        if "restart_policy" in config and (
+            not isinstance(config["restart_policy"], str)
+            or config["restart_policy"] not in {"never", "on-failure", "always"}
         ):
             raise ValueError("config.restart_policy is not allow-listed")
-        if "working_directory" in self.config and (
-            not isinstance(self.config["working_directory"], str)
-            or not self.config["working_directory"].startswith("/")
+        if "working_directory" in config and (
+            not isinstance(config["working_directory"], str)
+            or not config["working_directory"].startswith("/")
+            or ".." in config["working_directory"].split("/")
         ):
-            raise ValueError("config.working_directory must be an absolute path")
+            raise ValueError("config.working_directory must be an absolute normalized path")
+        network_mode = config.get("network_mode", "isolated")
+        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
+            raise ValueError("config.network_mode must be isolated or project")
+        ports = config.get("ports", [])
+        if not isinstance(ports, (list, tuple)) or len(ports) > 32:
+            raise ValueError("config.ports must be a list of at most 32 port mappings")
+        normalized_ports = []
+        used_host_ports = set()
+        for item in ports:
+            if not isinstance(item, Mapping) or not set(item).issubset(
+                {"container_port", "host_port", "protocol"}
+            ) or not {"container_port", "host_port"}.issubset(item):
+                raise ValueError("each config.ports item requires container_port and host_port")
+            container_port = item["container_port"]
+            host_port = item["host_port"]
+            protocol = item.get("protocol", "tcp")
+            for field_name, value in (
+                ("container_port", container_port), ("host_port", host_port)
+            ):
+                if (
+                    not isinstance(value, int) or isinstance(value, bool)
+                    or not 1 <= value <= 65535
+                ):
+                    raise ValueError(f"config.ports {field_name} must be between 1 and 65535")
+            if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
+                raise ValueError("config.ports protocol must be tcp or udp")
+            host_identity = (host_port, protocol)
+            if host_identity in used_host_ports:
+                raise ValueError("config.ports contains a duplicate host port/protocol mapping")
+            used_host_ports.add(host_identity)
+            normalized_ports.append({
+                "container_port": container_port,
+                "host_port": host_port,
+                "protocol": protocol,
+            })
+        if normalized_ports and network_mode != "project":
+            raise ValueError("config.ports requires network_mode=project")
+        # Persist explicit defaults so desired and observed runtime specs compare
+        # deterministically during reconciliation.
+        normalized = {
+            "cpu_millis": config.get("cpu_millis", 1000),
+            "memory_mb": config.get("memory_mb", 512),
+            "restart_policy": config.get("restart_policy", "never"),
+            "env": dict(config.get("env", {})),
+            "network_mode": network_mode,
+            "ports": normalized_ports,
+        }
+        if "working_directory" in config:
+            normalized["working_directory"] = config["working_directory"]
+        object.__setattr__(self, "config", normalized)
 
 
 @dataclass(frozen=True)
