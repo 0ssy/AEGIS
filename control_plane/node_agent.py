@@ -414,10 +414,19 @@ class NodeAgentService:
         on_error: Optional[Callable[[str, Exception], None]] = None,
         max_retry_seconds: float = 60.0,
     ):
-        if poll_interval_seconds <= 0 or heartbeat_interval_seconds <= 0:
-            raise ValueError("poll and heartbeat intervals must be positive")
-        if max_retry_seconds <= 0:
-            raise ValueError("max_retry_seconds must be positive")
+        intervals = (poll_interval_seconds, heartbeat_interval_seconds, max_retry_seconds)
+        if any(
+            not isinstance(value, (int, float)) or isinstance(value, bool)
+            or not math.isfinite(value) or value <= 0
+            for value in intervals
+        ):
+            raise ValueError("poll, heartbeat, and retry intervals must be finite and positive")
+        if not callable(heartbeat_sink) or not callable(monotonic):
+            raise ValueError("heartbeat_sink and monotonic must be callable")
+        if health_provider is not None and not callable(health_provider):
+            raise ValueError("health_provider must be callable")
+        if on_error is not None and not callable(on_error):
+            raise ValueError("on_error must be callable")
         if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         if not isinstance(capabilities, tuple) or any(
