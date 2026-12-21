@@ -591,7 +591,7 @@ class AgentCommandInbox:
     @staticmethod
     def _validate_payload(operation: AgentOperation, payload: Mapping[str, Any]) -> None:
         if operation == AgentOperation.START_WORKLOAD:
-            allowed = {"artifact_id", "runtime", "config", "scope"}
+            allowed = {"artifact_id", "runtime", "config", "scope", "readiness_probe"}
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
                 raise ValueError("START_WORKLOAD requires artifact_id and runtime; only config is optional")
@@ -605,6 +605,8 @@ class AgentCommandInbox:
                 not isinstance(payload["scope"], str) or not payload["scope"].strip()
             ):
                 raise ValueError("scope must be a non-empty string")
+            if "readiness_probe" in payload and payload["readiness_probe"] != "oci_healthcheck":
+                raise ValueError("readiness_probe must be the allow-listed oci_healthcheck type")
             if "config" in payload:
                 config = payload["config"]
                 if not isinstance(config, Mapping):
