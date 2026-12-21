@@ -1,6 +1,13 @@
 """AEGIS modular-monolith control plane."""
 
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
+from .artifacts import (
+    ArtifactError, ArtifactManifest, ArtifactNotFoundError,
+    ArtifactStore, OCIImageExporter, OCIImageLoader,
+)
+from .artifact_transport import (
+    ArtifactHTTPClient, ArtifactHTTPServer, ArtifactTransportError,
+)
 from .deployment import (
     DeploymentConflictError, DeploymentError, DeploymentRequest,
     DeploymentResult, DeploymentService, DeploymentStatus,
@@ -73,6 +80,9 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "ArtifactError", "ArtifactManifest", "ArtifactNotFoundError",
+    "ArtifactStore", "OCIImageExporter", "OCIImageLoader",
+    "ArtifactHTTPClient", "ArtifactHTTPServer", "ArtifactTransportError",
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
     "LocalControlPlaneRuntime", "LocalRuntimeError",
