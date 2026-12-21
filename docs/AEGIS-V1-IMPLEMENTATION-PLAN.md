@@ -152,10 +152,10 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 ## Current engineering gate
 
-- PR #14 contains the first control-plane integration and persistence hardening increment. Its code was validated by GitHub Actions with 159 passing tests before documentation-only follow-up commits.
-- PR #15 adds durable command contracts and is the base for the local execution increment.
-- The local node-agent execution branch adds the Docker CLI adapter, execution-time fence and generation checks, runtime ownership checks, and regression coverage. GitHub Actions passed 188 tests at commit `4f5e74aa80f1e440118f53aee086d26a87a23cd7`; subsequent changes are documentation-only and must be revalidated before merge.
-- All increments remain unmerged until their full stacked PR checks pass and the integration order is reviewed.
+- The control-plane package integration, scheduler fencing, persistent node registry, and replay-protection foundation were merged into main through PR #14 after successful CI (159 tests).
+- The command contract and local node-agent execution increments are consolidated in PR #17 directly against main, avoiding stacked-branch dependencies.
+- The source execution branch passed 188 tests; the rebased integrated PR head is undergoing its own full CI run.
+- Production remote transport, multi-process execution claims, persistent desired/actual workload reconciliation, build/deploy workflows, networking, storage, identity, provider integrations, and managed hosting remain incomplete and are tracked in the milestones above.
 
 ## Definition of done for a capability
 
