@@ -43,7 +43,9 @@ The caller must obtain the current controller identity and epoch from the truste
 
 ## Acknowledgements
 
-`AgentCommandAcknowledgement` provides a versioned shape for command acceptance and later execution outcomes. This increment emits `ACCEPTED` only. The other statuses are contract values, not evidence that an executor exists.
+`AgentCommandAcknowledgement` provides a versioned shape for acceptance and terminal execution outcomes. The inbox records `ACCEPTED` when it commits a command and exposes a durable `acknowledge()` transition for `SUCCEEDED`, `FAILED`, or `REJECTED`. Acknowledgements must match the accepted command's node, workload, generation, controller epoch, and correlation ID. Exact terminal retries are idempotent; conflicting terminal outcomes are rejected. Terminal commands no longer consume pending-inbox capacity.
+
+The acknowledgement transition is an agent-facing persistence contract, not an executor. No component in this increment performs workload operations or independently proves that a reported outcome is true.
 
 ## Explicit non-goals
 
@@ -52,7 +54,8 @@ This increment does not implement:
 - A network listener, TLS/mTLS, or remote message delivery.
 - Agent installation, daemon lifecycle, credential issuance, or key rotation.
 - Workload execution, container runtime integration, process supervision, or artifact retrieval.
-- Durable execution/acknowledgement transitions or retry scheduling.
+- An executor that performs workload operations or independently verifies reported outcomes.
+- Retry scheduling and delivery guarantees across a network.
 - A distributed consensus protocol or multi-controller failover.
 
 Those capabilities must be implemented as separate, tested layers. In particular, an executor must revalidate command generation and fencing at execution time; acceptance alone must never grant indefinite authority to run.
