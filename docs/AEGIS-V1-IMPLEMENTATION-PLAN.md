@@ -178,6 +178,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 - Node-agent execution now carries project scope through reconciliation, generation validation, and OCI container identity. This closes a cross-project collision where two workloads with the same ID and generation on one node could otherwise resolve to the same container. Legacy unscoped runtime calls remain available for compatibility.
 
+- A single-node runtime bootstrap now composes the persistent local control plane, Docker-compatible build/runtime adapters, node agent, fenced reconciliation loop, actual-state heartbeat ingestion, and loopback HTTP API. It is executable via `python -m control_plane.server`. This is a local development/runtime foundation, not cluster HA, public operator access, or a packaged OS service.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
