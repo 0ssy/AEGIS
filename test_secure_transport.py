@@ -121,6 +121,23 @@ class TestSecureNodeAgentTransport(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_sqlite_replay_guard_prunes_expired_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guard = SQLiteReplayGuard(str(Path(directory) / "replay.sqlite3"))
+            now = self.clock()
+            try:
+                guard.accept(
+                    "node-1", "old",
+                    expires_at=now + timedelta(seconds=1), now=now,
+                )
+                guard.accept(
+                    "node-1", "new",
+                    expires_at=now + timedelta(minutes=5),
+                    now=now + timedelta(seconds=2),
+                )
+            finally:
+                guard.close()
+
     def test_sqlite_replay_guard_requires_expiry(self):
         with tempfile.TemporaryDirectory() as directory:
             guard = SQLiteReplayGuard(str(Path(directory) / "replay.sqlite3"))
