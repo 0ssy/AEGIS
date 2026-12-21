@@ -14,8 +14,7 @@ from control_plane.agent_commands import AgentCommand, AgentCommandAcknowledgeme
 from control_plane.node_agent import NodeAgent
 from control_plane.outbox import OutboxDispatcher
 from control_plane.contracts import Ownership, ResourceRef
-from control_plane.state import DesiredState, ResourceState
-from control_plane.state import DesiredState
+from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.remote_agent_transport import (
     AcknowledgementEnvelopeSigner, CommandEnvelopeSigner,
