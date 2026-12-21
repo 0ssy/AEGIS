@@ -1,0 +1,43 @@
+# Policy-Governed Reconciliation
+
+Status: implemented as a local planning and enqueue layer that connects persisted state, deterministic drift classification, and node-local command inboxes. It does not run as a background controller loop.
+
+## Flow
+
+1. Load desired state, actual state, and both revisions from one SQLite snapshot.
+2. Classify drift using the deterministic, non-mutating reconciler.
+3. Produce a decision for each resource.
+4. Keep external resources observation-only.
+5. Require an explicit policy callback to authorize every mutating operation, including operations against AEGIS-owned resources. Policy exceptions fail closed.
+6. Build only allow-listed AgentCommand values. The planner cannot create shell commands or arbitrary runtime payloads.
+7. Before enqueue, verify the state revisions and controller fence have not changed.
+8. Persist the command in the target node's inbox. The NodeAgent rechecks the controller fence, deadline, and workload generation before runtime execution.
+
+## Current workload decisions
+
+- MISSING: start the desired generation when the immutable OCI artifact, runtime, generation, target node, and policy authorization are present.
+- CHANGED: start a new generation only when desired generation is strictly greater than actual generation. A changed spec without a generation increment is blocked.
+- UNEXPECTED: propose stopping the observed generation only for AEGIS-managed or explicitly policy-authorized adopted resources. The agent refuses to stop the current or a newer desired generation.
+- EXTERNAL: observation only.
+- IN_SYNC: no action.
+
+A changed workload starts as a new generation. This is not yet a complete rollout controller: health verification, traffic shifting, rollback, and old-generation cleanup after successful rollout remain future work.
+
+## Idempotency and stale-state protection
+
+Command IDs and correlation IDs are deterministic for a given scope, state revision pair, resource identity, operation, and generation. Inbox fingerprints cover command identity and operation content, not refreshed delivery timestamps or trace IDs, so a retry can safely refresh its delivery deadline while returning the original persisted acknowledgement.
+
+The enqueue stage rejects a batch if either state revision has changed since planning. The node agent performs another generation and controller-fence check at execution time. These checks reduce stale-action risk but do not replace a future cross-database transactional outbox or distributed delivery protocol.
+
+## Policy contract
+
+The controller accepts an explicit callback with the resource, requested operation, and drift category. The default policy denies all mutations. A policy must return the boolean value true to authorize; false, non-boolean results, or exceptions deny the action.
+
+## Current limitations
+
+- No periodic background reconciliation loop or leader-elected controller service.
+- Enqueue is local to node inboxes; no authenticated remote delivery.
+- No cross-process inbox claims or lease-based recovery of in-flight commands.
+- No full rollout, health gate, rollback, or cleanup workflow.
+- No multi-host consensus or distributed transactional outbox.
+- Provider capabilities, authorization policy storage, and audit event persistence still require production implementations.
