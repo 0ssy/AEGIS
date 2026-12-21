@@ -133,6 +133,9 @@ class AgentCommandInbox:
                 operation TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
                 accepted_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACCEPTED',
+                acknowledged_at TEXT,
+                ack_detail TEXT,
                 UNIQUE(node_id, idempotency_key)
             );
             CREATE INDEX IF NOT EXISTS idx_agent_command_node
@@ -225,9 +228,61 @@ class AgentCommandInbox:
         result["payload"] = json.loads(result.pop("payload_json"))
         return result
 
+    def acknowledge(self, acknowledgement: AgentCommandAcknowledgement) -> bool:
+        """Persist a terminal execution outcome; return False for an exact retry."""
+        if acknowledgement.schema_version != COMMAND_SCHEMA_VERSION:
+            raise ValueError("unsupported acknowledgement schema version")
+        if acknowledgement.status == AcknowledgementStatus.ACCEPTED:
+            raise ValueError("acceptance is recorded by accept(), not acknowledge()")
+        if not isinstance(acknowledgement.status, AcknowledgementStatus):
+            raise ValueError("acknowledgement status is not allow-listed")
+        if acknowledgement.node_id != self.local_node_id:
+            raise PermissionError("acknowledgement is addressed to a different node")
+        if not acknowledgement.command_id.strip():
+            raise ValueError("command_id is required")
+        stamp = self._timestamp(acknowledgement.acknowledged_at, "acknowledged_at")
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            row = self.connection.execute(
+                "SELECT * FROM agent_command WHERE command_id = ?",
+                (acknowledgement.command_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("acknowledgement references an unknown command")
+            expected = (
+                row["node_id"], row["workload_id"], int(row["workload_generation"]),
+                int(row["controller_epoch"]),
+            )
+            received = (
+                acknowledgement.node_id, acknowledgement.workload_id,
+                acknowledgement.workload_generation, acknowledgement.controller_epoch,
+            )
+            if expected != received:
+                raise PermissionError("acknowledgement identity does not match the accepted command")
+            if row["status"] != AcknowledgementStatus.ACCEPTED.value:
+                same = (
+                    row["status"] == acknowledgement.status.value
+                    and row["acknowledged_at"] == stamp.isoformat()
+                    and row["ack_detail"] == acknowledgement.detail
+                )
+                if same:
+                    self.connection.execute("COMMIT")
+                    return False
+                raise ValueError("command already has a different terminal acknowledgement")
+            self.connection.execute(
+                "UPDATE agent_command SET status = ?, acknowledged_at = ?, ack_detail = ? WHERE command_id = ?",
+                (acknowledgement.status.value, stamp.isoformat(), acknowledgement.detail,
+                 acknowledgement.command_id),
+            )
+            self.connection.execute("COMMIT")
+            return True
+        except Exception:
+            self.connection.execute("ROLLBACK")
+            raise
+
     def pending(self) -> tuple[dict[str, Any], ...]:
         rows = self.connection.execute(
-            "SELECT command_id FROM agent_command WHERE node_id = ? ORDER BY accepted_at, command_id",
+            "SELECT command_id FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED' ORDER BY accepted_at, command_id",
             (self.local_node_id,),
         ).fetchall()
         return tuple(item for row in rows if (item := self.get(row["command_id"])) is not None)
