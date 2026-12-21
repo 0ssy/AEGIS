@@ -151,7 +151,7 @@ class TestNodeAgent(unittest.TestCase):
             node_id="node-a",inbox=self.inbox,runtime=self.runtime,
             current_controller=lambda:("controller-a",4),
             desired_generation=lambda workload:3,
-            secret_resolver=lambda scope,refs:{"DB_PASSWORD":"first\\nsecond"},
+            secret_resolver=lambda scope,refs:{"DB_PASSWORD":"first\nsecond"},
             clock=lambda:NOW,
         )
         result=agent.run_once()
