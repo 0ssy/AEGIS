@@ -64,7 +64,10 @@ class SQLiteControllerFenceStore:
     ) -> None:
         current = self._now(now)
         until = self._parse(lease_until)
-        if not controller_id.strip() or epoch < 1:
+        if (
+            not isinstance(controller_id, str) or not controller_id.strip()
+            or not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1
+        ):
             raise ValueError("controller identity and positive epoch are required")
         if until <= current:
             raise PermissionError("controller lease has expired")
@@ -272,6 +275,15 @@ class NodeCommandReceiver:
         now = self._now()
         if command.target_node_id != self.node_id:
             raise PermissionError("command targets a different node")
+        if (
+            not isinstance(command.controller_epoch, int)
+            or isinstance(command.controller_epoch, bool)
+            or command.controller_epoch < 1
+            or not isinstance(command.workload_generation, int)
+            or isinstance(command.workload_generation, bool)
+            or command.workload_generation < 1
+        ):
+            raise ValueError("command generations must be positive integers")
         if (
             not envelope.nonce.strip() or not envelope.message_id.strip()
             or not isinstance(envelope.sequence, int)
@@ -565,7 +577,10 @@ class RemoteNodeInbox:
         current = now or self.clock()
         if current.tzinfo is None:
             raise ValueError("remote inbox clock must be timezone-aware")
-        if datetime.fromisoformat(lease_until) <= current.astimezone(timezone.utc):
+        parsed_lease = datetime.fromisoformat(lease_until)
+        if parsed_lease.tzinfo is None:
+            raise ValueError("controller lease expiry must include a timezone")
+        if parsed_lease.astimezone(timezone.utc) <= current.astimezone(timezone.utc):
             raise PermissionError("controller lease has expired")
         envelope = self.signer.sign(
             command, self.credential,
