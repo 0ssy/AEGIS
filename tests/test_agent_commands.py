@@ -139,6 +139,9 @@ class TestAgentCommandInbox(unittest.TestCase):
         )
         self.assertTrue(self.inbox.acknowledge(ack))
         self.assertFalse(self.inbox.acknowledge(ack))
+        retry = self.accept(command)
+        self.assertTrue(retry.duplicate)
+        self.assertEqual(retry.acknowledgement.status, AcknowledgementStatus.SUCCEEDED)
         self.assertEqual(self.inbox.pending(), ())
         next_command = self.command(
             command_id="command-2", idempotency_key="idem-2",
