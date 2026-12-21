@@ -12,7 +12,7 @@ from control_plane import (
 )
 from control_plane.node_agent import NodeAgent
 from control_plane.reconciliation_controller import ReconciliationController
-from control_plane.state import DesiredState, ResourceState
+from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.contracts import Ownership, ResourceRef
 
@@ -149,6 +149,21 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
     def test_remote_target_is_rejected_before_local_build(self):
         with self.assertRaisesRegex(DeploymentError,"remote nodes"):
             self.service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls,[])
+
+    def test_deployment_generation_must_exceed_observed_only_generation(self):
+        resource = ResourceRef(
+            "web","workload","local",Ownership.AEGIS,{"node_id":"node-a"}
+        )
+        self.state_repository.record_actual(ActualState(
+            resources=(ResourceState(resource,{
+                "generation":3,"runtime":"oci","artifact_id":IMAGE_ID,
+                "config":{"cpu_millis":500,"memory_mb":256},
+            }),),
+            scope="project-a",observed_at=NOW.isoformat(),
+        ))
+        with self.assertRaisesRegex(DeploymentConflictError,"observed generation"):
+            self.service.deploy(self.request(generation=3))
         self.assertEqual(self.runner.calls,[])
 
     def test_workload_id_collision_with_other_resource_type_is_rejected(self):
