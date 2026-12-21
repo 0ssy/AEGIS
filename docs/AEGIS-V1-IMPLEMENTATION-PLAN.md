@@ -57,7 +57,7 @@ Registration does not imply adoption. Adoption does not imply unlimited control.
 | Controlled remediation | approval controller, allow-listed execution, audit checks | Implemented foundation |
 | Control-plane composition | `control_plane/orchestrator.py` and lifecycle events | Implemented foundation |
 | Trace and idempotency context | versioned contracts in PR #1 | Implemented in feature branch |
-| Desired/actual state | state envelopes and non-mutating drift reconciler in PR #2 | Implemented in feature branch |
+| Desired/actual state | versioned state envelopes, deterministic non-mutating drift reconciler, transactional SQLite snapshots, independent revisions, optimistic concurrency, and restart persistence | Implemented local persistence foundation; authoritative scheduler/deployment integration and periodic command-producing reconciliation remain planned |
 | Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, development credentials, replay protection, durable versioned command inbox, and persisted acknowledgements | Implemented local foundation; production key management, mTLS, daemon lifecycle, and network transport remain planned |
 | Workload runtime and local execution | durable command inbox, execution-time controller/generation checks, single-worker NodeAgent, and hardened Docker CLI adapter for preloaded immutable OCI image IDs | Implemented local execution foundation; daemon, remote delivery, cross-process claims, artifact distribution, and production lifecycle management remain planned |
 | Scheduling and multi-node orchestration | deterministic capability-aware placement, in-memory per-node workload state, and SQLite controller/workload leases with fencing | Implemented local foundation; durable workload reconciliation and multi-host failover remain planned |
@@ -91,7 +91,7 @@ Acceptance evidence:
 
 ### M3 — Distributed orchestration
 
-Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, and failure detection have local foundations. Still required: durable desired/actual workload state, cross-process command claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
+Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, failure detection, and transactional desired/actual snapshots now have local foundations. Still required: make the state repository authoritative for scheduler and deployment workflows, add periodic drift reconciliation that emits fenced commands, implement cross-process command claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
 
 ### M4 — Workload, network, and storage runtime
 
@@ -153,7 +153,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 ## Current engineering gate
 
 - The control-plane package integration, scheduler fencing, persistent node registry, and replay-protection foundation were merged into main through PR #14 after successful CI (159 tests).
-- The command contract and local node-agent execution increments are consolidated in PR #17 directly against main, avoiding stacked-branch dependencies.
+- The command contract and local node-agent execution increments were consolidated in PR #17 and merged directly into main after 188 tests passed.
+- The durable desired/actual state repository is being developed as the next integration increment; it must pass the complete regression suite before merge.
 - The source execution branch passed 188 tests; the rebased integrated PR head is undergoing its own full CI run.
 - Production remote transport, multi-process execution claims, persistent desired/actual workload reconciliation, build/deploy workflows, networking, storage, identity, provider integrations, and managed hosting remain incomplete and are tracked in the milestones above.
 
