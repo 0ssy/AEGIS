@@ -59,6 +59,28 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             self.assertEqual(response.status,200)
             self.assertIn(b'"status":"ok"',response.read())
 
+    def test_two_local_runtimes_cannot_share_one_controller_identity(self):
+        self.runtime.start()
+        second=LocalControlPlaneRuntime(
+            data_dir=str(self.root/"state"),
+            node_id="node-local",
+            build_roots=(str(self.root),),
+            api_token="test-token-"+"x"*40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+        )
+        try:
+            self.assertNotEqual(self.runtime.controller_id,second.controller_id)
+            with self.assertRaises(Exception):
+                second.start()
+        finally:
+            second.close()
+        self.assertEqual(
+            self.runtime.reconciliation_service.current_lease()[0],
+            self.runtime.controller_id,
+        )
+
     def test_scope_aware_generation_resolver_reads_only_requested_project(self):
         self.runtime.start()
         for scope,generation in (("project-a",2),("project-b",7)):
