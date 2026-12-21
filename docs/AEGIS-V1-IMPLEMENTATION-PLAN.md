@@ -176,6 +176,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 - The local HTTP API now has a Python CLI client for health, scope listing, state inspection, and deployment submission. Unencrypted connections are loopback-only; bearer tokens are sourced from the environment, not process arguments. The client does not yet provide a packaged executable or a production control-plane bootstrap.
 
+- Node-agent execution now carries project scope through reconciliation, generation validation, and OCI container identity. This closes a cross-project collision where two workloads with the same ID and generation on one node could otherwise resolve to the same container. Legacy unscoped runtime calls remain available for compatibility.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
