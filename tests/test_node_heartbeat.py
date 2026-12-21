@@ -95,19 +95,19 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
 
     def test_heartbeat_sequence_and_timestamp_must_advance_monotonically(self):
         self.assertTrue(self.repository.record_node_heartbeat(
-            "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW
+            "node-a",sequence=2,sent_at=NOW.isoformat(),now=NOW
         ))
         self.assertFalse(self.repository.record_node_heartbeat(
             "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW
         ))
         with self.assertRaisesRegex(ValueError,"timestamp did not advance"):
             self.repository.record_node_heartbeat(
-                "node-a",sequence=2,
+                "node-a",sequence=3,
                 sent_at=(NOW-timedelta(seconds=1)).isoformat(),now=NOW,
             )
         with self.assertRaisesRegex(ValueError,"stale heartbeat sequence"):
             self.repository.record_node_heartbeat(
-                "node-a",sequence=0,sent_at=NOW.isoformat(),now=NOW,
+                "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW,
             )
 
     def test_heartbeat_cannot_report_another_nodes_workload(self):
