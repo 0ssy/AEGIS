@@ -1,0 +1,261 @@
+"""Authenticated loopback HTTP API for the AEGIS local control plane.
+
+The API intentionally binds only to loopback: bearer tokens and deployment
+configuration must not traverse an unencrypted network connection. Remote
+operators should use the separately authenticated mTLS agent transport.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+import hmac
+import ipaddress
+import json
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Mapping
+from urllib.parse import unquote, urlsplit
+
+from .builds import BuildRequest
+from .deployment import (
+    DeploymentConflictError, DeploymentError, DeploymentRequest,
+    DeploymentService, DeploymentStatus,
+)
+from .state_store import SQLiteStateRepository
+
+
+class APIError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if is_dataclass(value):
+        return {key: _json_value(item) for key, item in asdict(value).items()}
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def _resource_state(item, *, redact_secrets: bool = True) -> dict[str, Any]:
+    spec = dict(item.spec)
+    config = spec.get("config")
+    if redact_secrets and isinstance(config, Mapping) and "env" in config:
+        config = dict(config)
+        env = config.get("env")
+        if isinstance(env, Mapping):
+            config["env"] = {str(key): "<redacted>" for key in env}
+        spec["config"] = config
+    return {
+        "resource": {
+            "resource_id": item.resource.resource_id,
+            "resource_type": item.resource.resource_type,
+            "provider": item.resource.provider,
+            "ownership": item.resource.ownership.value,
+            "metadata": dict(item.resource.metadata),
+        },
+        "spec": spec,
+    }
+
+
+class AegisHTTPAPI:
+    """Small, authenticated local API over the existing control-plane services."""
+
+    def __init__(
+        self,
+        *,
+        repository: SQLiteStateRepository,
+        deployment_service: DeploymentService,
+        bearer_token: str,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        max_body_bytes: int = 64 * 1024,
+    ):
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ValueError("API host must be a loopback IP address") from exc
+        if not address.is_loopback:
+            raise ValueError("unencrypted local API may bind only to a loopback address")
+        if not isinstance(bearer_token, str) or len(bearer_token) < 32:
+            raise ValueError("bearer_token must contain at least 32 characters")
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
+            raise ValueError("port must be an integer between 0 and 65535")
+        if not isinstance(max_body_bytes, int) or isinstance(max_body_bytes, bool) or max_body_bytes < 1024:
+            raise ValueError("max_body_bytes must be at least 1024")
+        self.repository = repository
+        self.deployment_service = deployment_service
+        self._token = bearer_token
+        self.max_body_bytes = max_body_bytes
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "AEGIS-Control-Plane"
+            sys_version = ""
+
+            def log_message(self, fmt, *args):
+                # Avoid writing request headers, tokens, or deployment payloads.
+                return
+
+            def _send(self, status: int, body: Mapping[str, Any]) -> None:
+                encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def _authorized(self) -> bool:
+                header = self.headers.get("Authorization", "")
+                prefix = "Bearer "
+                if not header.startswith(prefix):
+                    return False
+                supplied = header[len(prefix):]
+                return hmac.compare_digest(
+                    supplied.encode("utf-8"), api._token.encode("utf-8")
+                )
+
+            def _body(self) -> Mapping[str, Any]:
+                raw_length = self.headers.get("Content-Length")
+                if raw_length is None or not raw_length.isdigit():
+                    raise APIError(411, "Content-Length is required")
+                length = int(raw_length)
+                if length < 1 or length > api.max_body_bytes:
+                    raise APIError(413, "request body is empty or exceeds the configured limit")
+                if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                    raise APIError(415, "Content-Type must be application/json")
+                try:
+                    value = json.loads(self.rfile.read(length))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise APIError(400, "request body must be valid JSON") from exc
+                if not isinstance(value, dict):
+                    raise APIError(400, "request body must be a JSON object")
+                return value
+
+            def _dispatch(self, method: str) -> None:
+                path = urlsplit(self.path).path
+                if method == "GET" and path == "/healthz":
+                    self._send(200, {"status": "ok", "service": "aegis-control-plane"})
+                    return
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                try:
+                    if method == "GET" and path == "/v1/scopes":
+                        self._send(200, {"scopes": list(api.repository.list_scopes())})
+                        return
+                    if method == "GET" and path.startswith("/v1/scopes/"):
+                        scope = unquote(path[len("/v1/scopes/"):])
+                        if not scope or "/" in scope or scope in {".", ".."}:
+                            raise APIError(400, "scope path is invalid")
+                        snapshot = api.repository.load_snapshot(scope)
+                        drift = api.repository.reconcile(scope)
+                        self._send(200, {
+                            "scope": scope,
+                            "revision": _json_value(snapshot.revision),
+                            "desired": [_resource_state(item) for item in snapshot.desired.resources],
+                            "actual": [_resource_state(item) for item in snapshot.actual.resources],
+                            "drift": [_json_value(item) for item in drift],
+                        })
+                        return
+                    if method == "POST" and path == "/v1/deployments":
+                        payload = self._body()
+                        allowed = {
+                            "scope", "context_path", "dockerfile", "build_id",
+                            "workload_id", "node_id", "generation", "config",
+                            "readiness_probe",
+                        }
+                        unknown = set(payload) - allowed
+                        if unknown:
+                            raise APIError(400, "unsupported request fields: " + ", ".join(sorted(unknown)))
+                        # Environment values are secrets in many applications. Until
+                        # a dedicated secret-reference store exists, the HTTP API
+                        # does not accept plaintext env values.
+                        config = payload.get("config", {})
+                        if not isinstance(config, dict):
+                            raise APIError(400, "config must be a JSON object")
+                        if "env" in config:
+                            raise APIError(400, "plaintext environment variables are disabled; use a secret-reference integration")
+                        try:
+                            build = BuildRequest(
+                                scope=payload["scope"],
+                                context_path=payload["context_path"],
+                                dockerfile=payload.get("dockerfile", "Dockerfile"),
+                                build_id=payload.get("build_id", ""),
+                            )
+                            request = DeploymentRequest(
+                                build=build,
+                                workload_id=payload["workload_id"],
+                                node_id=payload["node_id"],
+                                generation=payload["generation"],
+                                config=config,
+                                readiness_probe=payload.get("readiness_probe"),
+                            )
+                        except KeyError as exc:
+                            raise APIError(400, "missing required field: " + str(exc.args[0])) from exc
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        result = api.deployment_service.deploy(request)
+                        status = {
+                            DeploymentStatus.DISPATCHED: 202,
+                            DeploymentStatus.DISPATCH_PENDING: 202,
+                            DeploymentStatus.NOOP: 200,
+                            DeploymentStatus.POLICY_BLOCKED: 403,
+                            DeploymentStatus.BUILD_FAILED: 422,
+                        }[result.status]
+                        self._send(status, {
+                            "status": result.status.value,
+                            "build": _json_value(result.build),
+                            "desired_revision": result.desired_revision,
+                            "decision": _json_value(result.decision),
+                            "deliveries": _json_value(result.deliveries),
+                            "reason": result.reason,
+                        })
+                        return
+                    self._send(404, {"error": "route not found"})
+                except APIError as exc:
+                    self._send(exc.status, {"error": str(exc)})
+                except DeploymentConflictError as exc:
+                    self._send(409, {"error": str(exc)})
+                except DeploymentError as exc:
+                    self._send(422, {"error": str(exc)})
+                except Exception:
+                    # Do not leak filesystem paths, subprocess output, or secrets.
+                    self._send(500, {"error": "internal control-plane error"})
+
+            def do_GET(self):
+                self._dispatch("GET")
+
+            def do_POST(self):
+                self._dispatch("POST")
+
+            def do_PUT(self):
+                self._send(405, {"error": "method not allowed"})
+
+            def do_DELETE(self):
+                self._send(405, {"error": "method not allowed"})
+
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.allow_reuse_address = True
+
+    @property
+    def address(self) -> tuple[str, int]:
+        host, port = self.server.server_address[:2]
+        return str(host), int(port)
+
+    def serve_forever(self, poll_interval: float = 0.5) -> None:
+        self.server.serve_forever(poll_interval=poll_interval)
+
+    def shutdown(self) -> None:
+        self.server.shutdown()
+
+    def server_close(self) -> None:
+        self.server.server_close()
