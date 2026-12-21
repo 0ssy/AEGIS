@@ -38,12 +38,16 @@ The SQLite-backed `AgentCommandInbox`:
 6. Enforces idempotency for command IDs and node-scoped idempotency keys.
 7. Persists acceptance transactionally and survives process restarts when configured with a file-backed database.
 8. Fails closed when the bounded inbox reaches capacity.
+9. Claims accepted commands under a worker ID and expiring lease, preventing two workers sharing the same SQLite inbox from executing one command concurrently.
+10. Reclaims PROCESSING commands after their lease expires and increments an attempt counter. Terminal acknowledgement requires the live claim owner; a stale worker cannot acknowledge after another worker reclaims the command.
 
 The caller must obtain the current controller identity and epoch from the trusted control-plane lease store. The inbox does not elect controllers or independently prove lease ownership.
 
 ## Acknowledgements
 
 `AgentCommandAcknowledgement` provides a versioned shape for acceptance and terminal execution outcomes. The inbox records `ACCEPTED` when it commits a command and exposes a durable `acknowledge()` transition for `SUCCEEDED`, `FAILED`, or `REJECTED`. Acknowledgements must match the accepted command's node, workload, generation, controller epoch, and correlation ID. Exact terminal retries are idempotent; conflicting terminal outcomes are rejected. Terminal commands no longer consume pending-inbox capacity.
+
+The inbox distinguishes ACCEPTED, PROCESSING, and terminal command states. A duplicate delivery while a command is PROCESSING returns the original acceptance identity without releasing or stealing the active claim.
 
 The acknowledgement transition is an agent-facing persistence contract, not an executor. No component in this increment performs workload operations or independently proves that a reported outcome is true.
 
