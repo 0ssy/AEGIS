@@ -58,8 +58,8 @@ Registration does not imply adoption. Adoption does not imply unlimited control.
 | Control-plane composition | `control_plane/orchestrator.py` and lifecycle events | Implemented foundation |
 | Trace and idempotency context | versioned contracts in PR #1 | Implemented in feature branch |
 | Desired/actual state | state envelopes and non-mutating drift reconciler in PR #2 | Implemented in feature branch |
-| Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, in-memory development credentials, and memory or SQLite-backed replay protection | Implemented local foundation; production key management and network transport remain planned |
-| Workload runtime and remote execution | no production implementation yet | Planned |
+| Node identity and trust boundary | node contracts, JSON persistence facade, fresh-heartbeat requirement after restart, HMAC envelope validation, development credentials, replay protection, durable versioned command inbox, and persisted acknowledgements | Implemented local foundation; production key management, mTLS, daemon lifecycle, and network transport remain planned |
+| Workload runtime and local execution | durable command inbox, execution-time controller/generation checks, single-worker NodeAgent, and hardened Docker CLI adapter for preloaded immutable OCI image IDs | Implemented local execution foundation; daemon, remote delivery, cross-process claims, artifact distribution, and production lifecycle management remain planned |
 | Scheduling and multi-node orchestration | deterministic capability-aware placement, in-memory per-node workload state, and SQLite controller/workload leases with fencing | Implemented local foundation; durable workload reconciliation and multi-host failover remain planned |
 | Networking and storage | no provider-neutral operational adapters yet | Planned |
 | Developer platform | no complete project/build/deployment API yet | Planned |
@@ -79,7 +79,7 @@ Complete resource identity, ownership, desired/actual state, lifecycle events, a
 
 ### M2 — Execution and node foundation
 
-Register nodes, represent capabilities, track health, define trust transitions, and establish the boundary for authenticated node-agent communication. The current node registry is deliberately fail-closed and does not claim cryptographic transport.
+Register nodes, represent capabilities, track health, define trust transitions, and establish authenticated node-agent communication. The repository now includes a durable versioned command inbox and a local single-worker NodeAgent. The Docker CLI adapter runs only preloaded immutable OCI images with conservative container defaults. This is local execution evidence, not a production daemon or remote transport.
 
 Acceptance evidence:
 
@@ -91,11 +91,11 @@ Acceptance evidence:
 
 ### M3 — Distributed orchestration
 
-Add placement constraints, scheduler decisions, node-local durable state, retries, duplicate suppression, failure detection, reconnect reconciliation, and workload lifecycle coordination.
+Placement constraints, deterministic scheduler decisions, SQLite controller/workload leases, command idempotency, node-local command persistence, and failure detection have local foundations. Still required: durable desired/actual workload state, cross-process command claims and lease recovery, authenticated remote delivery, reconnect reconciliation, and end-to-end lifecycle coordination.
 
 ### M4 — Workload, network, and storage runtime
 
-Add a local execution provider first, then container/runtime adapters, service discovery, network policy boundaries, persistent volume contracts, snapshots, backup, restore, and recovery verification.
+The first local execution adapter now exists for preloaded digest-pinned OCI images. Still required: artifact build/distribution, deployment lifecycle and rollout/rollback, runtime health supervision, service discovery, network policy and ingress, persistent volume contracts, snapshots, backup, restore, and recovery verification.
 
 ### M5 — Developer platform
 
@@ -150,6 +150,13 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - No hidden resource ownership.
 - No security trade-off disguised as developer convenience.
 
-## Current engineering gate\n\nThe package-integration and local hardening increment is maintained on draft PR #14. GitHub Actions compiles the repository and runs unittest discovery. At the initial PR validation point, 149 tests passed before the node-persistence facade additions; those later changes are awaiting a fresh CI run. The PR is not merged and its branch must pass current checks before integration.\n\n## Definition of done for a capability
+## Current engineering gate
+
+- PR #14 contains the first control-plane integration and persistence hardening increment. Its code was validated by GitHub Actions with 159 passing tests before documentation-only follow-up commits.
+- PR #15 adds durable command contracts and is the base for the local execution increment.
+- The local node-agent execution branch adds the Docker CLI adapter, execution-time fence and generation checks, runtime ownership checks, and regression coverage. GitHub Actions passed 188 tests at commit `4f5e74aa80f1e440118f53aee086d26a87a23cd7`; subsequent changes are documentation-only and must be revalidated before merge.
+- All increments remain unmerged until their full stacked PR checks pass and the integration order is reviewed.
+
+## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
