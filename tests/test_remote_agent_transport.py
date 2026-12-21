@@ -21,8 +21,9 @@ from control_plane.remote_agent_transport import (
     AcknowledgementEnvelopeSigner, CommandEnvelopeSigner,
     ControlPlaneAcknowledgementHTTPServer, NodeAcknowledgementHTTPClient,
     NodeAcknowledgementReceiver, NodeCommandHTTPClient, NodeCommandHTTPServer,
-    NodeCommandReceiver, RemoteNodeInbox, SQLiteControllerFenceStore,
-    SQLiteSequenceStore,
+    NodeCommandReceiver, NodeHeartbeat, NodeHeartbeatHTTPClient,
+    NodeHeartbeatReceiver, ControlPlaneHeartbeatHTTPServer,
+    RemoteNodeInbox, SQLiteControllerFenceStore, SQLiteSequenceStore,
 )
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider, ReplayGuard
 from control_plane.state_store import SQLiteStateRepository
@@ -360,6 +361,61 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=3)
                 sequence.close()
+                repository.close()
+
+    def test_mtls_heartbeat_updates_actual_state_on_control_plane(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs=make_certs(directory)
+            repository=SQLiteStateRepository(":memory:")
+            credential=AgentCredential("node-a","node-key",b"node-secret")
+            credentials=InMemoryCredentialProvider()
+            credentials.put(credential)
+            receiver=NodeHeartbeatReceiver(
+                repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
+                clock=lambda:NOW,
+            )
+            server=ControlPlaneHeartbeatHTTPServer(
+                receiver,host="127.0.0.1",port=0,
+                server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
+                client_ca=str(certs/"ca.crt"),
+            )
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            sequences=SQLiteSequenceStore(":memory:")
+            try:
+                repository.replace_desired(DesiredState(scope="project-a",observed_at=NOW.isoformat()))
+                client=NodeHeartbeatHTTPClient(
+                    f"https://127.0.0.1:{server.address[1]}",
+                    server_ca=str(certs/"ca.crt"),client_cert=str(certs/"client.crt"),
+                    client_key=str(certs/"client.key"),credential=credential,
+                    sequence_store=sequences,
+                )
+                resource=ResourceState(
+                    ResourceRef("web","workload","local",Ownership.AEGIS,{"node_id":"node-a"}),
+                    {"generation":2,"runtime":"oci","status":"running"},
+                )
+                heartbeat=NodeHeartbeat(
+                    node_id="node-a",sent_at=NOW.isoformat(),
+                    capabilities=("oci",),health={"cpu_percent":20.0},
+                    actual_states=(ActualState((resource,),scope="project-a",observed_at=NOW.isoformat()),),
+                )
+                first=client.send(heartbeat)
+                self.assertTrue(first.accepted)
+                self.assertEqual(first.sequence,1)
+                self.assertEqual(repository.load_snapshot("project-a").actual.resources[0].resource.resource_id,"web")
+                empty=NodeHeartbeat(
+                    node_id="node-a",sent_at=(NOW+timedelta(seconds=5)).isoformat(),
+                    capabilities=("oci",),health={"cpu_percent":10.0},
+                )
+                receiver.clock=lambda:NOW+timedelta(seconds=5)
+                second=client.send(empty)
+                self.assertEqual(second.sequence,2)
+                self.assertEqual(repository.load_snapshot("project-a").actual.resources,())
+                self.assertEqual(repository.node_heartbeats()[0]["sequence"],2)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                sequences.close()
                 repository.close()
 
     def test_server_requires_https_on_client(self):
