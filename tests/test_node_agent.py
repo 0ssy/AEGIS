@@ -76,11 +76,25 @@ class TestNodeAgent(unittest.TestCase):
         self.enqueue()
         self.assertEqual(self.agent.run_once()[0].status,AcknowledgementStatus.FAILED)
     def test_dispatches_all_allowlisted_operations(self):
-        for op in (AgentOperation.STOP_WORKLOAD,AgentOperation.RESTART_WORKLOAD,AgentOperation.INSPECT_WORKLOAD):
+        self.enqueue(AgentOperation.STOP_WORKLOAD, workload_generation=2)
+        for op in (AgentOperation.RESTART_WORKLOAD,AgentOperation.INSPECT_WORKLOAD):
             self.enqueue(op)
         results=self.agent.run_once()
         self.assertEqual(len(results),3)
         self.assertEqual({x[0] for x in self.runtime.calls},{"stop","restart","inspect"})
+    def test_stop_cannot_terminate_current_desired_generation(self):
+        self.enqueue(AgentOperation.STOP_WORKLOAD)
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
+        self.assertEqual(self.runtime.calls,[])
+
+    def test_stop_is_allowed_after_workload_is_removed_from_desired_state(self):
+        self.enqueue(AgentOperation.STOP_WORKLOAD)
+        self.agent.desired_generation=lambda workload:None
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(self.runtime.calls[0][0],"stop")
+
     def test_reentrant_worker_does_not_duplicate_batch(self):
         self.enqueue()
         self.agent._lock.acquire()

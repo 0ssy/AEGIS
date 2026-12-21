@@ -193,10 +193,18 @@ class NodeAgent:
             if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
                 raise PermissionError("controller fence changed before execution")
             generation = self.desired_generation(row["workload_id"])
-            if generation is None or int(generation) != int(row["workload_generation"]):
-                raise PermissionError("workload generation is no longer desired")
             op = AgentOperation(row["operation"])
-            args = (self.node_id, row["workload_id"], int(row["workload_generation"]))
+            command_generation = int(row["workload_generation"])
+            if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
+                if generation is None or int(generation) != command_generation:
+                    raise PermissionError("workload generation is no longer desired")
+            elif op == AgentOperation.STOP_WORKLOAD:
+                if generation is not None and command_generation >= int(generation):
+                    raise PermissionError("stop command cannot stop the current or a newer desired generation")
+            elif op == AgentOperation.INSPECT_WORKLOAD:
+                if generation is not None and command_generation > int(generation):
+                    raise PermissionError("inspect command targets a future workload generation")
+            args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
                 self.runtime.start(*args, row["payload"])
             elif op == AgentOperation.STOP_WORKLOAD:

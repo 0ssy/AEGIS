@@ -69,13 +69,19 @@ class TestAgentCommandInbox(unittest.TestCase):
     def test_accepted_command_retry_remains_idempotent_after_deadline(self):
         command = self.command()
         self.accept(command)
+        refreshed = self.command(
+            issued_at=(self.now + timedelta(seconds=10)).isoformat(),
+            deadline=(self.now + timedelta(minutes=5)).isoformat(),
+            correlation_id="new-trace-id",
+        )
         retry = self.inbox.accept(
-            command,
+            refreshed,
             current_controller_id="controller-a",
             current_controller_epoch=4,
             now=self.now + timedelta(minutes=1),
         )
         self.assertTrue(retry.duplicate)
+        self.assertEqual(retry.acknowledgement.correlation_id, "trace-1")
 
     def test_reused_idempotency_key_with_changed_content_is_rejected(self):
         self.accept(self.command())
