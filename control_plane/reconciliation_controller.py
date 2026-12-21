@@ -7,6 +7,7 @@ from typing import Callable, Mapping, Optional
 import uuid
 
 from .agent_commands import AgentCommand, AgentCommandInbox, AgentOperation
+from .artifacts import ArtifactManifest
 from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .contracts import Ownership, ResourceRef
 from .state import ResourceState
@@ -269,6 +270,15 @@ class ReconciliationController:
         }
         if readiness_probe is not None:
             payload["readiness_probe"] = readiness_probe
+        artifact_manifest = spec.get("artifact_manifest")
+        if artifact_manifest is not None:
+            try:
+                manifest = ArtifactManifest.from_dict(artifact_manifest)
+            except (TypeError, ValueError):
+                return None, {}, "desired workload artifact manifest is invalid"
+            if manifest.artifact_id != artifact_id:
+                return None, {}, "desired workload artifact manifest does not match its image"
+            payload["artifact_manifest"] = manifest.to_dict()
         return generation, payload, "desired workload can be started"
 
     @staticmethod
