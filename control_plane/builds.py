@@ -482,11 +482,18 @@ class BuildService:
 
     def recover_pending(self, worker_id: str, *, limit: int = 10) -> tuple[BuildRecord, ...]:
         """Claim queued or lease-expired builds for a supervised worker."""
-        claims = self.repository.claim_pending(
-            worker_id, now=self.clock(), lease_seconds=self.lease_seconds,
-            limit=limit, max_attempts=self.max_attempts,
-        )
-        return tuple(self._execute(record, worker_id) for record in claims)
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        completed = []
+        for _ in range(limit):
+            claims = self.repository.claim_pending(
+                worker_id, now=self.clock(), lease_seconds=self.lease_seconds,
+                limit=1, max_attempts=self.max_attempts,
+            )
+            if not claims:
+                break
+            completed.append(self._execute(claims[0], worker_id))
+        return tuple(completed)
 
     def _execute(self, record: BuildRecord, worker_id: str) -> BuildRecord:
         request = BuildRequest(
