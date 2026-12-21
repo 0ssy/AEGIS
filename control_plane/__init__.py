@@ -20,10 +20,13 @@ from .reconciliation_service import ReconciliationCycleResult, ReconciliationSer
 from .remote_agent_transport import (
     AcknowledgementEnvelopeSigner, AcknowledgementReceipt,
     CommandEnvelopeSigner, ControlPlaneAcknowledgementHTTPServer,
+    ControlPlaneHeartbeatHTTPServer, HeartbeatEnvelopeSigner, HeartbeatReceipt,
     NodeAcknowledgementHTTPClient, NodeAcknowledgementReceiver,
     NodeCommandHTTPClient, NodeCommandHTTPServer, NodeCommandReceiver,
+    NodeHeartbeat, NodeHeartbeatHTTPClient, NodeHeartbeatReceiver,
     RemoteDeliveryError, RemoteNodeInbox, SignedAcknowledgementEnvelope,
-    SignedCommandEnvelope, SQLiteControllerFenceStore, SQLiteSequenceStore,
+    SignedCommandEnvelope, SignedHeartbeatEnvelope,
+    SQLiteControllerFenceStore, SQLiteSequenceStore,
 )
 from .placement import (
     DeterministicScheduler,
@@ -74,7 +77,10 @@ __all__ = [
     "AcknowledgementEnvelopeSigner", "AcknowledgementReceipt",
     "CommandEnvelopeSigner", "ControlPlaneAcknowledgementHTTPServer",
     "NodeAcknowledgementHTTPClient", "NodeAcknowledgementReceiver",
-    "SignedAcknowledgementEnvelope", "NodeCommandHTTPClient", "NodeCommandHTTPServer",
+    "SignedAcknowledgementEnvelope", "ControlPlaneHeartbeatHTTPServer",
+    "HeartbeatEnvelopeSigner", "HeartbeatReceipt", "NodeHeartbeat",
+    "NodeHeartbeatHTTPClient", "NodeHeartbeatReceiver", "SignedHeartbeatEnvelope",
+    "NodeCommandHTTPClient", "NodeCommandHTTPServer",
     "NodeCommandReceiver", "RemoteDeliveryError", "RemoteNodeInbox",
     "SignedCommandEnvelope", "SQLiteControllerFenceStore", "SQLiteSequenceStore",
     "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
