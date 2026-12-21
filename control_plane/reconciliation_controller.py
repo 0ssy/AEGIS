@@ -40,8 +40,8 @@ class ReconciliationController:
 
     Planning is non-mutating. No command is created for external resources,
     unsupported changes, missing placement data, or policy denials. Enqueue
-    is an explicit second step and rechecks the state revisions before writing
-    commands to node-local inboxes.
+    atomically stages commands against the source revisions in the shared
+    SQLite outbox, then dispatches them at-least-once to node-local inboxes.
     """
 
     def __init__(
