@@ -109,7 +109,7 @@ class TestAgentCommandInbox(unittest.TestCase):
 
     def test_unsupported_runtime_and_arbitrary_shell_payload_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "allow-listed"):
-            self.accept(self.command(payload={"artifact_id": "a", "runtime": "shell"}))
+            self.accept(self.command(payload={"artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "runtime": "shell"}))
         with self.assertRaisesRegex(ValueError, "only config is optional"):
             self.accept(self.command(payload={"command": "rm -rf /"}))
 
