@@ -14,6 +14,7 @@ from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
 from .state_store import PersistedStateSnapshot, SQLiteStateRepository, StateRevision, StateRevisionConflict
+from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .reconciliation_controller import ReconciliationBatch, ReconciliationController, ReconciliationDecision
 from .placement import (
     DeterministicScheduler,
@@ -58,7 +59,8 @@ __all__ = [
     "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
     "ResourceState", "PersistedStateSnapshot", "SQLiteStateRepository", "StateRevision",
-    "StateRevisionConflict", "ReconciliationBatch", "ReconciliationController",
+    "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",
+    "OutboxDispatcher", "ReconciliationBatch", "ReconciliationController",
     "ReconciliationDecision", "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
 ]
