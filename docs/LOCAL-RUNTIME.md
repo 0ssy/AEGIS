@@ -69,7 +69,7 @@ Press Ctrl+C or send SIGTERM for graceful shutdown. The runtime stops background
 
 - One local node and one local controller process only. This is not a multi-node cluster or distributed high-availability control plane.
 - No service manager packaging for systemd, Windows Service, launchd, or containers; an external supervisor must own process restart.
-- Workload containers currently use network isolation (network=none). No service networking, ingress, DNS, service discovery, or traffic routing is implemented yet.
+- Workload containers default to network isolation (network=none). A deployment may opt into an internal bridge network scoped to its project; workloads on that network receive a workload-name alias. Explicit host port mappings bind to 127.0.0.1 only. These networks have no direct external egress and do not provide cross-project connectivity, public ingress, DNS zones, a gateway, or traffic routing.
 - No secret-reference backend. The HTTP deployment API rejects plaintext environment variables; a production secret store and runtime injection path are still required.
 - No remote artifact registry/distribution, multi-node scheduling, rolling deployments, rollback, or managed hosting.
 - The local API is not a remote operator gateway and must not be exposed beyond loopback.
