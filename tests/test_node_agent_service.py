@@ -102,6 +102,18 @@ class TestNodeAgentService(unittest.TestCase):
         self.assertEqual(self.errors[0][0], "heartbeat")
         self.assertIn("mapping", self.errors[0][1])
 
+    def test_non_finite_intervals_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "finite and positive"):
+            NodeAgentService(
+                agent=self.agent, heartbeat_sink=self.sent.append,
+                poll_interval_seconds=float("nan"),
+            )
+        with self.assertRaisesRegex(ValueError, "finite and positive"):
+            NodeAgentService(
+                agent=self.agent, heartbeat_sink=self.sent.append,
+                max_retry_seconds=float("inf"),
+            )
+
     def test_stop_method_signals_an_external_supervisor_event(self):
         external_stop = threading.Event()
         def stop_from_heartbeat(_heartbeat):
