@@ -18,7 +18,8 @@ The local runtime uses file-backed SQLite databases for desired/actual state, bu
 $env:AEGIS_NODE_ID = "dev-machine"
 $env:AEGIS_API_TOKEN = python -c "import secrets; print(secrets.token_urlsafe(48))"
 $env:AEGIS_BUILD_ROOTS = "C:\\Users\\you\\Projects\\build-contexts"
-$env:AEGIS_SECRET_KEY = python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# Reuse the same key generated once and stored securely; do not regenerate on restart.
+$env:AEGIS_SECRET_KEY = "<persisted-fernet-key>"
 $env:AEGIS_DATA_DIR = "$HOME\\.local\\share\\aegis"
 python -m control_plane.server
 ```
@@ -29,10 +30,13 @@ python -m control_plane.server
 export AEGIS_NODE_ID="$(hostname)"
 export AEGIS_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 export AEGIS_BUILD_ROOTS="$HOME/aegis-build-contexts"
-export AEGIS_SECRET_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+# Reuse the same key generated once and stored securely; do not regenerate on restart.
+export AEGIS_SECRET_KEY="<persisted-fernet-key>"
 export AEGIS_DATA_DIR="$HOME/.local/share/aegis"
 python -m control_plane.server
 ```
+
+Generate a key once with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`, then store it in a protected secret manager or secure offline backup before setting the environment variable.
 
 When `AEGIS_SECRET_KEY` is set, the runtime enables the encrypted project secret store and wires it to the HTTP API and node agent. Generate the key once, store it in a protected secret manager or secure offline backup, and reuse it after restarts. Do not generate a new key on every server start: previously encrypted values cannot be decrypted with a different key. Without this variable, secret API routes return HTTP 503 and deployments using secret references fail closed.
 
