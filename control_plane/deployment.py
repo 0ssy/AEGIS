@@ -239,6 +239,15 @@ class DeploymentService:
                 raise DeploymentConflictError(
                     "workload_id collides with another resource identity in this project"
                 )
+            if (
+                item.resource.resource_id == request.workload_id
+                and item.resource.provider == "local"
+                and item.resource.resource_type == "workload"
+                and item.resource.ownership != Ownership.AEGIS
+            ):
+                raise DeploymentConflictError(
+                    "deployment service cannot take ownership of external or adopted resources"
+                )
         desired_item = next(
             (item for item in snapshot.desired.resources
              if self._same_identity(item.resource, self._resource_ref(request))),
