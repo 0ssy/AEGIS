@@ -995,6 +995,12 @@ class ControlPlaneHeartbeatHTTPServer:
         if not isinstance(body["sequence"], int) or isinstance(body["sequence"], bool):
             raise ValueError("heartbeat sequence must be an integer")
         if (
+            not isinstance(body["sequence"], int) or isinstance(body["sequence"], bool)
+            or not isinstance(signed_body["sequence"], int)
+            or isinstance(signed_body["sequence"], bool)
+        ):
+            raise ValueError("heartbeat sequence must be an integer")
+        if (
             signed_body["key_id"] != body["key_id"]
             or signed_body["nonce"] != body["nonce"]
             or signed_body["message_id"] != body["message_id"]
