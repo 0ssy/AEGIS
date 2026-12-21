@@ -425,6 +425,8 @@ class NodeAcknowledgementReceiver:
         max_clock_skew_seconds: int = 30, max_age_seconds: int = 7 * 24 * 3600,
     ):
         self.repository, self.credentials, self.replay_guard = repository, credentials, replay_guard
+        if max_clock_skew_seconds < 0 or max_age_seconds < 1:
+            raise ValueError("invalid acknowledgement time limits")
         self.signer = signer or AcknowledgementEnvelopeSigner()
         self.clock, self.max_clock_skew_seconds = clock, max_clock_skew_seconds
         self.max_age_seconds = max_age_seconds
@@ -441,13 +443,22 @@ class NodeAcknowledgementReceiver:
             or envelope.sequence < 1
         ):
             raise ValueError("nonce, message_id, and positive sequence are required")
+        if (
+            not isinstance(ack.status, AcknowledgementStatus)
+            or ack.status == AcknowledgementStatus.ACCEPTED
+        ):
+            raise ValueError("only terminal execution acknowledgements are accepted")
         credential = self.credentials.get(ack.node_id, envelope.key_id)
         if credential.node_id != ack.node_id:
             raise PermissionError("credential identity does not match acknowledgement node")
         if credential.revoked:
             raise PermissionError("node credential is revoked")
-        if credential.expires_at and datetime.fromisoformat(credential.expires_at) <= now:
-            raise PermissionError("node credential is expired")
+        if credential.expires_at:
+            credential_expiry = datetime.fromisoformat(credential.expires_at)
+            if credential_expiry.tzinfo is None:
+                raise ValueError("node credential expiry must include timezone")
+            if credential_expiry.astimezone(timezone.utc) <= now:
+                raise PermissionError("node credential is expired")
         acknowledged_at = datetime.fromisoformat(ack.acknowledged_at)
         if acknowledged_at.tzinfo is None:
             raise ValueError("acknowledgement timestamp must include timezone")
@@ -456,8 +467,6 @@ class NodeAcknowledgementReceiver:
             raise PermissionError("acknowledgement timestamp is too far in the future")
         if acknowledged_at < now - timedelta(seconds=self.max_age_seconds):
             raise PermissionError("acknowledgement is too old")
-        if ack.status == AcknowledgementStatus.ACCEPTED:
-            raise ValueError("only terminal execution acknowledgements are accepted")
         if not self.signer.verify(envelope, credential):
             raise PermissionError("node acknowledgement signature verification failed")
         self.replay_guard.accept(
@@ -613,6 +622,13 @@ class ControlPlaneAcknowledgementHTTPServer:
     @staticmethod
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedAcknowledgementEnvelope:
         data = body["acknowledgement"]
+        for field in ("workload_generation", "controller_epoch"):
+            value = data[field]
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{field} must be an integer")
+        sequence = body["sequence"]
+        if not isinstance(sequence, int) or isinstance(sequence, bool):
+            raise ValueError("sequence must be an integer")
         ack = AgentCommandAcknowledgement(
             command_id=data["command_id"], node_id=data["node_id"],
             workload_id=data["workload_id"],
@@ -625,7 +641,7 @@ class ControlPlaneAcknowledgementHTTPServer:
         )
         return SignedAcknowledgementEnvelope(
             ack, body["key_id"], body["nonce"], body["message_id"],
-            int(body["sequence"]), body["signature"],
+            sequence, body["signature"],
         )
 
 
