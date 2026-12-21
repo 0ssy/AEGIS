@@ -111,6 +111,13 @@ class TestDockerCLIAdapter(unittest.TestCase):
         self.runner.return_value=subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr="")
         self.adapter.start("node-a","web",3,{"artifact_id":"sha256:"+"a"*64,"runtime":"oci"})
         self.runner.assert_called_once()
+    def test_refuses_to_stop_container_not_owned_by_workload(self):
+        foreign={"Config":{"Labels":{"io.aegis.managed":"false"}},"State":{"Running":True}}
+        self.runner.return_value=subprocess.CompletedProcess([],0,stdout=json.dumps([foreign]),stderr="")
+        with self.assertRaises(RuntimeExecutionError):
+            self.adapter.stop("node-a","web",3)
+        self.assertEqual(self.runner.call_count,1)
+
     def test_runtime_failure_is_not_silenced(self):
         self.runner.return_value=subprocess.CompletedProcess([],1,stdout="",stderr="failed")
         with self.assertRaises(RuntimeExecutionError):
