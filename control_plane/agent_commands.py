@@ -176,7 +176,7 @@ class AgentCommandInbox:
         if current.tzinfo is None:
             raise ValueError("now must be timezone-aware")
         current = current.astimezone(timezone.utc)
-        self._validate(command, current, allow_expired_retry=True)
+        self._validate(command, current)
         if command.target_node_id != self.local_node_id:
             raise PermissionError("command is addressed to a different node")
         if (
@@ -211,8 +211,12 @@ class AgentCommandInbox:
                     detail=existing["ack_detail"],
                 )
 
-            if self._timestamp(command.deadline, "deadline") <= current:
+            deadline = self._timestamp(command.deadline, "deadline")
+            issued = self._timestamp(command.issued_at, "issued_at")
+            if deadline <= current:
                 raise ValueError("command deadline has expired")
+            if deadline <= issued:
+                raise ValueError("command deadline must follow issued_at")
 
             pending = self.connection.execute(
                 "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
@@ -342,9 +346,7 @@ class AgentCommandInbox:
             acknowledgement=acknowledgement,
         )
 
-    def _validate(
-        self, command: AgentCommand, now: datetime, *, allow_expired_retry: bool = False
-    ) -> None:
+    def _validate(self, command: AgentCommand, now: datetime) -> None:
         if command.schema_version != COMMAND_SCHEMA_VERSION:
             raise ValueError("unsupported agent command schema version")
         required = (
@@ -365,10 +367,6 @@ class AgentCommandInbox:
             raise ValueError("command deadline has expired")
         if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
             raise ValueError("command issue time is too far in the future")
-        if deadline <= now and not allow_expired_retry:
-            raise ValueError("command deadline has expired")
-        if deadline <= issued:
-            raise ValueError("command deadline must follow issued_at")
         if not isinstance(command.payload, Mapping):
             raise ValueError("command payload must be an object")
         self._validate_payload(command.operation, command.payload)
