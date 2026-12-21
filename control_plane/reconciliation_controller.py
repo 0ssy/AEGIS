@@ -95,6 +95,7 @@ class ReconciliationController:
         current_controller_id: str,
         current_controller_epoch: int,
         worker_id: Optional[str] = None,
+        current_controller: Optional[Callable[[], tuple[str, int]]] = None,
     ) -> tuple[OutboxDeliveryResult, ...]:
         """Atomically stage authorized commands, then deliver them at-least-once."""
         if (
@@ -118,7 +119,9 @@ class ReconciliationController:
         )
         dispatcher = OutboxDispatcher(
             self.repository,
-            current_controller=lambda: (current_controller_id, current_controller_epoch),
+            current_controller=current_controller or (
+                lambda: (current_controller_id, current_controller_epoch)
+            ),
             clock=self.clock,
         )
         return dispatcher.dispatch_once(
