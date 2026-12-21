@@ -168,6 +168,17 @@ class ReconciliationController:
                 return self._plain(scope, drift, "BLOCKED", False, "changed spec requires a strictly newer workload generation")
             operation = AgentOperation.START_WORKLOAD
             generation, payload, reason = self._start_payload(drift.desired, resource, scope)
+        elif drift.kind == "UNHEALTHY":
+            desired_generation = drift.desired.get("generation")
+            generation = drift.actual.get("generation")
+            if (
+                not isinstance(generation, int) or isinstance(generation, bool)
+                or not isinstance(desired_generation, int) or isinstance(desired_generation, bool)
+                or generation != desired_generation
+            ):
+                return self._plain(scope, drift, "BLOCKED", False, "unhealthy workload generation does not match desired generation")
+            operation = AgentOperation.RESTART_WORKLOAD
+            reason = "stopped managed workload can be restarted after policy approval"
         elif drift.kind == "UNEXPECTED":
             operation = AgentOperation.STOP_WORKLOAD
             generation = drift.actual.get("generation")
