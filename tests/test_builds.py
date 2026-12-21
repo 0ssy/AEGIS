@@ -1,3 +1,4 @@
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -220,6 +221,42 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertEqual(record.status, BuildStatus.FAILED)
         self.assertEqual(record.attempts, 1)
         self.assertIn("maximum attempts exhausted", record.error)
+
+    def test_schema_migration_recovers_legacy_running_build_without_lease(self):
+        path = self.root / "legacy-builds.sqlite"
+        connection = sqlite3.connect(path)
+        connection.execute("""
+            CREATE TABLE builds (
+                build_id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+                context_path TEXT NOT NULL, dockerfile TEXT NOT NULL,
+                status TEXT NOT NULL, artifact_id TEXT, error TEXT,
+                created_at TEXT NOT NULL, started_at TEXT,
+                completed_at TEXT, fingerprint TEXT NOT NULL
+            )
+        """)
+        connection.execute(
+            """INSERT INTO builds(
+                build_id,scope,context_path,dockerfile,status,created_at,
+                started_at,fingerprint
+            ) VALUES(?,?,?,?,?,?,?,?)""",
+            (
+                "legacy-build","project-a",str(self.context),"Dockerfile",
+                "RUNNING",NOW.isoformat(),NOW.isoformat(),"f"*64,
+            ),
+        )
+        connection.commit()
+        connection.close()
+        migrated = BuildRepository(str(path))
+        try:
+            claims = migrated.claim_pending(
+                "migration-worker",now=NOW,lease_seconds=30,limit=1
+            )
+            self.assertEqual(len(claims),1)
+            self.assertEqual(claims[0].build_id,"legacy-build")
+            self.assertEqual(claims[0].attempts,1)
+            self.assertEqual(claims[0].lease_owner,"migration-worker")
+        finally:
+            migrated.close()
 
     def test_service_recovers_a_build_after_worker_crash_and_lease_expiry(self):
         self.repository.create(self.request(), now=NOW)
