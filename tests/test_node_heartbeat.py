@@ -93,6 +93,42 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         receiver.receive(signer.sign(second,credential,nonce="n2",message_id="m2",sequence=2))
         self.assertEqual(self.repository.load_snapshot("project-a").actual.resources,())
 
+    def test_heartbeat_sequence_and_timestamp_must_advance_monotonically(self):
+        self.assertTrue(self.repository.record_node_heartbeat(
+            "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW
+        ))
+        self.assertFalse(self.repository.record_node_heartbeat(
+            "node-a",sequence=1,sent_at=NOW.isoformat(),now=NOW
+        ))
+        with self.assertRaisesRegex(ValueError,"timestamp did not advance"):
+            self.repository.record_node_heartbeat(
+                "node-a",sequence=2,
+                sent_at=(NOW-timedelta(seconds=1)).isoformat(),now=NOW,
+            )
+        with self.assertRaisesRegex(ValueError,"stale heartbeat sequence"):
+            self.repository.record_node_heartbeat(
+                "node-a",sequence=0,sent_at=NOW.isoformat(),now=NOW,
+            )
+
+    def test_heartbeat_cannot_report_another_nodes_workload(self):
+        credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(credential)
+        receiver=NodeHeartbeatReceiver(
+            repository=self.repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        heartbeat=NodeHeartbeat(
+            node_id="node-a",sent_at=NOW.isoformat(),
+            actual_states=(ActualState((actual("workload-b","node-b"),),
+                scope="project-a",observed_at=NOW.isoformat()),),
+        )
+        envelope=HeartbeatEnvelopeSigner().sign(
+            heartbeat,credential,nonce="nonce",message_id="message",sequence=1
+        )
+        with self.assertRaisesRegex(PermissionError,"reporting node"):
+            receiver.receive(envelope)
+
     def test_node_agent_builds_heartbeat_from_runtime_observations(self):
         class Runtime:
             def list_managed_workloads(self,node_id):
