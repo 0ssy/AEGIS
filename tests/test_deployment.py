@@ -6,7 +6,7 @@ from pathlib import Path
 
 from control_plane.agent_commands import AgentCommandInbox, AcknowledgementStatus
 from control_plane.builds import BuildRepository, BuildRequest, BuildService, LocalOCIBuilder
-from control_plane.deployment import (
+from control_plane import (
     DeploymentConflictError, DeploymentError, DeploymentRequest,
     DeploymentService, DeploymentStatus,
 )
