@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 import tempfile
+import time
 import threading
 import unittest
 
@@ -120,6 +122,21 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             self.assertIs(runtime.api.secret_store,runtime.secret_store)
         finally:
             runtime.close()
+
+    def test_startup_cleanup_removes_only_old_secret_temp_files(self):
+        temp_dir=Path(self.runtime.secret_tmp_dir)
+        temp_dir.mkdir(parents=True,exist_ok=True)
+        stale=temp_dir/"aegis-env-stale"
+        fresh=temp_dir/"aegis-env-fresh"
+        unrelated=temp_dir/"notes.txt"
+        for path in (stale,fresh,unrelated):
+            path.write_text("temporary",encoding="utf-8")
+        old=time.time()-7200
+        os.utime(stale,(old,old))
+        self.runtime._cleanup_stale_secret_env_files()
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertTrue(unrelated.exists())
 
     def test_runtime_refuses_remote_command_delivery(self):
         with self.assertRaisesRegex(LocalRuntimeError,"remote node"):
