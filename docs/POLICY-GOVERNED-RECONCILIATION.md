@@ -42,3 +42,10 @@ The controller accepts an explicit callback with the resource, requested operati
 - No full rollout, health gate, rollback, or cleanup workflow.
 - No multi-host consensus or distributed transactional outbox.
 - Provider capabilities, authorization policy storage, and audit event persistence still require production implementations.
+
+
+## Runtime observation and retry behavior
+
+The Docker adapter reports the immutable image reference and normalized configuration as actual spec fields. Runtime-only fields (container status, running state, exit code, and timestamps) are kept separate from the desired spec comparison. The reconciler compares every desired field, including nested configuration fields, while allowing additional observed runtime fields.
+
+A stopped but otherwise matching managed workload is classified as `UNHEALTHY`. If policy authorizes recovery, the controller issues a same-generation restart command. The node agent rechecks the current controller fence and desired generation immediately before execution. If the terminal acknowledgement is FAILED or REJECTED, the next reconciliation plan incorporates that failure evidence into command identity so a new retry command can be issued. Successful acknowledgements alone do not mark a workload healthy; a subsequent node heartbeat must report the observed running state.
