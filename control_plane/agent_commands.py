@@ -423,6 +423,8 @@ class AgentCommandInbox:
     def unreported_acknowledgements(
         self, *, limit: int = 32, now: Optional[datetime] = None
     ) -> tuple[AgentCommandAcknowledgement, ...]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None:
             raise ValueError("now must be timezone-aware")
@@ -487,6 +489,13 @@ class AgentCommandInbox:
             (command_id, self.local_node_id),
         ).fetchone()
         if row is None:
+            existing = self.connection.execute(
+                "SELECT ack_delivery_attempts,reported_at FROM agent_command "
+                "WHERE command_id=? AND node_id=? AND status IN ('SUCCEEDED','FAILED','REJECTED')",
+                (command_id, self.local_node_id),
+            ).fetchone()
+            if existing is not None and existing["reported_at"] is not None:
+                return int(existing["ack_delivery_attempts"])
             raise KeyError("unreported terminal acknowledgement not found")
         attempts = int(row["ack_delivery_attempts"]) + 1
         delay = min(2 ** max(attempts - 1, 0), 300)
