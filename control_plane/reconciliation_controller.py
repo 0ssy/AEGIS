@@ -167,7 +167,7 @@ class ReconciliationController:
             if desired_generation <= actual_generation:
                 return self._plain(scope, drift, "BLOCKED", False, "changed spec requires a strictly newer workload generation")
             operation = AgentOperation.START_WORKLOAD
-            generation, payload, reason = self._start_payload(drift.desired, resource)
+            generation, payload, reason = self._start_payload(drift.desired, resource, scope)
         elif drift.kind == "UNEXPECTED":
             operation = AgentOperation.STOP_WORKLOAD
             generation = drift.actual.get("generation")
