@@ -490,11 +490,12 @@ class DockerCLIAdapter:
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
                 "env": env,
-                "secret_refs": secret_refs,
                 "restart_policy": restart_policy or "never",
                 "network_mode": network_mode,
                 "ports": actual_ports,
             }
+            if secret_refs:
+                actual_config["secret_refs"] = secret_refs
             if config.get("WorkingDir"):
                 actual_config["working_directory"] = config["WorkingDir"]
             running = bool(state.get("Running"))
