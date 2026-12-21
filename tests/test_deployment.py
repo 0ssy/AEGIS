@@ -161,6 +161,18 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(len(self.state_repository.load_snapshot("project-a").desired.resources),1)
         self.assertEqual(self.inbox.pending(),())
 
+    def test_invalid_controller_identity_is_rejected_before_build(self):
+        service = DeploymentService(
+            build_service=self.build_service, repository=self.state_repository,
+            reconciliation=self.controller, local_node_id="node-a",
+            current_controller=lambda:("",0),
+            inbox_for_node=lambda node:self.inbox, clock=lambda:NOW,
+        )
+        with self.assertRaisesRegex(DeploymentError,"active controller"):
+            service.deploy(self.request())
+        self.assertEqual(self.runner.calls,[])
+        self.assertEqual(self.state_repository.load_snapshot("project-a").desired.resources,())
+
     def test_remote_target_is_rejected_before_local_build(self):
         with self.assertRaisesRegex(DeploymentError,"remote nodes"):
             self.service.deploy(self.request(node_id="node-b"))
