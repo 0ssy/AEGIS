@@ -95,6 +95,21 @@ class TestNodeAgent(unittest.TestCase):
         self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
         self.assertEqual(self.runtime.calls[0][0],"stop")
 
+    def test_agent_recovers_command_after_previous_worker_lease_expires(self):
+        self.enqueue()
+        self.inbox.claim_pending("crashed-worker",lease_seconds=5,now=NOW)
+        recovered=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            clock=lambda:NOW+timedelta(seconds=6),
+            worker_id="recovery-worker",claim_lease_seconds=5,
+        )
+        result=recovered.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(self.runtime.calls[0][0],"start")
+        self.assertEqual(self.inbox.pending(),())
+
     def test_reentrant_worker_does_not_duplicate_batch(self):
         self.enqueue()
         self.agent._lock.acquire()
