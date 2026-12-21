@@ -551,6 +551,7 @@ class NodeAgent:
                  desired_generation: Callable[[str], Optional[int]],
                  desired_generation_for_scope: Optional[Callable[[str, str], Optional[int]]] = None,
                  secret_resolver: Optional[Callable[[str, Mapping[str, Any]], Mapping[str, str]]] = None,
+                 artifact_loader: Optional[Callable[[Mapping[str, Any]], None]] = None,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  worker_id: Optional[str] = None,
                  claim_lease_seconds: int = 300,
@@ -564,10 +565,13 @@ class NodeAgent:
             raise ValueError("desired_generation_for_scope must be callable")
         if secret_resolver is not None and not callable(secret_resolver):
             raise ValueError("secret_resolver must be callable")
+        if artifact_loader is not None and not callable(artifact_loader):
+            raise ValueError("artifact_loader must be callable")
         self.current_controller = current_controller
         self.desired_generation = desired_generation
         self.desired_generation_for_scope = desired_generation_for_scope
         self.secret_resolver = secret_resolver
+        self.artifact_loader = artifact_loader
         self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
         self.claim_lease_seconds = claim_lease_seconds
@@ -688,6 +692,13 @@ class NodeAgent:
             args = (self.node_id, row["workload_id"], command_generation)
             if op == AgentOperation.START_WORKLOAD:
                 execution_payload = dict(payload)
+                artifact_manifest = payload.get("artifact_manifest")
+                if artifact_manifest is not None:
+                    if self.artifact_loader is None:
+                        raise RuntimeExecutionError(
+                            "workload requires an artifact bundle but this node has no artifact loader"
+                        )
+                    self.artifact_loader(artifact_manifest)
                 config = payload.get("config", {})
                 secret_refs = config.get("secret_refs", {}) if isinstance(config, Mapping) else {}
                 if secret_refs:
