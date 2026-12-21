@@ -102,6 +102,27 @@ class TestAgentCommandInbox(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only config is optional"):
             self.accept(self.command(payload={"command": "rm -rf /"}))
 
+    def test_start_config_rejects_executable_fields_and_accepts_declarative_limits(self):
+        with self.assertRaisesRegex(ValueError, "executable fields"):
+            self.accept(self.command(payload={
+                "artifact_id": "sha256:abc", "runtime": "oci",
+                "config": {"command": "sh -c 'unsafe'"},
+            }))
+        valid = self.command(
+            command_id="configured-1", idempotency_key="configured-idem",
+            payload={
+                "artifact_id": "sha256:abc", "runtime": "oci",
+                "config": {
+                    "env": {"APP_MODE": "production"},
+                    "ports": [8080],
+                    "cpu_millis": 500,
+                    "memory_mb": 256,
+                    "restart_policy": "on-failure",
+                },
+            },
+        )
+        self.assertTrue(self.accept(valid).accepted)
+
     def test_stop_restart_inspect_do_not_accept_payloads(self):
         for operation in (
             AgentOperation.STOP_WORKLOAD,
