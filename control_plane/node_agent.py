@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import threading
+import uuid
 from typing import Any, Callable, Mapping, Optional, Protocol
 from .agent_commands import (
     AcknowledgementStatus, AgentCommandAcknowledgement,
@@ -159,15 +160,21 @@ class DockerCLIAdapter:
                 "container_id": item.get("Id")}
 
 class NodeAgent:
-    """Single-worker agent; validates authority and generation again before execution."""
+    """Lease-claiming node worker; revalidates authority and generation before execution."""
     def __init__(self, *, node_id: str, inbox: AgentCommandInbox, runtime: WorkloadRuntime,
                  current_controller: Callable[[], tuple[str, int]],
                  desired_generation: Callable[[str], Optional[int]],
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 worker_id: Optional[str] = None,
+                 claim_lease_seconds: int = 300):
         if not node_id.strip() or inbox.local_node_id != node_id:
             raise ValueError("node and inbox identities must match")
         self.node_id, self.inbox, self.runtime = node_id, inbox, runtime
+        if not isinstance(claim_lease_seconds, int) or isinstance(claim_lease_seconds, bool) or claim_lease_seconds < 1:
+            raise ValueError("claim_lease_seconds must be a positive integer")
         self.current_controller, self.desired_generation, self.clock = current_controller, desired_generation, clock
+        self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
+        self.claim_lease_seconds = claim_lease_seconds
         self._lock = threading.Lock()
 
     def run_once(self, limit: int = 32) -> tuple[AgentRunResult, ...]:
@@ -176,11 +183,15 @@ class NodeAgent:
         if not self._lock.acquire(blocking=False):
             return ()
         try:
-            return tuple(self._process(row) for row in self.inbox.pending()[:limit])
+            claimed = self.inbox.claim_pending(
+                self.worker_id, limit=limit,
+                lease_seconds=self.claim_lease_seconds, now=self.clock(),
+            )
+            return tuple(self._process(row, self.worker_id) for row in claimed)
         finally:
             self._lock.release()
 
-    def _process(self, row: Mapping[str, Any]) -> AgentRunResult:
+    def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
         if now.tzinfo is None:
             raise ValueError("agent clock must be timezone-aware")
@@ -224,5 +235,5 @@ class NodeAgent:
             acknowledged_at=now.astimezone(timezone.utc).isoformat(),
             correlation_id=row["correlation_id"], detail=detail,
         )
-        self.inbox.acknowledge(ack)
+        self.inbox.acknowledge(ack, worker_id=worker_id)
         return AgentRunResult(row["command_id"], status, detail)

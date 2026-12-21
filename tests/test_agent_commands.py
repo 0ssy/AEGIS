@@ -210,6 +210,54 @@ class TestAgentCommandInbox(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.inbox.acknowledge(ack)
 
+    def test_duplicate_acceptance_reports_in_progress_without_releasing_claim(self):
+        command=self.command()
+        self.accept(command)
+        claimed=self.inbox.claim_pending("worker-a",now=self.now)
+        self.assertEqual(len(claimed),1)
+        duplicate=self.accept(command)
+        self.assertTrue(duplicate.duplicate)
+        self.assertEqual(duplicate.acknowledgement.status,AcknowledgementStatus.ACCEPTED)
+        self.assertIn("already claimed",duplicate.acknowledgement.detail)
+        self.assertEqual(self.inbox.claim_pending("worker-b",now=self.now),())
+
+    def test_file_backed_claim_is_exclusive_and_reclaimed_after_expiry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=str(Path(directory)/"claims.sqlite3")
+            first=AgentCommandInbox(path,local_node_id="node-a")
+            second=AgentCommandInbox(path,local_node_id="node-a")
+            command=self.command()
+            try:
+                first.accept(command,current_controller_id="controller-a",
+                    current_controller_epoch=4,now=self.now)
+                claim_a=first.claim_pending("worker-a",lease_seconds=5,now=self.now)
+                self.assertEqual(claim_a[0]["attempts"],1)
+                self.assertEqual(second.claim_pending("worker-b",now=self.now+timedelta(seconds=1)),())
+                claim_b=second.claim_pending("worker-b",lease_seconds=5,now=self.now+timedelta(seconds=6))
+                self.assertEqual(claim_b[0]["attempts"],2)
+                ack=AgentCommandAcknowledgement(
+                    command_id=command.command_id,node_id="node-a",workload_id="web",
+                    workload_generation=1,controller_epoch=4,
+                    status=AcknowledgementStatus.SUCCEEDED,
+                    acknowledged_at=(self.now+timedelta(seconds=7)).isoformat(),
+                    correlation_id="trace-1",
+                )
+                with self.assertRaises(PermissionError):
+                    first.acknowledge(ack,worker_id="worker-a")
+                self.assertTrue(second.acknowledge(ack,worker_id="worker-b"))
+                self.assertEqual(second.pending(),())
+            finally:
+                first.close()
+                second.close()
+
+    def test_processing_command_still_consumes_pending_capacity(self):
+        self.inbox.close()
+        self.inbox=AgentCommandInbox(local_node_id="node-a",max_pending=1)
+        self.accept(self.command())
+        self.inbox.claim_pending("worker-a",now=self.now)
+        with self.assertRaises(CommandInboxFullError):
+            self.accept(self.command(command_id="command-2",idempotency_key="idem-2"))
+
     def test_file_backed_inbox_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "commands.sqlite3")

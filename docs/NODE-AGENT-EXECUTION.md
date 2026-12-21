@@ -30,7 +30,11 @@ Environment values in the command payload are stored in the local SQLite inbox. 
 
 ## Delivery and failure semantics
 
-The current NodeAgent is single-worker within one process. The inbox persists commands and acknowledgements, but this increment does not yet implement cross-process claims, lease-based recovery of in-flight work, remote delivery, or exactly-once execution. Runtime operations may be retried after a process crash; operations must therefore be designed for idempotency. RESTART is inherently not exactly-once.
+The current NodeAgent processes one batch at a time per instance and uses SQLite-backed worker claims with expiring leases. Multiple processes sharing the same node inbox cannot claim the same unexpired command simultaneously. If a process crashes, another worker can reclaim the command after lease expiry; terminal acknowledgement is accepted only from the live claim owner.
+
+Delivery and execution remain at-least-once. A crash after a runtime side effect but before terminal acknowledgement can cause the operation to run again after lease expiry. START and STOP are designed to be idempotent where possible; RESTART is inherently not exactly-once. The current lease is fixed for a command attempt and is not renewed during unusually long operations, so runtime operations must remain bounded below the configured claim lease or a future heartbeat/lease-renewal loop must be added.
+
+Remote delivery, production daemon supervision, and exactly-once execution are not implemented.
 
 ## Requirements and limitations
 
