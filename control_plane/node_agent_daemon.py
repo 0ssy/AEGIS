@@ -18,7 +18,6 @@ from .agent_commands import AgentCommandInbox
 from .node_agent import DockerCLIAdapter, NodeAgent
 from .node_agent_service import NodeAgentService
 from .remote_agent_transport import (
-    ControlPlaneAcknowledgementHTTPServer,
     NodeAcknowledgementHTTPClient,
     NodeCommandHTTPServer,
     NodeCommandReceiver,
