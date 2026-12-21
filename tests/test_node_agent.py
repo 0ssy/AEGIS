@@ -94,6 +94,67 @@ class TestNodeAgent(unittest.TestCase):
         self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
         self.assertEqual(self.runtime.calls,[])
 
+    def test_node_resolves_project_secret_refs_only_at_execution_time(self):
+        refs={"DB_PASSWORD":{"secret_id":"secret-1","version":2}}
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":refs},
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            desired_generation_for_scope=lambda workload,scope:3,
+            secret_resolver=lambda scope,requested: {
+                "DB_PASSWORD":"resolved-secret"
+            },
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        execution_payload=self.runtime.calls[0][-1]
+        self.assertEqual(execution_payload["secret_values"],{
+            "DB_PASSWORD":"resolved-secret"
+        })
+        persisted=self.inbox.get("cmd-START_WORKLOAD")["payload"]
+        self.assertNotIn("secret_values",persisted)
+        self.assertNotIn("resolved-secret",json.dumps(persisted))
+
+    def test_secret_refs_fail_closed_without_node_secret_resolver(self):
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":{
+                "DB_PASSWORD":{"secret_id":"secret-1","version":1}
+            }},
+        })
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.FAILED)
+        self.assertEqual(self.runtime.calls,[])
+
+    def test_secret_resolver_rejects_multiline_environment_values(self):
+        self.enqueue(payload={
+            "scope":"project-a",
+            "artifact_id":"sha256:"+"a"*64,
+            "runtime":"oci",
+            "config":{"secret_refs":{
+                "DB_PASSWORD":{"secret_id":"secret-1","version":1}
+            }},
+        })
+        agent=NodeAgent(
+            node_id="node-a",inbox=self.inbox,runtime=self.runtime,
+            current_controller=lambda:("controller-a",4),
+            desired_generation=lambda workload:3,
+            secret_resolver=lambda scope,refs:{"DB_PASSWORD":"first\\nsecond"},
+            clock=lambda:NOW,
+        )
+        result=agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.FAILED)
+        self.assertEqual(self.runtime.calls,[])
+
     def test_rechecks_desired_generation(self):
         self.enqueue()
         self.agent.desired_generation=lambda workload:4
