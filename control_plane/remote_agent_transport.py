@@ -1028,6 +1028,107 @@ class ControlPlaneHeartbeatHTTPServer:
         )
 
 
+class ControlPlaneAgentHTTPServer:
+    """Single mTLS listener for node execution acknowledgements and heartbeats."""
+
+    def __init__(
+        self,
+        *,
+        acknowledgement_receiver: NodeAcknowledgementReceiver,
+        heartbeat_receiver: NodeHeartbeatReceiver,
+        host: str,
+        port: int,
+        server_cert: str,
+        server_key: str,
+        client_ca: str,
+        max_body_bytes: int = 4 * 1024 * 1024,
+    ):
+        if max_body_bytes < 1:
+            raise ValueError("max_body_bytes must be positive")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def setup(self):
+                super().setup()
+                self.connection.settimeout(5.0)
+
+            def do_POST(self):
+                if self.path not in {"/v1/acknowledgements", "/v1/heartbeats"}:
+                    self.send_error(404)
+                    return
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self.send_error(400)
+                    return
+                if length < 1 or length > outer.max_body_bytes:
+                    self.send_error(413 if length > outer.max_body_bytes else 400)
+                    return
+                try:
+                    body = json.loads(self.rfile.read(length))
+                    if self.path == "/v1/acknowledgements":
+                        envelope = ControlPlaneAcknowledgementHTTPServer._envelope_from_body(body)
+                        receipt = outer.acknowledgement_receiver.receive(envelope)
+                        response = {
+                            "command_id": receipt.command_id,
+                            "accepted": receipt.accepted,
+                            "duplicate": receipt.duplicate,
+                        }
+                    else:
+                        envelope = ControlPlaneHeartbeatHTTPServer._envelope_from_body(body)
+                        receipt = outer.heartbeat_receiver.receive(envelope)
+                        response = {
+                            "node_id": receipt.node_id,
+                            "sequence": receipt.sequence,
+                            "accepted": receipt.accepted,
+                            "duplicate": receipt.duplicate,
+                        }
+                    self._json(200, response)
+                except PermissionError as exc:
+                    self._json(403, {"error": str(exc)[:1000]})
+                except (ValueError, KeyError, TypeError) as exc:
+                    self._json(400, {"error": str(exc)[:1000]})
+                except Exception:
+                    self._json(500, {"error": "internal node event receiver error"})
+
+            def _json(self, status: int, value: Mapping[str, Any]):
+                encoded = json.dumps(value, sort_keys=True).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def log_message(self, format, *args):
+                return
+
+        self.max_body_bytes = max_body_bytes
+        self.acknowledgement_receiver = acknowledgement_receiver
+        self.heartbeat_receiver = heartbeat_receiver
+        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server.daemon_threads = True
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def serve_forever(self):
+        self.server.serve_forever()
+
+    def shutdown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class NodeCommandHTTPServer:
     """HTTPS endpoint requiring a client certificate signed by a trusted CA."""
 
