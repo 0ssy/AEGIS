@@ -473,7 +473,6 @@ class SQLiteStateRepository:
                 ).fetchall()
             return tuple(dict(row) for row in rows)
 
-    @staticmethod
     def record_agent_acknowledgement(
         self,
         acknowledgement: AgentCommandAcknowledgement,
@@ -593,6 +592,7 @@ class SQLiteStateRepository:
                 ).fetchall()
             return tuple(dict(row) for row in rows)
 
+    @staticmethod
     def _aware_now(value: Optional[datetime]) -> datetime:
         current = value or datetime.now(timezone.utc)
         if current.tzinfo is None:
