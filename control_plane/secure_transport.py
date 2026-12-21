@@ -113,6 +113,8 @@ class ReplayGuard:
             raise ValueError("max_entries must be positive")
         self.max_entries = max_entries
         self._seen: dict[tuple[str, str], Optional[datetime]] = {}
+        self._message_ids: dict[tuple[str, str], Optional[datetime]] = {}
+        self._last_sequence: dict[str, int] = {}
         self._lock = RLock()
 
     def accept(
@@ -122,9 +124,15 @@ class ReplayGuard:
         *,
         expires_at: Optional[datetime] = None,
         now: Optional[datetime] = None,
+        message_id: Optional[str] = None,
+        sequence: Optional[int] = None,
     ) -> None:
         if not node_id.strip() or not nonce.strip():
             raise ValueError("node_id and nonce are required")
+        if message_id is not None and not message_id.strip():
+            raise ValueError("message_id must not be empty")
+        if sequence is not None and sequence < 0:
+            raise ValueError("sequence must not be negative")
         current = now or datetime.now(timezone.utc)
         if current.tzinfo is None or (expires_at is not None and expires_at.tzinfo is None):
             raise ValueError("replay timestamps must be timezone-aware")
@@ -136,11 +144,25 @@ class ReplayGuard:
             ]
             for item in expired:
                 del self._seen[item]
+            expired_ids = [
+                item for item, expiry in self._message_ids.items()
+                if expiry is not None and expiry <= current
+            ]
+            for item in expired_ids:
+                del self._message_ids[item]
             if key in self._seen:
                 raise ValueError("replayed node-agent nonce")
+            if message_id is not None and (node_id, message_id) in self._message_ids:
+                raise ValueError("duplicate node-agent message")
+            if sequence is not None and sequence <= self._last_sequence.get(node_id, -1):
+                raise ValueError("node-agent message sequence must increase")
             if len(self._seen) >= self.max_entries:
                 raise ReplayCacheFullError("replay cache is full; refusing new messages")
             self._seen[key] = expires_at
+            if message_id is not None:
+                self._message_ids[(node_id, message_id)] = expires_at
+            if sequence is not None:
+                self._last_sequence[node_id] = sequence
 
 
 class SQLiteReplayGuard(ReplayGuard):
@@ -182,6 +204,27 @@ class SQLiteReplayGuard(ReplayGuard):
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_agent_nonce_expiry ON agent_nonce(expires_at)"
         )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_message (
+                node_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (node_id, message_id)
+            )
+            """
+        )
+        self._connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_message_expiry ON agent_message(expires_at)"
+        )
+        self._connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS agent_sequence (
+                node_id TEXT PRIMARY KEY,
+                last_sequence INTEGER NOT NULL CHECK (last_sequence >= 0)
+            )
+            """
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -194,9 +237,15 @@ class SQLiteReplayGuard(ReplayGuard):
         *,
         expires_at: Optional[datetime] = None,
         now: Optional[datetime] = None,
+        message_id: Optional[str] = None,
+        sequence: Optional[int] = None,
     ) -> None:
         if not node_id.strip() or not nonce.strip():
             raise ValueError("node_id and nonce are required")
+        if message_id is not None and not message_id.strip():
+            raise ValueError("message_id must not be empty")
+        if sequence is not None and sequence < 0:
+            raise ValueError("sequence must not be negative")
         if expires_at is None:
             raise ValueError("persistent replay entries require expires_at")
         current = now or datetime.now(timezone.utc)
@@ -214,12 +263,30 @@ class SQLiteReplayGuard(ReplayGuard):
                     "DELETE FROM agent_nonce WHERE expires_at <= ?",
                     (current.isoformat(),),
                 )
+                self._connection.execute(
+                    "DELETE FROM agent_message WHERE expires_at <= ?",
+                    (current.isoformat(),),
+                )
                 existing = self._connection.execute(
                     "SELECT 1 FROM agent_nonce WHERE node_id = ? AND nonce = ?",
                     (node_id, nonce),
                 ).fetchone()
                 if existing is not None:
                     raise ValueError("replayed node-agent nonce")
+                if message_id is not None:
+                    duplicate_message = self._connection.execute(
+                        "SELECT 1 FROM agent_message WHERE node_id = ? AND message_id = ?",
+                        (node_id, message_id),
+                    ).fetchone()
+                    if duplicate_message is not None:
+                        raise ValueError("duplicate node-agent message")
+                if sequence is not None:
+                    previous = self._connection.execute(
+                        "SELECT last_sequence FROM agent_sequence WHERE node_id = ?",
+                        (node_id,),
+                    ).fetchone()
+                    if previous is not None and sequence <= int(previous["last_sequence"]):
+                        raise ValueError("node-agent message sequence must increase")
                 count = self._connection.execute(
                     "SELECT COUNT(*) FROM agent_nonce"
                 ).fetchone()[0]
@@ -229,6 +296,19 @@ class SQLiteReplayGuard(ReplayGuard):
                     "INSERT INTO agent_nonce(node_id, nonce, expires_at) VALUES (?, ?, ?)",
                     (node_id, nonce, expiry.isoformat()),
                 )
+                if message_id is not None:
+                    self._connection.execute(
+                        "INSERT INTO agent_message(node_id, message_id, expires_at) VALUES (?, ?, ?)",
+                        (node_id, message_id, expiry.isoformat()),
+                    )
+                if sequence is not None:
+                    self._connection.execute(
+                        """
+                        INSERT INTO agent_sequence(node_id, last_sequence) VALUES (?, ?)
+                        ON CONFLICT(node_id) DO UPDATE SET last_sequence = excluded.last_sequence
+                        """,
+                        (node_id, sequence),
+                    )
                 self._connection.execute("COMMIT")
             except Exception:
                 self._connection.execute("ROLLBACK")
@@ -286,6 +366,8 @@ class SecureNodeAgentTransport:
             envelope.nonce,
             expires_at=expiry,
             now=self.clock(),
+            message_id=envelope.message.message_id,
+            sequence=envelope.message.sequence,
         )
         return self.boundary.accept(envelope.message)
 
