@@ -32,6 +32,19 @@ if result.status.value == "SUCCEEDED":
 
 The returned artifact ID can be supplied as the immutable `artifact_id` in a desired workload specification. Build records are scoped and can be queried through `BuildRepository.get()` and `BuildRepository.list()`.
 
+
+## Worker recovery
+
+`BuildRepository.claim_pending()` atomically claims queued work or a RUNNING build whose lease has expired. Claims carry a worker ID, expiry timestamp, and incrementing attempt count. The default service lease exceeds the local builder timeout so a healthy build is not reclaimed while its bounded subprocess is still running.
+
+A supervised worker can periodically call:
+
+```python
+service.recover_pending(worker_id="build-worker-01", limit=4)
+```
+
+The maximum attempt count is configurable. Expired work that exhausts its attempts is marked FAILED. Completion and failure writes require the current worker ID and an unexpired lease, fencing stale workers after a takeover. The caller must still supervise the worker process and schedule recovery; the repository does not start background threads itself.
+
 ## Safety boundaries
 
 - Contexts must be local directories under operator-configured roots.
@@ -46,5 +59,5 @@ The returned artifact ID can be supplied as the immutable `artifact_id` in a des
 - No signed provenance, SBOM generation, vulnerability scanning, policy attestations, or reproducible-build guarantee.
 - No OCI registry, image replication, artifact garbage collection, or secure distribution to remote nodes.
 - The local Docker daemon remains a privileged infrastructure dependency; this adapter is not a hostile-code sandbox.
-- Build records are durable, but worker leases and automatic recovery of a process that crashes in RUNNING state are not yet implemented.
+- Build workers claim durable leases. Expired RUNNING builds can be reclaimed by `BuildService.recover_pending()`; attempt limits fail closed, and a stale worker cannot commit after its lease expires or is replaced. A supervisor must invoke recovery; no always-on build worker daemon is packaged.
 - The build pipeline is exposed as a Python service API; it is not yet wired into a public deployment API, CLI, or dashboard.
