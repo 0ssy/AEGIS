@@ -30,6 +30,42 @@ class TestDesiredObservedMatching(unittest.TestCase):
         result=reconcile(self.desired(expected),self.actual(observed))
         self.assertEqual(result[0].kind,"UNHEALTHY")
 
+    def test_required_oci_healthcheck_in_starting_state_is_not_ready(self):
+        expected={"generation":1,"runtime":"oci","readiness_probe":"oci_healthcheck"}
+        observed={
+            **expected,"_aegis_running":True,
+            "_aegis_healthcheck_configured":True,"_aegis_health_status":"starting",
+        }
+        result=reconcile(self.desired(expected),self.actual(observed))
+        self.assertEqual(result[0].kind,"NOT_READY")
+
+    def test_required_oci_healthcheck_missing_from_image_is_not_ready(self):
+        expected={"generation":1,"runtime":"oci","readiness_probe":"oci_healthcheck"}
+        observed={
+            **expected,"_aegis_running":True,
+            "_aegis_healthcheck_configured":False,"_aegis_health_status":None,
+        }
+        result=reconcile(self.desired(expected),self.actual(observed))
+        self.assertEqual(result[0].kind,"NOT_READY")
+
+    def test_required_oci_healthcheck_unhealthy_state_is_unhealthy(self):
+        expected={"generation":1,"runtime":"oci","readiness_probe":"oci_healthcheck"}
+        observed={
+            **expected,"_aegis_running":True,
+            "_aegis_healthcheck_configured":True,"_aegis_health_status":"unhealthy",
+        }
+        result=reconcile(self.desired(expected),self.actual(observed))
+        self.assertEqual(result[0].kind,"UNHEALTHY")
+
+    def test_required_oci_healthcheck_healthy_state_is_in_sync(self):
+        expected={"generation":1,"runtime":"oci","readiness_probe":"oci_healthcheck"}
+        observed={
+            **expected,"_aegis_running":True,
+            "_aegis_healthcheck_configured":True,"_aegis_health_status":"healthy",
+        }
+        result=reconcile(self.desired(expected),self.actual(observed))
+        self.assertEqual(result[0].kind,"IN_SYNC")
+
     def test_desired_field_mismatch_still_requires_new_generation(self):
         expected={"generation":2,"runtime":"oci"}
         observed={"generation":1,"runtime":"oci","_aegis_running":True}
