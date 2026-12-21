@@ -42,3 +42,12 @@ Remote delivery, production daemon supervision, and exactly-once execution are n
 - The image must already be present locally and addressed by immutable image ID.
 - This is a local execution adapter, not a complete cluster runtime.
 - No network listener, mutual TLS, production credential store, remote node enrollment daemon, build service, or managed hosting is included in this increment.
+
+
+## Heartbeat and actual-state reporting
+
+The Docker adapter labels managed containers with their node, workload, generation, and (for newly planned workloads) project scope. Its `list_managed_workloads(node_id)` method observes only containers carrying the AEGIS ownership label and matching node identity.
+
+`NodeAgent.build_heartbeat()` turns those observations into scoped actual-state snapshots. `send_heartbeat(sink)` sends them through the authenticated mTLS heartbeat client. The caller must schedule this method; the current node agent does not run its own background heartbeat timer or process supervisor.
+
+The control plane merges each heartbeat by replacing only the reporting node's actual resources within each scope. Other nodes' observations are preserved. Missing workloads are removed from that node's actual state, while desired state remains unchanged. A RUNNING container is an observation, not a readiness or application-health guarantee.
