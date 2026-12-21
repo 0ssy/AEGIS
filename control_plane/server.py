@@ -64,6 +64,7 @@ def main(argv=None) -> int:
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda signum, frame: stop.set())
+    runtime = None
     try:
         runtime = LocalControlPlaneRuntime(**_environment_config())
         logging.getLogger("aegis").info(
@@ -72,11 +73,13 @@ def main(argv=None) -> int:
         )
         runtime.start()
         stop.wait()
-        runtime.close()
         return 0
     except Exception as exc:
         logging.getLogger("aegis").exception("AEGIS local runtime failed: %s", exc)
         return 1
+    finally:
+        if runtime is not None:
+            runtime.close()
 
 
 if __name__ == "__main__":
