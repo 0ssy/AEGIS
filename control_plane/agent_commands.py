@@ -144,6 +144,10 @@ class AgentCommandInbox:
                 claimed_by TEXT,
                 claim_until TEXT,
                 attempts INTEGER NOT NULL DEFAULT 0,
+                reported_at TEXT,
+                ack_delivery_attempts INTEGER NOT NULL DEFAULT 0,
+                ack_next_attempt_at TEXT,
+                ack_last_error TEXT,
                 UNIQUE(node_id, idempotency_key)
             );
             CREATE INDEX IF NOT EXISTS idx_agent_command_node
@@ -168,6 +172,10 @@ class AgentCommandInbox:
             ("claimed_by", "TEXT"),
             ("claim_until", "TEXT"),
             ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("reported_at", "TEXT"),
+            ("ack_delivery_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("ack_next_attempt_at", "TEXT"),
+            ("ack_last_error", "TEXT"),
         ):
             if name not in columns:
                 self.connection.execute(
@@ -411,6 +419,89 @@ class AgentCommandInbox:
         except Exception:
             self.connection.execute("ROLLBACK")
             raise
+
+    def unreported_acknowledgements(
+        self, *, limit: int = 32, now: Optional[datetime] = None
+    ) -> tuple[AgentCommandAcknowledgement, ...]:
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        current_text = current.astimezone(timezone.utc).isoformat()
+        rows = self.connection.execute(
+            """
+            SELECT * FROM agent_command
+            WHERE node_id = ?
+              AND status IN ('SUCCEEDED','FAILED','REJECTED')
+              AND reported_at IS NULL
+              AND (ack_next_attempt_at IS NULL OR ack_next_attempt_at <= ?)
+            ORDER BY acknowledged_at, command_id LIMIT ?
+            """,
+            (self.local_node_id, current_text, limit),
+        ).fetchall()
+        return tuple(
+            AgentCommandAcknowledgement(
+                command_id=row["command_id"],
+                node_id=row["node_id"],
+                workload_id=row["workload_id"],
+                workload_generation=int(row["workload_generation"]),
+                controller_epoch=int(row["controller_epoch"]),
+                status=AcknowledgementStatus(row["status"]),
+                acknowledged_at=row["acknowledged_at"],
+                correlation_id=row["correlation_id"],
+                detail=row["ack_detail"],
+                schema_version=COMMAND_SCHEMA_VERSION,
+            )
+            for row in rows
+        )
+
+    def mark_acknowledgement_reported(
+        self, command_id: str, *, now: Optional[datetime] = None
+    ) -> None:
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        cursor = self.connection.execute(
+            """
+            UPDATE agent_command
+            SET reported_at=?, ack_last_error=NULL, ack_next_attempt_at=NULL
+            WHERE command_id=? AND node_id=?
+              AND status IN ('SUCCEEDED','FAILED','REJECTED')
+            """,
+            (current.astimezone(timezone.utc).isoformat(), command_id, self.local_node_id),
+        )
+        if cursor.rowcount != 1:
+            raise KeyError("terminal acknowledgement not found")
+
+    def record_acknowledgement_delivery_failure(
+        self, command_id: str, error: str, *, now: Optional[datetime] = None
+    ) -> int:
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            raise ValueError("now must be timezone-aware")
+        row = self.connection.execute(
+            """
+            SELECT ack_delivery_attempts FROM agent_command
+            WHERE command_id=? AND node_id=? AND reported_at IS NULL
+              AND status IN ('SUCCEEDED','FAILED','REJECTED')
+            """,
+            (command_id, self.local_node_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError("unreported terminal acknowledgement not found")
+        attempts = int(row["ack_delivery_attempts"]) + 1
+        delay = min(2 ** max(attempts - 1, 0), 300)
+        next_attempt = (
+            current.astimezone(timezone.utc) + timedelta(seconds=delay)
+        ).isoformat()
+        self.connection.execute(
+            """
+            UPDATE agent_command
+            SET ack_delivery_attempts=?, ack_next_attempt_at=?, ack_last_error=?
+            WHERE command_id=? AND node_id=?
+            """,
+            (attempts, next_attempt, str(error)[:2000], command_id, self.local_node_id),
+        )
+        return attempts
 
     def pending(self) -> tuple[dict[str, Any], ...]:
         rows = self.connection.execute(
