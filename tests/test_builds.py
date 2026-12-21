@@ -119,7 +119,10 @@ class TestLocalBuildPipeline(unittest.TestCase):
         external = self.root / "external.Dockerfile"
         external.write_text("FROM scratch\n", encoding="utf-8")
         link = self.context / "LinkedDockerfile"
-        link.symlink_to(external)
+        try:
+            link.symlink_to(external)
+        except (OSError, NotImplementedError):
+            self.skipTest("filesystem does not permit symlink creation")
         record = self.service.build(self.request(
             build_id="build-link", dockerfile="LinkedDockerfile"
         ))
