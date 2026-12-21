@@ -33,6 +33,18 @@ class TestReconciliationController(unittest.TestCase):
     def plan(self):
         return self.controller.plan("project-a",controller_id="controller-a",controller_epoch=4)
 
+    def test_unhealthy_workload_creates_policy_governed_restart(self):
+        spec={"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64}
+        self.repo.replace_desired(self.desired(spec))
+        self.repo.record_actual(self.actual({
+            **spec,"_aegis_running":False,"_aegis_status":"exited",
+        }))
+        decision=self.plan().decisions[0]
+        self.assertEqual(decision.drift_kind,"UNHEALTHY")
+        self.assertEqual(decision.action,AgentOperation.RESTART_WORKLOAD.value)
+        self.assertEqual(decision.command.workload_generation,1)
+        self.assertEqual(decision.command.payload,{})
+
     def test_missing_aegis_workload_creates_start_command(self):
         self.repo.replace_desired(self.desired({
             "generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64,
