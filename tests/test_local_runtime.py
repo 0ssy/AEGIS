@@ -2,6 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 import tempfile
 import threading
 import unittest
+
+from cryptography.fernet import Fernet
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -71,6 +73,31 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.assertEqual(resolver("web","project-a"),2)
         self.assertEqual(resolver("web","project-b"),7)
         self.assertIsNone(resolver("missing","project-a"))
+
+    def test_optional_encrypted_secret_store_is_wired_to_node_agent(self):
+        runtime=LocalControlPlaneRuntime(
+            data_dir=str(self.root/"secret-runtime"),
+            node_id="node-secrets",
+            build_roots=(str(self.root),),
+            api_token="test-token-"+"x"*40,
+            secret_key=Fernet.generate_key().decode("ascii"),
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+        )
+        try:
+            metadata=runtime.secret_store.put("project-a","db-password","encrypted-value")
+            self.assertEqual(
+                runtime.node_agent.secret_resolver(
+                    "project-a",{"DB_PASSWORD":{
+                        "secret_id":metadata.secret_id,"version":metadata.version
+                    }}
+                ),
+                {"DB_PASSWORD":"encrypted-value"},
+            )
+            self.assertIs(runtime.api.secret_store,runtime.secret_store)
+        finally:
+            runtime.close()
 
     def test_runtime_refuses_remote_command_delivery(self):
         with self.assertRaisesRegex(LocalRuntimeError,"remote node"):
