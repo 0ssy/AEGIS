@@ -3,7 +3,7 @@
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
 from .agent_protocol import AcceptedAgentMessage, NodeAgentMessage, NodeAgentTransportBoundary
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
-from .node_store import NodeStateStore
+from .node_store import NodeStateStore, PersistentNodeRegistry
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
@@ -43,7 +43,7 @@ __all__ = [
     "FencingError", "HmacEnvelopeSigner", "InMemoryCredentialProvider", "LeaseBusyError",
     "LifecycleStage", "MultiNodeOrchestrator", "NodeAgentMessage", "NodeAgentTransportBoundary",
     "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
-    "NodeRegistry", "NodeStateStore", "NodeTrustState", "Ownership", "PlacementDecision",
+    "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
     "ResourceState", "SecureNodeAgentTransport", "SignedAgentEnvelope", "WorkloadLease",
     "WorkloadSpec", "new_credential", "reconcile",
