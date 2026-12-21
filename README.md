@@ -20,6 +20,7 @@ AEGIS is actively under development. The repository contains working foundations
 - A transactional SQLite desired/actual state repository with independent scope revisions, optimistic concurrency checks, restart persistence, and atomic reconciliation snapshots.
 - A policy-governed drift planner that turns supported missing, changed-generation, and unexpected workload drift into durable node commands; external resources remain observation-only and mutation is deny-by-default.
 - A transactional SQLite command outbox with leased at-least-once delivery, idempotent node-inbox acceptance, retry backoff, and dead-letter handling.
+- A leader-elected local reconciliation service loop that renews controller leases, scans persisted scopes, stages fenced commands, and dispatches through the durable outbox.
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
 - A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
@@ -144,6 +145,7 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Durable desired and actual state](docs/DURABLE-STATE.md)
 - [Policy-governed reconciliation](docs/POLICY-GOVERNED-RECONCILIATION.md)
 - [Durable command outbox](docs/DURABLE-COMMAND-OUTBOX.md)
+- [Leader-elected reconciliation service](docs/RECONCILIATION-SERVICE.md)
 
 ## Non-negotiable engineering principles
 
