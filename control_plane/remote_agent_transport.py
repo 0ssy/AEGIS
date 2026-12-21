@@ -814,6 +814,10 @@ class NodeHeartbeatReceiver:
             for item in resources:
                 if item.resource.metadata.get("node_id") != heartbeat.node_id:
                     raise PermissionError("actual resource is not owned by reporting node")
+                if item.resource.resource_type != "workload" or item.resource.ownership not in {
+                    Ownership.AEGIS, Ownership.ADOPTED
+                }:
+                    raise PermissionError("node may report only AEGIS-managed or adopted workloads")
             grouped[state.scope] = resources
         inserted = self.repository.record_node_heartbeat(
             heartbeat.node_id, sequence=envelope.sequence,
