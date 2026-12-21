@@ -42,15 +42,20 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def _resource_state(item, *, redact_secrets: bool = True) -> dict[str, Any]:
-    spec = dict(item.spec)
+def _redact_spec(spec_value: Mapping[str, Any]) -> dict[str, Any]:
+    spec = dict(spec_value)
     config = spec.get("config")
-    if redact_secrets and isinstance(config, Mapping) and "env" in config:
+    if isinstance(config, Mapping) and "env" in config:
         config = dict(config)
         env = config.get("env")
         if isinstance(env, Mapping):
             config["env"] = {str(key): "<redacted>" for key in env}
         spec["config"] = config
+    return spec
+
+
+def _resource_state(item) -> dict[str, Any]:
+    spec = _redact_spec(item.spec)
     return {
         "resource": {
             "resource_id": item.resource.resource_id,
@@ -162,7 +167,21 @@ class AegisHTTPAPI:
                             "revision": _json_value(snapshot.revision),
                             "desired": [_resource_state(item) for item in snapshot.desired.resources],
                             "actual": [_resource_state(item) for item in snapshot.actual.resources],
-                            "drift": [_json_value(item) for item in drift],
+                            "drift": [{
+                                "resource": {
+                                    "resource_id": item.resource.resource_id,
+                                    "resource_type": item.resource.resource_type,
+                                    "provider": item.resource.provider,
+                                    "ownership": item.resource.ownership.value,
+                                    "metadata": dict(item.resource.metadata),
+                                },
+                                "kind": item.kind,
+                                "desired": _redact_spec(item.desired),
+                                "actual": _redact_spec(item.actual),
+                                "scope": item.scope,
+                                "correlation_id": item.correlation_id,
+                                "contract_version": item.contract_version,
+                            } for item in drift],
                         })
                         return
                     if method == "POST" and path == "/v1/deployments":
