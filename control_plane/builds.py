@@ -511,6 +511,11 @@ class BuildService:
                 record.build_id, "unexpected local build failure",
                 worker_id=worker_id, now=self.clock(),
             )
+        if not isinstance(artifact_id, str) or not _IMAGE_ID.fullmatch(artifact_id):
+            return self.repository.mark_failed(
+                record.build_id, "builder returned an invalid immutable image ID",
+                worker_id=worker_id, now=self.clock(),
+            )
         return self.repository.mark_succeeded(
             record.build_id, artifact_id, worker_id=worker_id, now=self.clock()
         )
