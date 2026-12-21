@@ -18,8 +18,11 @@ from .outbox import OutboxDeliveryResult, OutboxDispatcher
 from .reconciliation_controller import ReconciliationBatch, ReconciliationController, ReconciliationDecision
 from .reconciliation_service import ReconciliationCycleResult, ReconciliationService
 from .remote_agent_transport import (
-    CommandEnvelopeSigner, NodeCommandHTTPClient, NodeCommandHTTPServer,
-    NodeCommandReceiver, RemoteDeliveryError, RemoteNodeInbox,
+    AcknowledgementEnvelopeSigner, AcknowledgementReceipt,
+    CommandEnvelopeSigner, ControlPlaneAcknowledgementHTTPServer,
+    NodeAcknowledgementHTTPClient, NodeAcknowledgementReceiver,
+    NodeCommandHTTPClient, NodeCommandHTTPServer, NodeCommandReceiver,
+    RemoteDeliveryError, RemoteNodeInbox, SignedAcknowledgementEnvelope,
     SignedCommandEnvelope, SQLiteControllerFenceStore, SQLiteSequenceStore,
 )
 from .placement import (
@@ -68,7 +71,10 @@ __all__ = [
     "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",
     "OutboxDispatcher", "ReconciliationBatch", "ReconciliationController",
     "ReconciliationDecision", "ReconciliationCycleResult", "ReconciliationService",
-    "CommandEnvelopeSigner", "NodeCommandHTTPClient", "NodeCommandHTTPServer",
+    "AcknowledgementEnvelopeSigner", "AcknowledgementReceipt",
+    "CommandEnvelopeSigner", "ControlPlaneAcknowledgementHTTPServer",
+    "NodeAcknowledgementHTTPClient", "NodeAcknowledgementReceiver",
+    "SignedAcknowledgementEnvelope", "NodeCommandHTTPClient", "NodeCommandHTTPServer",
     "NodeCommandReceiver", "RemoteDeliveryError", "RemoteNodeInbox",
     "SignedCommandEnvelope", "SQLiteControllerFenceStore", "SQLiteSequenceStore",
     "SecureNodeAgentTransport", "SQLiteReplayGuard", "SignedAgentEnvelope", "WorkloadLease",
