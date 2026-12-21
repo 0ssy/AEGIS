@@ -1,0 +1,220 @@
+"""Local node-agent command consumer and hardened Docker CLI adapter."""
+from __future__ import annotations
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import threading
+from typing import Any, Callable, Mapping, Optional, Protocol
+from .agent_commands import (
+    AcknowledgementStatus, AgentCommandAcknowledgement,
+    AgentCommandInbox, AgentOperation,
+)
+
+class RuntimeExecutionError(RuntimeError):
+    pass
+
+class WorkloadRuntime(Protocol):
+    def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None: ...
+    def stop(self, node_id: str, workload_id: str, generation: int) -> None: ...
+    def restart(self, node_id: str, workload_id: str, generation: int) -> None: ...
+    def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]: ...
+
+@dataclass(frozen=True)
+class AgentRunResult:
+    command_id: str
+    status: AcknowledgementStatus
+    detail: Optional[str] = None
+
+class DockerCLIAdapter:
+    """Executes only digest-pinned local images; never pulls or invokes a shell."""
+    DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+    ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    RESTART = {"never": "no", "on-failure": "on-failure", "always": "always"}
+
+    def __init__(self, executable: str = "docker", *, timeout_seconds: float = 30.0,
+                 runner: Callable[..., subprocess.CompletedProcess] = subprocess.run):
+        resolved = shutil.which(executable) if "/" not in executable else executable
+        if not resolved:
+            raise RuntimeExecutionError(f"OCI runtime executable not found: {executable}")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
+
+    @staticmethod
+    def _name(node: str, workload: str, generation: int) -> str:
+        raw = f"{node}|{workload}|{generation}".encode()
+        return "aegis-" + hashlib.sha256(raw).hexdigest()[:24]
+
+    def _run(self, args: list[str], check: bool = True):
+        try:
+            result = self.runner([self.executable, *args], capture_output=True,
+                                 text=True, timeout=self.timeout_seconds, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeExecutionError(f"OCI runtime invocation failed: {exc}") from exc
+        if check and result.returncode:
+            raise RuntimeExecutionError((result.stderr or result.stdout or "OCI runtime failed")[:2000])
+        return result
+
+    def _inspect(self, name: str):
+        result = self._run(["container", "inspect", name], check=False)
+        if result.returncode:
+            error = (result.stderr or "").lower()
+            if "no such object" in error or "no such container" in error:
+                return None
+            raise RuntimeExecutionError((result.stderr or "container inspect failed")[:2000])
+        try:
+            return json.loads(result.stdout)[0]
+        except (ValueError, IndexError, TypeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI inspect response") from exc
+
+    def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None:
+        image = payload.get("artifact_id")
+        if not isinstance(image, str) or not self.DIGEST.fullmatch(image):
+            raise ValueError("artifact_id must be a sha256 image ID")
+        config = payload.get("config", {})
+        if not isinstance(config, Mapping):
+            raise ValueError("config must be an object")
+        name = self._name(node_id, workload_id, generation)
+        labels = {
+            "io.aegis.managed": "true", "io.aegis.node": node_id,
+            "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
+        }
+        existing = self._inspect(name)
+        if existing is not None:
+            actual = existing.get("Config", {}).get("Labels") or {}
+            if any(actual.get(k) != v for k, v in labels.items()):
+                raise RuntimeExecutionError("Container name belongs to a different workload")
+            if existing.get("Image") != image:
+                raise RuntimeExecutionError("Existing workload generation uses a different image")
+            if not existing.get("State", {}).get("Running"):
+                self._run(["start", name])
+            return
+        self._run(["image", "inspect", image])
+        args = [
+            "create", "--name", name, "--pull=never", "--network=none",
+            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
+            "--pids-limit=128", "--restart",
+            self.RESTART.get(config.get("restart_policy", "never"), "no"),
+        ]
+        for key, value in labels.items():
+            args.extend(["--label", f"{key}={value}"])
+        cpu = config.get("cpu_millis", 1000)
+        memory = config.get("memory_mb", 512)
+        if not isinstance(cpu, int) or isinstance(cpu, bool) or cpu < 1:
+            raise ValueError("cpu_millis must be a positive integer")
+        if not isinstance(memory, int) or isinstance(memory, bool) or memory < 1:
+            raise ValueError("memory_mb must be a positive integer")
+        args.extend(["--cpus", f"{cpu / 1000:.3f}", "--memory", f"{memory}m"])
+        workdir = config.get("working_directory")
+        if workdir is not None:
+            if not isinstance(workdir, str) or not workdir.startswith("/") or ".." in workdir.split("/"):
+                raise ValueError("working_directory must be an absolute normalized path")
+            args.extend(["--workdir", workdir])
+        env = config.get("env", {})
+        if not isinstance(env, Mapping):
+            raise ValueError("env must be an object")
+        for key, value in sorted(env.items()):
+            if not isinstance(key, str) or not self.ENV_NAME.fullmatch(key) or not isinstance(value, str):
+                raise ValueError("invalid environment variable")
+            args.extend(["--env", f"{key}={value}"])
+        args.append(image)
+        self._run(args)
+        self._run(["start", name])
+
+    def _owned(self, node_id: str, workload_id: str, generation: int):
+        name = self._name(node_id, workload_id, generation)
+        item = self._inspect(name)
+        if item is None:
+            return name, None
+        labels = item.get("Config", {}).get("Labels") or {}
+        expected = {
+            "io.aegis.managed": "true", "io.aegis.node": node_id,
+            "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
+        }
+        if any(labels.get(key) != value for key, value in expected.items()):
+            raise RuntimeExecutionError("Refusing to operate on a container not owned by this workload")
+        return name, item
+
+    def stop(self, node_id: str, workload_id: str, generation: int) -> None:
+        name, item = self._owned(node_id, workload_id, generation)
+        if item is not None and item.get("State", {}).get("Running"):
+            self._run(["stop", "--time", "10", name])
+
+    def restart(self, node_id: str, workload_id: str, generation: int) -> None:
+        name, item = self._owned(node_id, workload_id, generation)
+        if item is None:
+            raise RuntimeExecutionError("Workload does not exist")
+        self._run(["restart", "--time", "10", name])
+
+    def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
+        _, item = self._owned(node_id, workload_id, generation)
+        if item is None:
+            return {"exists": False, "running": False}
+        return {"exists": True, "running": bool(item.get("State", {}).get("Running")),
+                "status": item.get("State", {}).get("Status"), "image": item.get("Image"),
+                "container_id": item.get("Id")}
+
+class NodeAgent:
+    """Single-worker agent; validates authority and generation again before execution."""
+    def __init__(self, *, node_id: str, inbox: AgentCommandInbox, runtime: WorkloadRuntime,
+                 current_controller: Callable[[], tuple[str, int]],
+                 desired_generation: Callable[[str], Optional[int]],
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+        if not node_id.strip() or inbox.local_node_id != node_id:
+            raise ValueError("node and inbox identities must match")
+        self.node_id, self.inbox, self.runtime = node_id, inbox, runtime
+        self.current_controller, self.desired_generation, self.clock = current_controller, desired_generation, clock
+        self._lock = threading.Lock()
+
+    def run_once(self, limit: int = 32) -> tuple[AgentRunResult, ...]:
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        if not self._lock.acquire(blocking=False):
+            return ()
+        try:
+            return tuple(self._process(row) for row in self.inbox.pending()[:limit])
+        finally:
+            self._lock.release()
+
+    def _process(self, row: Mapping[str, Any]) -> AgentRunResult:
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("agent clock must be timezone-aware")
+        status, detail = AcknowledgementStatus.SUCCEEDED, None
+        try:
+            deadline = datetime.fromisoformat(row["deadline"])
+            if deadline.tzinfo is None or deadline.astimezone(timezone.utc) <= now.astimezone(timezone.utc):
+                raise PermissionError("command expired before execution")
+            controller, epoch = self.current_controller()
+            if row["controller_id"] != controller or int(row["controller_epoch"]) != int(epoch):
+                raise PermissionError("controller fence changed before execution")
+            generation = self.desired_generation(row["workload_id"])
+            if generation is None or int(generation) != int(row["workload_generation"]):
+                raise PermissionError("workload generation is no longer desired")
+            op = AgentOperation(row["operation"])
+            args = (self.node_id, row["workload_id"], int(row["workload_generation"]))
+            if op == AgentOperation.START_WORKLOAD:
+                self.runtime.start(*args, row["payload"])
+            elif op == AgentOperation.STOP_WORKLOAD:
+                self.runtime.stop(*args)
+            elif op == AgentOperation.RESTART_WORKLOAD:
+                self.runtime.restart(*args)
+            elif op == AgentOperation.INSPECT_WORKLOAD:
+                detail = json.dumps(self.runtime.inspect(*args), sort_keys=True)[:2000]
+        except PermissionError as exc:
+            status, detail = AcknowledgementStatus.REJECTED, str(exc)
+        except Exception as exc:
+            status, detail = AcknowledgementStatus.FAILED, str(exc)[:2000]
+        ack = AgentCommandAcknowledgement(
+            command_id=row["command_id"], node_id=self.node_id,
+            workload_id=row["workload_id"], workload_generation=int(row["workload_generation"]),
+            controller_epoch=int(row["controller_epoch"]), status=status,
+            acknowledged_at=now.astimezone(timezone.utc).isoformat(),
+            correlation_id=row["correlation_id"], detail=detail,
+        )
+        self.inbox.acknowledge(ack)
+        return AgentRunResult(row["command_id"], status, detail)
