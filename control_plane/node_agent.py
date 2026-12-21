@@ -94,6 +94,11 @@ class DockerCLIAdapter:
             if not isinstance(scope, str) or not scope.strip():
                 raise ValueError("scope must be a non-empty string")
             labels["io.aegis.scope"] = scope
+        readiness_probe = payload.get("readiness_probe")
+        if readiness_probe is not None:
+            if readiness_probe != "oci_healthcheck":
+                raise ValueError("readiness_probe is not allow-listed")
+            labels["io.aegis.readiness_probe"] = readiness_probe
         existing = self._inspect(name)
         if existing is not None:
             actual = existing.get("Config", {}).get("Labels") or {}
@@ -168,9 +173,16 @@ class DockerCLIAdapter:
         _, item = self._owned(node_id, workload_id, generation)
         if item is None:
             return {"exists": False, "running": False}
-        return {"exists": True, "running": bool(item.get("State", {}).get("Running")),
-                "status": item.get("State", {}).get("Status"), "image": item.get("Image"),
-                "container_id": item.get("Id")}
+        state = item.get("State", {})
+        health = state.get("Health") or {}
+        config = item.get("Config") or {}
+        return {
+            "exists": True, "running": bool(state.get("Running")),
+            "status": state.get("Status"), "image": item.get("Image"),
+            "container_id": item.get("Id"),
+            "health_status": health.get("Status"),
+            "healthcheck_configured": config.get("Healthcheck") is not None,
+        }
 
     def list_managed_workloads(self, node_id: str) -> tuple[dict[str, Any], ...]:
         """Observe only containers carrying AEGIS ownership and node labels."""
@@ -201,6 +213,7 @@ class DockerCLIAdapter:
                 continue
             state = item.get("State", {})
             config = item.get("Config", {})
+            health = state.get("Health") or {}
             host = item.get("HostConfig", {})
             env = {}
             for entry in config.get("Env") or ():
@@ -239,6 +252,10 @@ class DockerCLIAdapter:
                     "config": actual_config,
                     "_aegis_running": running,
                     "_aegis_status": state.get("Status", "unknown"),
+                    "_aegis_healthcheck_configured": config.get("Healthcheck") is not None,
+                    "_aegis_health_status": health.get("Status"),
+                    **({"readiness_probe": labels["io.aegis.readiness_probe"]}
+                       if labels.get("io.aegis.readiness_probe") else {}),
                 },
             })
         return tuple(observations)
