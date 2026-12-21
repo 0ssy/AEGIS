@@ -206,3 +206,63 @@ class OCIImageExporter:
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+
+class OCIImageLoader:
+    """Fetch, verify, and load a remote OCI archive before agent execution."""
+
+    def __init__(
+        self,
+        client,
+        *,
+        executable: str = "docker",
+        cache_dir: str,
+        timeout_seconds: float = 900.0,
+        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    ):
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        resolved = shutil.which(executable) if "/" not in executable else executable
+        if not resolved:
+            raise ArtifactError(f"OCI runtime executable not found: {executable}")
+        self.client = client
+        self.executable = resolved
+        self.cache_dir = Path(cache_dir).expanduser().resolve()
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.cache_dir, 0o700)
+        except OSError:
+            pass
+        self.timeout_seconds = timeout_seconds
+        self.runner = runner
+
+    def ensure(self, manifest: ArtifactManifest | Mapping[str, object]) -> None:
+        value = manifest if isinstance(manifest, ArtifactManifest) else ArtifactManifest.from_dict(manifest)
+        inspected = self.runner(
+            [self.executable, "image", "inspect", value.artifact_id],
+            capture_output=True, text=True, timeout=min(self.timeout_seconds, 30), check=False,
+        )
+        if inspected.returncode == 0:
+            return
+        bundle_path = self.client.fetch(value, str(self.cache_dir))
+        try:
+            loaded = self.runner(
+                [self.executable, "image", "load", "--input", str(bundle_path)],
+                capture_output=True, text=True, timeout=self.timeout_seconds, check=False,
+            )
+            if loaded.returncode:
+                raise ArtifactError(
+                    (loaded.stderr or loaded.stdout or "OCI image load failed")[:2000]
+                )
+            verified = self.runner(
+                [self.executable, "image", "inspect", value.artifact_id],
+                capture_output=True, text=True, timeout=min(self.timeout_seconds, 30), check=False,
+            )
+            if verified.returncode:
+                raise ArtifactError("loaded OCI archive does not contain the declared image ID")
+        except subprocess.TimeoutExpired as exc:
+            raise ArtifactError("OCI image load or verification timed out") from exc
+        finally:
+            try:
+                bundle_path.unlink()
+            except FileNotFoundError:
+                pass
