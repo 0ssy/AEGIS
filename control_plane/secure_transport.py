@@ -281,7 +281,6 @@ class SecureNodeAgentTransport:
                 raise ValueError("node-agent message timestamp must precede envelope expiry")
         if not self.signer.verify(envelope, credential):
             raise PermissionError("node-agent signature verification failed")
-        expiry = self._parse_timestamp(envelope.expires_at)
         self.replay_guard.accept(
             envelope.message.node_id,
             envelope.nonce,
