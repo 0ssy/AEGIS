@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import tempfile
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -441,9 +442,12 @@ class TestDockerCLIAdapter(unittest.TestCase):
             if command[1:3]==["container","inspect"]:
                 return subprocess.CompletedProcess(command,1,stdout="",stderr="no such object")
             return subprocess.CompletedProcess(command,0,stdout="ok",stderr="")
-        adapter=DockerCLIAdapter(executable="/usr/bin/docker",runner=runner)
-        adapter.start_scoped(
-            "node-a","project-a","web",3,
+        with tempfile.TemporaryDirectory() as secret_dir:
+            adapter=DockerCLIAdapter(
+                executable="/usr/bin/docker",runner=runner,secret_tmp_dir=secret_dir
+            )
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
             {
                 "artifact_id":"sha256:"+"a"*64,
                 "runtime":"oci",
@@ -453,10 +457,11 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 "secret_values":{"DB_PASSWORD":secret},
             },
         )
-        self.assertEqual(len(env_paths),1)
-        self.assertFalse(Path(env_paths[0]).exists())
-        create=next(command for command in calls if "create" in command)
-        self.assertIn("io.aegis.secret-refs=", " ".join(create))
+            self.assertEqual(len(env_paths),1)
+            self.assertEqual(Path(env_paths[0]).parent,Path(secret_dir))
+            self.assertFalse(Path(env_paths[0]).exists())
+            create=next(command for command in calls if "create" in command)
+            self.assertIn("io.aegis.secret-refs=", " ".join(create))
 
     def test_observed_state_never_contains_resolved_secret_values(self):
         refs={"DB_PASSWORD":{"secret_id":"secret-1","version":2}}
