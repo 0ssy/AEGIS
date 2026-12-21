@@ -221,6 +221,145 @@ class TestDockerCLIAdapter(unittest.TestCase):
         create_args=self.runner.call_args_list[2].args[0]
         self.assertIn("io.aegis.scope=project-a"," ".join(create_args))
 
+    def test_project_network_is_internal_and_owned_by_node_and_scope(self):
+        network={
+            "Driver":"bridge","Internal":True,
+            "Labels":{
+                "io.aegis.managed":"true","io.aegis.node":"node-a",
+                "io.aegis.scope":"project-a",
+            },
+        }
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such network")
+        self.runner.side_effect=[
+            missing,
+            subprocess.CompletedProcess([],0,stdout="created",stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([network]),stderr=""),
+        ]
+        name=self.adapter._ensure_project_network("node-a","project-a")
+        self.assertTrue(name.startswith("aegis-net-"))
+        args=self.runner.call_args_list[1].args[0]
+        self.assertIn("network",args)
+        self.assertIn("--internal",args)
+
+    def test_project_network_refuses_foreign_or_non_internal_network(self):
+        self.adapter._inspect_network=Mock(return_value={
+            "Driver":"bridge","Internal":False,
+            "Labels":{"io.aegis.managed":"false"},
+        })
+        with self.assertRaisesRegex(RuntimeExecutionError,"outside AEGIS ownership"):
+            self.adapter._ensure_project_network("node-a","project-a")
+        self.runner.assert_not_called()
+
+    def test_project_network_start_uses_alias_and_loopback_only_publish(self):
+        network={
+            "Driver":"bridge","Internal":True,
+            "Labels":{
+                "io.aegis.managed":"true","io.aegis.node":"node-a",
+                "io.aegis.scope":"project-a",
+            },
+        }
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout=json.dumps([network]),stderr=""),
+            missing,
+            subprocess.CompletedProcess([],0,stdout="[]",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="created",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="started",stderr=""),
+        ]
+        self.adapter.start_scoped(
+            "node-a","project-a","web",3,
+            {
+                "artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                "config":{
+                    "network_mode":"project",
+                    "ports":[{"container_port":8080,"host_port":18080,"protocol":"tcp"}],
+                },
+            },
+        )
+        create_args=self.runner.call_args_list[3].args[0]
+        self.assertIn("--network",create_args)
+        self.assertIn(self.adapter._network_name("node-a","project-a"),create_args)
+        self.assertIn("--network-alias",create_args)
+        self.assertIn("web",create_args)
+        self.assertIn("127.0.0.1:18080:8080/tcp",create_args)
+        self.assertNotIn("--network=none",create_args)
+
+    def test_managed_workload_observation_includes_project_network_and_ports(self):
+        item={
+            "Id":"container-id","Image":"sha256:"+"a"*64,
+            "Config":{
+                "Image":"sha256:"+"a"*64,
+                "Labels":{
+                    "io.aegis.managed":"true","io.aegis.node":"node-a",
+                    "io.aegis.scope":"project-a","io.aegis.workload":"web",
+                    "io.aegis.generation":"3",
+                },
+                "Env":[],
+            },
+            "HostConfig":{
+                "NetworkMode":self.adapter._network_name("node-a","project-a"),
+                "NanoCpus":1000000000,"Memory":536870912,
+                "RestartPolicy":{"Name":"no"},
+                "PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"18080"}]},
+            },
+            "State":{"Running":True,"Status":"running","Health":{"Status":"healthy"}},
+        }
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout="container-id\n",stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([item]),stderr=""),
+        ]
+        observed=self.adapter.list_managed_workloads("node-a")
+        config=observed[0]["spec"]["config"]
+        self.assertEqual(config["network_mode"],"project")
+        self.assertEqual(config["ports"],[
+            {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+        ])
+
+    def test_project_network_requires_scope(self):
+        with self.assertRaisesRegex(ValueError,"requires a project scope"):
+            self.adapter.start(
+                "node-a","web",3,
+                {
+                    "artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                    "config":{"network_mode":"project"},
+                },
+            )
+        self.runner.assert_not_called()
+
+    def test_project_container_refuses_existing_container_on_wrong_network(self):
+        network={
+            "Driver":"bridge","Internal":True,
+            "Labels":{
+                "io.aegis.managed":"true","io.aegis.node":"node-a",
+                "io.aegis.scope":"project-a",
+            },
+        }
+        existing={
+            "Config":{
+                "Image":"sha256:"+"a"*64,
+                "Labels":{
+                    "io.aegis.managed":"true","io.aegis.node":"node-a",
+                    "io.aegis.scope":"project-a","io.aegis.workload":"web",
+                    "io.aegis.generation":"3",
+                },
+            },
+            "HostConfig":{"NetworkMode":"none"},
+            "State":{"Running":True},
+        }
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout=json.dumps([network]),stderr=""),
+            subprocess.CompletedProcess([],0,stdout=json.dumps([existing]),stderr=""),
+        ]
+        with self.assertRaisesRegex(RuntimeExecutionError,"different network mode"):
+            self.adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {
+                    "artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                    "config":{"network_mode":"project"},
+                },
+            )
+        self.assertEqual(self.runner.call_count,2)
+
     def test_container_identity_isolated_by_project_scope(self):
         first=self.adapter._name("node-a","web",3,"project-a")
         second=self.adapter._name("node-a","web",3,"project-b")

@@ -180,6 +180,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 
 - A single-node runtime bootstrap now composes the persistent local control plane, Docker-compatible build/runtime adapters, node agent, fenced reconciliation loop, actual-state heartbeat ingestion, and loopback HTTP API. It is executable via `python -m control_plane.server`. This is a local development/runtime foundation, not cluster HA, public operator access, or a packaged OS service.
 
+- The local OCI runtime now supports isolated-by-default workloads and opt-in per-project internal bridge networks. Workloads receive project-local network aliases, and explicit host port mappings bind only to 127.0.0.1. Cross-project networking, external egress, public ingress, gateways, and managed DNS remain unimplemented.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.

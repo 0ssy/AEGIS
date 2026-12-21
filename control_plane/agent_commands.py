@@ -613,7 +613,7 @@ class AgentCommandInbox:
                     raise ValueError("config must be an object")
                 allowed_config = {
                     "env", "cpu_millis", "memory_mb",
-                    "restart_policy", "working_directory",
+                    "restart_policy", "working_directory", "network_mode", "ports",
                 }
                 if not set(config).issubset(allowed_config):
                     raise ValueError("config contains unsupported or executable fields")
@@ -641,6 +641,34 @@ class AgentCommandInbox:
                     or ".." in config["working_directory"].split("/")
                 ):
                     raise ValueError("config.working_directory must be an absolute normalized path")
+                network_mode = config.get("network_mode", "isolated")
+                if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
+                    raise ValueError("config.network_mode must be isolated or project")
+                ports = config.get("ports", [])
+                if not isinstance(ports, list) or len(ports) > 32:
+                    raise ValueError("config.ports must be a list of at most 32 port mappings")
+                used_host_ports = set()
+                for item in ports:
+                    if not isinstance(item, Mapping) or not set(item).issubset(
+                        {"container_port", "host_port", "protocol"}
+                    ) or not {"container_port", "host_port"}.issubset(item):
+                        raise ValueError("each config.ports item requires container_port and host_port")
+                    for field_name in ("container_port", "host_port"):
+                        value = item[field_name]
+                        if (
+                            not isinstance(value, int) or isinstance(value, bool)
+                            or not 1 <= value <= 65535
+                        ):
+                            raise ValueError(f"config.ports {field_name} must be between 1 and 65535")
+                    protocol = item.get("protocol", "tcp")
+                    if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
+                        raise ValueError("config.ports protocol must be tcp or udp")
+                    host_identity = (item["host_port"], protocol)
+                    if host_identity in used_host_ports:
+                        raise ValueError("config.ports contains a duplicate host port/protocol mapping")
+                    used_host_ports.add(host_identity)
+                if ports and network_mode != "project":
+                    raise ValueError("config.ports requires network_mode=project")
                 if len(json.dumps(config)) > 16384:
                     raise ValueError("config exceeds the 16 KiB contract limit")
         elif payload:

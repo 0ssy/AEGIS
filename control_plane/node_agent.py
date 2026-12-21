@@ -62,6 +62,92 @@ class DockerCLIAdapter:
         ).encode()
         return "aegis-" + hashlib.sha256(raw).hexdigest()[:24]
 
+    @staticmethod
+    def _network_name(node: str, scope: str) -> str:
+        raw = f"{node}|{scope}".encode()
+        return "aegis-net-" + hashlib.sha256(raw).hexdigest()[:20]
+
+    def _inspect_network(self, name: str):
+        result = self._run(["network", "inspect", name], check=False)
+        if result.returncode:
+            error = (result.stderr or "").lower()
+            if "no such network" in error or "not found" in error:
+                return None
+            raise RuntimeExecutionError((result.stderr or "network inspect failed")[:2000])
+        try:
+            values = json.loads(result.stdout)
+            if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+                raise ValueError("unexpected network inspect shape")
+            return values[0]
+        except (ValueError, TypeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI network inspect response") from exc
+
+    def _ensure_project_network(self, node_id: str, scope: str) -> str:
+        self._validate_scope(scope)
+        name = self._network_name(node_id, scope)
+        network = self._inspect_network(name)
+        labels = {
+            "io.aegis.managed": "true",
+            "io.aegis.node": node_id,
+            "io.aegis.scope": scope,
+        }
+        if network is None:
+            args = [
+                "network", "create", "--driver", "bridge", "--internal",
+            ]
+            for key, value in labels.items():
+                args.extend(["--label", f"{key}={value}"])
+            args.append(name)
+            created = self._run(args, check=False)
+            # Concurrent node-agent workers may race to create the same network.
+            network = self._inspect_network(name)
+            if network is None:
+                detail = created.stderr or created.stdout or "OCI network creation failed"
+                raise RuntimeExecutionError(detail[:2000])
+        actual_labels = network.get("Labels") or {}
+        if (
+            network.get("Driver") != "bridge"
+            or network.get("Internal") is not True
+            or any(actual_labels.get(key) != value for key, value in labels.items())
+        ):
+            raise RuntimeExecutionError(
+                "project network name is occupied by a network outside AEGIS ownership"
+            )
+        return name
+
+    @staticmethod
+    def _validated_port_mappings(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+        ports = config.get("ports", [])
+        if not isinstance(ports, list) or len(ports) > 32:
+            raise ValueError("ports must be a list of at most 32 mappings")
+        normalized = []
+        used = set()
+        for item in ports:
+            if not isinstance(item, Mapping) or not set(item).issubset(
+                {"container_port", "host_port", "protocol"}
+            ) or not {"container_port", "host_port"}.issubset(item):
+                raise ValueError("each port mapping requires container_port and host_port")
+            for field_name in ("container_port", "host_port"):
+                value = item[field_name]
+                if (
+                    not isinstance(value, int) or isinstance(value, bool)
+                    or not 1 <= value <= 65535
+                ):
+                    raise ValueError(f"{field_name} must be between 1 and 65535")
+            protocol = item.get("protocol", "tcp")
+            if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
+                raise ValueError("port protocol must be tcp or udp")
+            identity = (item["host_port"], protocol)
+            if identity in used:
+                raise ValueError("duplicate host port/protocol mapping")
+            used.add(identity)
+            normalized.append({
+                "container_port": item["container_port"],
+                "host_port": item["host_port"],
+                "protocol": protocol,
+            })
+        return normalized
+
     def _run(self, args: list[str], check: bool = True):
         try:
             result = self.runner([self.executable, *args], capture_output=True,
@@ -111,6 +197,18 @@ class DockerCLIAdapter:
             raise ValueError("config must be an object")
         if scope is not None:
             self._validate_scope(scope)
+        network_mode = config.get("network_mode", "isolated")
+        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
+            raise ValueError("network_mode must be isolated or project")
+        ports = self._validated_port_mappings(config)
+        if ports and network_mode != "project":
+            raise ValueError("port mappings require network_mode=project")
+        if network_mode == "project" and scope is None:
+            raise ValueError("project networking requires a project scope")
+        project_network = (
+            self._ensure_project_network(node_id, scope)
+            if network_mode == "project" and scope is not None else None
+        )
         name = self._name(node_id, workload_id, generation, scope)
         labels = {
             "io.aegis.managed": "true", "io.aegis.node": node_id,
@@ -130,16 +228,29 @@ class DockerCLIAdapter:
                 raise RuntimeExecutionError("Container name belongs to a different workload")
             if existing.get("Config", {}).get("Image") != image:
                 raise RuntimeExecutionError("Existing workload generation uses a different image")
+            host = existing.get("HostConfig", {}) or {}
+            expected_network = project_network or "none"
+            if host.get("NetworkMode", "none") != expected_network:
+                raise RuntimeExecutionError("Existing workload generation uses a different network mode")
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             return
         self._run(["image", "inspect", image])
+        network_args = (
+            ["--network", project_network, "--network-alias", workload_id]
+            if project_network else ["--network=none"]
+        )
         args = [
-            "create", "--name", name, "--pull=never", "--network=none",
+            "create", "--name", name, "--pull=never", *network_args,
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
             "--pids-limit=128", "--restart",
             self.RESTART.get(config.get("restart_policy", "never"), "no"),
         ]
+        for port in ports:
+            args.extend([
+                "--publish",
+                f"127.0.0.1:{port['host_port']}:{port['container_port']}/{port['protocol']}",
+            ])
         for key, value in labels.items():
             args.extend(["--label", f"{key}={value}"])
         cpu = config.get("cpu_millis", 1000)
@@ -268,11 +379,45 @@ class DockerCLIAdapter:
                     env[key] = value
             restart_name = (host.get("RestartPolicy") or {}).get("Name", "no")
             restart_policy = {"no": "never", "on-failure": "on-failure", "always": "always"}.get(restart_name)
+            network_value = host.get("NetworkMode", "none")
+            network_mode = (
+                "isolated" if network_value == "none"
+                else "project" if isinstance(network_value, str) and network_value.startswith("aegis-net-")
+                else "unsupported"
+            )
+            actual_ports = []
+            for container_binding, bindings in (host.get("PortBindings") or {}).items():
+                try:
+                    container_port, protocol = container_binding.split("/", 1)
+                    container_port = int(container_port)
+                except (ValueError, AttributeError):
+                    continue
+                for binding in bindings or ():
+                    try:
+                        host_port = int(binding.get("HostPort", ""))
+                    except (TypeError, ValueError):
+                        continue
+                    mapped = {
+                        "container_port": container_port,
+                        "host_port": host_port,
+                        "protocol": protocol,
+                    }
+                    host_ip = binding.get("HostIp", "")
+                    if host_ip not in {"127.0.0.1", "::1"}:
+                        mapped["host_ip"] = host_ip
+                    actual_ports.append(mapped)
+            actual_ports.sort(
+                key=lambda item: (
+                    item["container_port"], item["host_port"], item["protocol"]
+                )
+            )
             actual_config = {
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
                 "env": env,
                 "restart_policy": restart_policy or "never",
+                "network_mode": network_mode,
+                "ports": actual_ports,
             }
             if config.get("WorkingDir"):
                 actual_config["working_directory"] = config["WorkingDir"]

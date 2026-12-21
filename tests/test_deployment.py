@@ -102,6 +102,43 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 config={"restart_policy":[]},
             )
 
+    def test_deployment_normalizes_isolated_network_defaults(self):
+        request = self.request(config={"memory_mb":256})
+        self.assertEqual(request.config["network_mode"],"isolated")
+        self.assertEqual(request.config["ports"],[])
+        self.assertEqual(request.config["cpu_millis"],1000)
+        self.assertEqual(request.config["memory_mb"],256)
+
+    def test_project_network_and_loopback_port_mapping_are_validated(self):
+        request = self.request(config={
+            "network_mode":"project",
+            "ports":[{"container_port":8080,"host_port":18080,"protocol":"tcp"}],
+        })
+        self.assertEqual(request.config["network_mode"],"project")
+        self.assertEqual(request.config["ports"],[
+            {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+        ])
+
+    def test_port_mappings_are_rejected_for_isolated_networks(self):
+        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+            self.request(config={
+                "ports":[{"container_port":8080,"host_port":18080}]
+            })
+
+    def test_invalid_and_duplicate_port_mappings_are_rejected(self):
+        invalid = [
+            [{"container_port":0,"host_port":18080}],
+            [{"container_port":8080,"host_port":70000}],
+            [{"container_port":8080,"host_port":18080,"protocol":"icmp"}],
+            [
+                {"container_port":8080,"host_port":18080},
+                {"container_port":8081,"host_port":18080},
+            ],
+        ]
+        for ports in invalid:
+            with self.subTest(ports=ports), self.assertRaises(ValueError):
+                self.request(config={"network_mode":"project","ports":ports})
+
     def test_build_to_desired_state_to_node_command_is_integrated(self):
         result = self.service.deploy(self.request())
         self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
