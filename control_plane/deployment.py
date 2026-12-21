@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
+import re
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
@@ -66,7 +67,7 @@ class DeploymentRequest:
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy",
-            "working_directory", "network_mode", "ports",
+            "working_directory", "network_mode", "ports", "secret_refs",
         }
         config = dict(self.config)
         if not set(config).issubset(allowed):
@@ -134,6 +135,32 @@ class DeploymentRequest:
             })
         if normalized_ports and network_mode != "project":
             raise ValueError("config.ports requires network_mode=project")
+        secret_refs = config.get("secret_refs", {})
+        if not isinstance(secret_refs, Mapping):
+            raise ValueError("config.secret_refs must map environment names to secret references")
+        normalized_secret_refs = {}
+        for env_name, reference in secret_refs.items():
+            if not isinstance(env_name, str) or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]*", env_name
+            ):
+                raise ValueError("config.secret_refs contains an invalid environment name")
+            if env_name in config.get("env", {}):
+                raise ValueError("an environment name cannot have both a plaintext value and a secret reference")
+            if (
+                not isinstance(reference, Mapping)
+                or set(reference) != {"secret_id", "version"}
+                or not isinstance(reference.get("secret_id"), str)
+                or not reference["secret_id"].strip()
+                or len(reference["secret_id"]) > 128
+                or not isinstance(reference.get("version"), int)
+                or isinstance(reference.get("version"), bool)
+                or reference["version"] < 1
+            ):
+                raise ValueError("each secret reference requires secret_id and positive version")
+            normalized_secret_refs[env_name] = {
+                "secret_id": reference["secret_id"],
+                "version": reference["version"],
+            }
         # Persist explicit defaults so desired and observed runtime specs compare
         # deterministically during reconciliation.
         normalized = {
@@ -143,6 +170,7 @@ class DeploymentRequest:
             "env": dict(config.get("env", {})),
             "network_mode": network_mode,
             "ports": normalized_ports,
+            "secret_refs": normalized_secret_refs,
         }
         if "working_directory" in config:
             normalized["working_directory"] = config["working_directory"]
