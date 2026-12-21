@@ -134,6 +134,35 @@ class TestDurableCommandOutbox(unittest.TestCase):
         self.assertEqual(self.repo.outbox_records()[0]["status"],"DELIVERED")
         self.assertEqual(dispatcher.dispatch_once("worker-a",inbox_for_node=lambda node:self.inbox),())
 
+    def test_redelivery_after_dispatcher_crash_is_suppressed_by_node_inbox(self):
+        self.stage()
+        first=self.repo.claim_outbox("worker-a",lease_seconds=5,now=NOW)
+        first_accept=self.inbox.accept(
+            first[0].command,current_controller_id="controller-a",
+            current_controller_epoch=4,now=NOW,
+        )
+        self.assertFalse(first_accept.duplicate)
+        dispatcher=OutboxDispatcher(
+            self.repo,current_controller=lambda:("controller-a",4),
+            clock=lambda:NOW+timedelta(seconds=6),
+        )
+        result=dispatcher.dispatch_once(
+            "worker-b",inbox_for_node=lambda node:self.inbox
+        )
+        self.assertEqual(result[0].status,"DELIVERED")
+        self.assertTrue(result[0].duplicate)
+        self.assertEqual(len(self.inbox.pending()),1)
+        self.assertEqual(self.repo.outbox_records()[0]["status"],"DELIVERED")
+
+    def test_expired_worker_cannot_release_reclaimed_lease(self):
+        self.stage()
+        self.repo.claim_outbox("worker-a",lease_seconds=5,now=NOW)
+        self.repo.claim_outbox("worker-b",lease_seconds=5,now=NOW+timedelta(seconds=6))
+        with self.assertRaises(OutboxLeaseError):
+            self.repo.release_outbox(
+                "cmd-1","worker-a","late failure",now=NOW+timedelta(seconds=7)
+            )
+
     def test_stale_controller_command_is_dead_lettered(self):
         self.stage()
         dispatcher=OutboxDispatcher(
