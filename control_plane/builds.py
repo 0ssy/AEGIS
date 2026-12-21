@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 import hashlib
 import json
+import math
 import re
 import shutil
 import sqlite3
@@ -59,7 +60,12 @@ class BuildRequest:
             raise ValueError("build context_path is required")
         if not isinstance(self.dockerfile, str) or not self.dockerfile.strip():
             raise ValueError("dockerfile is required")
-        if Path(self.dockerfile).is_absolute() or ".." in Path(self.dockerfile).parts:
+        if (
+            Path(self.dockerfile).is_absolute()
+            or ".." in Path(self.dockerfile).parts
+            or "\\" in self.dockerfile
+            or ":" in self.dockerfile
+        ):
             raise ValueError("dockerfile must be a safe path relative to the build context")
         identifier = self.build_id or str(uuid.uuid4())
         if not _BUILD_ID.fullmatch(identifier):
@@ -262,8 +268,12 @@ class LocalOCIBuilder:
         roots = tuple(Path(item).expanduser().resolve(strict=True) for item in allowed_roots)
         if not roots or any(not root.is_dir() for root in roots):
             raise ValueError("allowed_roots must contain existing directories")
-        if timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
+        if (
+            not isinstance(timeout_seconds, (int, float))
+            or isinstance(timeout_seconds, bool)
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0
+        ):
+            raise ValueError("timeout_seconds must be finite and positive")
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
             raise BuildExecutionError(f"OCI builder executable not found: {executable}")
