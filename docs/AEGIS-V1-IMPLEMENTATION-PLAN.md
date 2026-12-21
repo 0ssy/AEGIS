@@ -150,6 +150,6 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - No hidden resource ownership.
 - No security trade-off disguised as developer convenience.
 
-## Current engineering gate\n\nThe package-integration and local hardening increment is maintained on draft PR #14. GitHub Actions compiles the repository and runs unittest discovery. At the initial PR validation point, 149 tests passed; later node-persistence additions require a fresh CI run before this count is updated. The PR is not merged and its branch must pass current checks before integration.\n\n## Definition of done for a capability
+## Current engineering gate\n\nThe package-integration and local hardening increment is maintained on draft PR #14. GitHub Actions compiles the repository and runs unittest discovery. At the initial PR validation point, 149 tests passed before the node-persistence facade additions; those later changes are awaiting a fresh CI run. The PR is not merged and its branch must pass current checks before integration.\n\n## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
