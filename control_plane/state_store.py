@@ -417,9 +417,10 @@ class SQLiteStateRepository:
             return status
 
     def dead_letter_outbox(
-        self, command_id: str, worker_id: str, error: str
+        self, command_id: str, worker_id: str, error: str,
+        *, now: Optional[datetime] = None,
     ) -> None:
-        current = datetime.now(timezone.utc).isoformat()
+        current = self._aware_now(now).isoformat()
         with self._lock:
             cursor = self._db.execute(
                 """
