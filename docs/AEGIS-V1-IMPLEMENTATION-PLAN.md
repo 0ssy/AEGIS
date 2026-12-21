@@ -172,6 +172,8 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #30 merged leased local build workers, bounded retries, legacy in-flight record migration, and stale-worker fencing after 299 tests passed.
 - A local build-to-deployment orchestration service is implemented on the current feature branch. It connects immutable local builds to desired-state updates, policy-governed reconciliation, and local node inbox dispatch; remote artifact distribution and rollout/rollback remain planned.
 
+- The local control-plane HTTP API is implemented on the current feature branch: authenticated loopback health, scope/state/drift inspection, and local deployment submission. It explicitly rejects network binding and plaintext environment values; drift and state responses redact environment values. The API is not yet a remote operator gateway or a packaged production service.
+
 ## Definition of done for a capability
 
 A capability is ready to be described as implemented only when it has a versioned contract, bounded code, observable evidence, tests for important failure behavior, and documentation that states its limitations. Until then, it remains designed, contract-ready, or planned.
