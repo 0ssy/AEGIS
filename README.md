@@ -24,6 +24,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
 - A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- A bounded local OCI build pipeline with allowed-root context validation, relative Dockerfile enforcement, network-disabled/no-pull builds, immutable image-ID verification, and durable SQLite build records.
 - A supervisor-neutral node-agent service loop that polls commands, flushes durable acknowledgements, sends scheduled heartbeats, and retries temporary heartbeat failures with bounded exponential backoff; OS-specific service packaging remains external.
 - Optional OCI image healthcheck readiness gates: healthy workloads pass, starting/missing healthchecks wait without restart, and unhealthy workloads require explicit policy approval before same-generation restart.
 - Mutually authenticated HTTPS command, execution-acknowledgement, and node-heartbeat channels with HMAC-signed envelopes, replay protection, persistent controller fencing, durable node-side acknowledgement retries, and per-node actual-state ingestion. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
@@ -39,7 +40,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Distributed consensus or production multi-host scheduler failover.
 - Production credential issuance/rotation, certificate-to-node identity binding, managed certificate lifecycle, and secure key storage. mTLS command, acknowledgement, and heartbeat transports are implemented, but still require provisioned certificates and credentials.
 - Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
-- Production build executors, application deployment, rollout, rollback, artifact registry, image distribution, and runtime lifecycle reconciliation. The current Docker adapter is local-only and requires preloaded immutable images.
+- Remote/production build workers, remote source contexts, OCI artifact registry and image distribution, signed build provenance, SBOM/security scanning, multi-architecture builds, rollout promotion, rollback, and old-generation cleanup. The current builder and runtime are local-only.
 - Service discovery, network policy enforcement, ingress, and provider-backed networking.
 - Persistent volume provisioning, backup, snapshots, and restoration adapters.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
