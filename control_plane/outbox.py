@@ -77,27 +77,35 @@ class OutboxDispatcher:
                 now=now,
             )
         except (PermissionError, ValueError, IdempotencyConflictError, KeyError) as exc:
-            self.repository.dead_letter_outbox(
-                command.command_id, lease.worker_id, str(exc)
-            )
+            try:
+                self.repository.dead_letter_outbox(
+                    command.command_id, lease.worker_id, str(exc), now=self.clock()
+                )
+            except OutboxLeaseError:
+                return OutboxDeliveryResult(
+                    command.command_id, "DELIVERY_UNCONFIRMED", error=str(exc)[:2000]
+                )
             return OutboxDeliveryResult(command.command_id, "DEAD_LETTER", error=str(exc)[:2000])
         except Exception as exc:
-            status = self.repository.release_outbox(
-                command.command_id, lease.worker_id, str(exc),
-                max_attempts=max_attempts, now=now,
-            )
+            try:
+                status = self.repository.release_outbox(
+                    command.command_id, lease.worker_id, str(exc),
+                    max_attempts=max_attempts, now=self.clock(),
+                )
+            except OutboxLeaseError:
+                status = "DELIVERY_UNCONFIRMED"
             return OutboxDeliveryResult(command.command_id, status, error=str(exc)[:2000])
 
         try:
             self.repository.acknowledge_outbox(
                 command.command_id, lease.worker_id, now=self.clock()
             )
-        except OutboxLeaseError as exc:
+        except Exception as exc:
             # The node may already have committed. Leave the expired lease to
             # be reclaimed and safely redelivered using inbox idempotency.
             return OutboxDeliveryResult(
                 command.command_id, "DELIVERY_UNCONFIRMED",
-                duplicate=acceptance.duplicate, error=str(exc),
+                duplicate=acceptance.duplicate, error=str(exc)[:2000],
                 acceptance=acceptance,
             )
         return OutboxDeliveryResult(
