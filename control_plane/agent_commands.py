@@ -176,7 +176,7 @@ class AgentCommandInbox:
         if current.tzinfo is None:
             raise ValueError("now must be timezone-aware")
         current = current.astimezone(timezone.utc)
-        self._validate(command, current)
+        self._validate(command, current, allow_expired_retry=True)
         if command.target_node_id != self.local_node_id:
             raise PermissionError("command is addressed to a different node")
         if (
@@ -210,6 +210,9 @@ class AgentCommandInbox:
                     acknowledged_at=existing["acknowledged_at"],
                     detail=existing["ack_detail"],
                 )
+
+            if self._timestamp(command.deadline, "deadline") <= current:
+                raise ValueError("command deadline has expired")
 
             pending = self.connection.execute(
                 "SELECT COUNT(*) FROM agent_command WHERE node_id = ? AND status = 'ACCEPTED'",
@@ -339,7 +342,9 @@ class AgentCommandInbox:
             acknowledgement=acknowledgement,
         )
 
-    def _validate(self, command: AgentCommand, now: datetime) -> None:
+    def _validate(
+        self, command: AgentCommand, now: datetime, *, allow_expired_retry: bool = False
+    ) -> None:
         if command.schema_version != COMMAND_SCHEMA_VERSION:
             raise ValueError("unsupported agent command schema version")
         required = (
@@ -356,7 +361,7 @@ class AgentCommandInbox:
             raise ValueError("workload_generation and controller_epoch must be positive")
         issued = self._timestamp(command.issued_at, "issued_at")
         deadline = self._timestamp(command.deadline, "deadline")
-        if deadline <= now:
+        if deadline <= now and not allow_expired_retry:
             raise ValueError("command deadline has expired")
         if issued > now + timedelta(seconds=self.max_clock_skew_seconds):
             raise ValueError("command issue time is too far in the future")
