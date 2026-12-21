@@ -217,6 +217,10 @@ class CommandEnvelopeSigner:
     ) -> SignedCommandEnvelope:
         if credential.node_id != command.controller_id:
             raise PermissionError("credential does not belong to the command controller")
+        if not nonce.strip() or not message_id.strip():
+            raise ValueError("nonce and message_id are required")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 1:
+            raise ValueError("sequence must be a positive integer")
         digest = hmac.new(
             credential.secret,
             self._body(command, credential.key_id, nonce, message_id, sequence, controller_lease_until),
@@ -268,8 +272,12 @@ class NodeCommandReceiver:
         now = self._now()
         if command.target_node_id != self.node_id:
             raise PermissionError("command targets a different node")
-        if not envelope.nonce.strip() or not envelope.message_id.strip() or envelope.sequence < 1:
-            raise ValueError("nonce and positive sequence are required")
+        if (
+            not envelope.nonce.strip() or not envelope.message_id.strip()
+            or not isinstance(envelope.sequence, int)
+            or isinstance(envelope.sequence, bool) or envelope.sequence < 1
+        ):
+            raise ValueError("nonce, message_id, and positive sequence are required")
         credential = self.credentials.get(command.controller_id, envelope.key_id)
         if credential.node_id != command.controller_id:
             raise PermissionError("credential identity does not match the command controller")
@@ -426,6 +434,10 @@ class NodeCommandHTTPServer:
     @staticmethod
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedCommandEnvelope:
         command_data = body["command"]
+        for field in ("workload_generation", "controller_epoch", "sequence"):
+            value = command_data[field] if field != "sequence" else body[field]
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{field} must be an integer")
         command = AgentCommand(
             target_node_id=command_data["target_node_id"],
             workload_id=command_data["workload_id"],
