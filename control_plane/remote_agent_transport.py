@@ -550,7 +550,6 @@ class ControlPlaneAcknowledgementHTTPServer:
         max_body_bytes: int = 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
-        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -928,6 +927,7 @@ class ControlPlaneHeartbeatHTTPServer:
         max_body_bytes: int = 4 * 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
