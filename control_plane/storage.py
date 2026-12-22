@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -73,6 +74,7 @@ class SnapshotRecord:
     size_bytes: int
     sha256: str
     created_at: str
+    encryption_key_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -215,7 +217,8 @@ class LocalFilesystemVolumeProvider:
                 archive_path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                encryption_key_id TEXT
             );
             CREATE INDEX IF NOT EXISTS snapshots_volume_idx
                 ON snapshots(scope, volume_id, created_at);
@@ -241,6 +244,11 @@ class LocalFilesystemVolumeProvider:
             "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
             "ON volumes(project_id) WHERE project_id IS NOT NULL"
         )
+        snapshot_columns = {
+            row["name"] for row in self.connection.execute("PRAGMA table_info(snapshots)")
+        }
+        if "encryption_key_id" not in snapshot_columns:
+            self.connection.execute("ALTER TABLE snapshots ADD COLUMN encryption_key_id TEXT")
         backup_columns = {
             row["name"] for row in self.connection.execute("PRAGMA table_info(backups)")
         }
@@ -257,7 +265,19 @@ class LocalFilesystemVolumeProvider:
             )
             """
         )
+        self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS snapshot_rotation_journal(
+                snapshot_id TEXT PRIMARY KEY,
+                temporary_path TEXT NOT NULL,
+                new_key_id TEXT NOT NULL,
+                new_size_bytes INTEGER NOT NULL,
+                new_sha256 TEXT NOT NULL
+            )
+            """
+        )
         self._recover_backup_rotations()
+        self._recover_snapshot_rotations()
 
     @staticmethod
     def _component(value: str, label: str) -> str:
@@ -569,6 +589,16 @@ class LocalFilesystemVolumeProvider:
         self._assert_within(path, self.snapshots_dir)
         return row
 
+    def _verify_snapshot_archive(self, snapshot: SnapshotRecord) -> Path:
+        path = Path(snapshot.archive_path)
+        if path.is_symlink() or not path.is_file():
+            raise SnapshotIntegrityError("snapshot archive is missing or unsafe")
+        self._assert_within(path, self.snapshots_dir)
+        size, digest = self._digest_file(path)
+        if size != snapshot.size_bytes or digest != snapshot.sha256:
+            raise SnapshotIntegrityError("snapshot archive checksum does not match metadata")
+        return path
+
     def create_snapshot(self, scope: str, volume_id: str, snapshot_id: Optional[str] = None) -> SnapshotRecord:
         scope = self._scope(scope)
         volume_id = self._component(volume_id, "volume_id")
@@ -596,14 +626,24 @@ class LocalFilesystemVolumeProvider:
                 "used_bytes": used_bytes,
                 "created_at": created_at,
             }
-            fd, temporary = tempfile.mkstemp(prefix=".snapshot-", suffix=".tmp", dir=self.snapshots_dir)
+            fd, temporary = tempfile.mkstemp(
+                prefix=".snapshot-", suffix=".tmp", dir=self.snapshots_dir
+            )
             os.close(fd)
+            plaintext_path = Path(temporary)
+            encrypted_fd, encrypted_name = tempfile.mkstemp(
+                prefix=".snapshot-encrypted-", suffix=".tmp", dir=self.snapshots_dir
+            )
+            os.close(encrypted_fd)
+            encrypted_temporary = Path(encrypted_name)
+            encrypted_temporary.unlink()
             final_path = self.snapshots_dir / f"{snapshot_id}.tar"
-            if final_path.exists():
-                os.unlink(temporary)
+            encryption_key_id = self.active_backup_key_id if self.backup_keyring is not None else None
+            if final_path.exists() or final_path.is_symlink():
+                plaintext_path.unlink(missing_ok=True)
                 raise VolumeConflictError("snapshot ID already exists")
             try:
-                with tarfile.open(temporary, "w", format=tarfile.PAX_FORMAT) as archive:
+                with tarfile.open(plaintext_path, "w", format=tarfile.PAX_FORMAT) as archive:
                     raw_manifest = json.dumps(
                         manifest, sort_keys=True, separators=(",", ":")
                     ).encode("utf-8")
@@ -631,33 +671,39 @@ class LocalFilesystemVolumeProvider:
                             if "\\" in relative_name or ":" in relative_name:
                                 raise StorageError("snapshot refuses platform-ambiguous path names")
                             archive.add(item, arcname=relative_name, recursive=False)
-                with open(temporary, "rb") as handle:
+                with plaintext_path.open("rb") as handle:
                     os.fsync(handle.fileno())
-                os.replace(temporary, final_path)
+                source_path = plaintext_path
+                if encryption_key_id is not None:
+                    encrypt_file(
+                        plaintext_path, encrypted_temporary,
+                        key_id=encryption_key_id,
+                        key=self.backup_keyring[encryption_key_id],
+                    )
+                    source_path = encrypted_temporary
+                os.replace(source_path, final_path)
                 self._fsync_directory(self.snapshots_dir)
                 size_bytes, digest = self._digest_file(final_path)
                 self.connection.execute(
                     """
                     INSERT INTO snapshots(
                         snapshot_id,scope,volume_id,source_node_id,archive_path,
-                        size_bytes,sha256,created_at
-                    ) VALUES(?,?,?,?,?,?,?,?)
+                        size_bytes,sha256,created_at,encryption_key_id
+                    ) VALUES(?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         snapshot_id, scope, volume_id, self.node_id, str(final_path),
-                        size_bytes, digest, created_at,
+                        size_bytes, digest, created_at, encryption_key_id,
                     ),
                 )
             except Exception:
-                try:
-                    os.unlink(temporary)
-                except FileNotFoundError:
-                    pass
-                try:
-                    final_path.unlink()
-                except FileNotFoundError:
-                    pass
+                plaintext_path.unlink(missing_ok=True)
+                encrypted_temporary.unlink(missing_ok=True)
+                final_path.unlink(missing_ok=True)
                 raise
+            finally:
+                plaintext_path.unlink(missing_ok=True)
+                encrypted_temporary.unlink(missing_ok=True)
             self.prune_snapshots(scope, volume_id, keep_last=self.max_snapshots_per_volume)
             return self.get_snapshot(snapshot_id)
 
@@ -668,7 +714,7 @@ class LocalFilesystemVolumeProvider:
             return SnapshotRecord(
                 row["snapshot_id"], row["scope"], row["volume_id"],
                 row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
-                row["sha256"], row["created_at"],
+                row["sha256"], row["created_at"], row["encryption_key_id"],
             )
 
     def list_snapshots(self, scope: str, volume_id: Optional[str] = None) -> tuple[SnapshotRecord, ...]:
@@ -936,65 +982,125 @@ class LocalFilesystemVolumeProvider:
         self, snapshot_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
     ) -> VolumeRecord:
         record = self.get_snapshot(snapshot_id)
-        return self._restore_archive(
-            Path(record.archive_path), record.sha256, record.scope,
-            new_volume_id, capacity_bytes,
+        archive = self._verify_snapshot_archive(record)
+        if record.encryption_key_id is None:
+            if self.backup_keyring is not None:
+                raise BackupEncryptionError(
+                    "plaintext snapshots are rejected when storage encryption is enabled"
+                )
+            return self._restore_archive(
+                archive, record.sha256, record.scope, new_volume_id, capacity_bytes,
+            )
+        if self.backup_keyring is None:
+            raise BackupEncryptionError("snapshot decryption keyring is not configured")
+        fd, temporary = tempfile.mkstemp(
+            prefix=".snapshot-restore-", suffix=".tar", dir=self.imports_dir
         )
+        os.close(fd)
+        Path(temporary).unlink()
+        try:
+            key_id = decrypt_file(
+                archive, Path(temporary), keyring=self.backup_keyring,
+                max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+            )
+            if key_id != record.encryption_key_id:
+                raise SnapshotIntegrityError("snapshot encryption key metadata mismatch")
+            _, plaintext_digest = self._digest_file(Path(temporary))
+            return self._restore_archive(
+                Path(temporary), plaintext_digest, record.scope,
+                new_volume_id, capacity_bytes,
+            )
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def create_backup(self, snapshot_id: str, backup_id: Optional[str] = None) -> BackupRecord:
         backup_id = self._component(backup_id or uuid.uuid4().hex, "backup_id")
         snapshot = self.get_snapshot(snapshot_id)
-        source = Path(snapshot.archive_path)
-        with self._lock:
-            self._ensure_open()
-            if self.connection.execute(
-                "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
-            ).fetchone():
-                raise VolumeConflictError("backup ID already exists")
-            source_size, source_digest = self._digest_file(source)
-            if source_digest != snapshot.sha256 or source_size != snapshot.size_bytes:
-                raise SnapshotIntegrityError("snapshot changed while creating backup")
-            fd, temporary = tempfile.mkstemp(prefix=".backup-", suffix=".tmp", dir=self.backups_dir)
+        source = self._verify_snapshot_archive(snapshot)
+        plaintext_snapshot = None
+        if snapshot.encryption_key_id is not None:
+            if self.backup_keyring is None:
+                raise BackupEncryptionError("snapshot decryption keyring is not configured")
+            fd, plaintext_name = tempfile.mkstemp(
+                prefix=".snapshot-backup-plain-", suffix=".tar", dir=self.imports_dir
+            )
             os.close(fd)
-            final_path = self.backups_dir / f"{backup_id}.tar"
-            encryption_key_id = None
+            plaintext_snapshot = Path(plaintext_name)
+            plaintext_snapshot.unlink()
             try:
-                if self.backup_keyring is not None:
-                    Path(temporary).unlink()
-                    encryption_key_id = self.active_backup_key_id
-                    encrypt_file(
-                        source,
-                        Path(temporary),
-                        key_id=encryption_key_id,
-                        key=self.backup_keyring[encryption_key_id],
-                    )
-                else:
-                    shutil.copyfile(source, temporary)
-                    with open(temporary, "rb") as handle:
-                        os.fsync(handle.fileno())
-                size, digest = self._digest_file(Path(temporary))
-                os.replace(temporary, final_path)
-                self._fsync_directory(self.backups_dir)
-                created_at = self._now()
-                self.connection.execute(
-                    """
-                    INSERT INTO backups(
-                        backup_id,scope,volume_id,source_node_id,archive_path,
-                        size_bytes,sha256,created_at,encryption_key_id
-                    ) VALUES(?,?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        backup_id, snapshot.scope, snapshot.volume_id,
-                        snapshot.source_node_id, str(final_path), size, digest,
-                        created_at, encryption_key_id,
-                    ),
+                key_id = decrypt_file(
+                    source, plaintext_snapshot, keyring=self.backup_keyring,
+                    max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
                 )
+                if key_id != snapshot.encryption_key_id:
+                    raise SnapshotIntegrityError("snapshot encryption key metadata mismatch")
+                source = plaintext_snapshot
             except Exception:
-                Path(temporary).unlink(missing_ok=True)
-                final_path.unlink(missing_ok=True)
+                plaintext_snapshot.unlink(missing_ok=True)
                 raise
-            self.prune_backups(snapshot.scope, snapshot.volume_id, keep_last=self.max_backups_per_volume)
-            return self.get_backup(backup_id)
+        try:
+            with self._lock:
+                self._ensure_open()
+                if self.connection.execute(
+                    "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
+                ).fetchone():
+                    raise VolumeConflictError("backup ID already exists")
+                if snapshot.encryption_key_id is None:
+                    source_size, source_digest = self._digest_file(source)
+                    if source_digest != snapshot.sha256 or source_size != snapshot.size_bytes:
+                        raise SnapshotIntegrityError("snapshot changed while creating backup")
+                else:
+                    # The encrypted source archive was authenticated during decryption.
+                    source_size, source_digest = self._digest_file(Path(snapshot.archive_path))
+                    if source_digest != snapshot.sha256 or source_size != snapshot.size_bytes:
+                        raise SnapshotIntegrityError("snapshot changed while creating backup")
+                fd, temporary = tempfile.mkstemp(
+                    prefix=".backup-", suffix=".tmp", dir=self.backups_dir
+                )
+                os.close(fd)
+                final_path = self.backups_dir / f"{backup_id}.tar"
+                encryption_key_id = None
+                try:
+                    if self.backup_keyring is not None:
+                        Path(temporary).unlink()
+                        encryption_key_id = self.active_backup_key_id
+                        encrypt_file(
+                            source, Path(temporary), key_id=encryption_key_id,
+                            key=self.backup_keyring[encryption_key_id],
+                        )
+                    else:
+                        shutil.copyfile(source, temporary)
+                        with open(temporary, "rb") as handle:
+                            os.fsync(handle.fileno())
+                    size, digest = self._digest_file(Path(temporary))
+                    os.replace(temporary, final_path)
+                    self._fsync_directory(self.backups_dir)
+                    created_at = self._now()
+                    self.connection.execute(
+                        """
+                        INSERT INTO backups(
+                            backup_id,scope,volume_id,source_node_id,archive_path,
+                            size_bytes,sha256,created_at,encryption_key_id
+                        ) VALUES(?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            backup_id, snapshot.scope, snapshot.volume_id,
+                            snapshot.source_node_id, str(final_path), size, digest,
+                            created_at, encryption_key_id,
+                        ),
+                    )
+                except Exception:
+                    Path(temporary).unlink(missing_ok=True)
+                    final_path.unlink(missing_ok=True)
+                    raise
+                self.prune_backups(
+                    snapshot.scope, snapshot.volume_id,
+                    keep_last=self.max_backups_per_volume,
+                )
+                return self.get_backup(backup_id)
+        finally:
+            if plaintext_snapshot is not None:
+                plaintext_snapshot.unlink(missing_ok=True)
 
     def get_backup(self, backup_id: str) -> BackupRecord:
         backup_id = self._component(backup_id, "backup_id")
@@ -1249,6 +1355,154 @@ class LocalFilesystemVolumeProvider:
             if orphan.is_file():
                 orphan.unlink()
 
+    def _recover_snapshot_rotations(self) -> None:
+        """Finish interrupted snapshot-key rotations before serving snapshot records."""
+        rows = self.connection.execute(
+            "SELECT * FROM snapshot_rotation_journal ORDER BY snapshot_id"
+        ).fetchall()
+        for row in rows:
+            snapshot = self.connection.execute(
+                "SELECT archive_path FROM snapshots WHERE snapshot_id=?",
+                (row["snapshot_id"],),
+            ).fetchone()
+            temporary = Path(row["temporary_path"])
+            if snapshot is None:
+                temporary.unlink(missing_ok=True)
+                self.connection.execute(
+                    "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                    (row["snapshot_id"],),
+                )
+                continue
+            final_path = Path(snapshot["archive_path"])
+            self._assert_within(final_path, self.snapshots_dir)
+            self._assert_within(temporary, self.snapshots_dir)
+            candidate = temporary if temporary.exists() else final_path
+            if not candidate.is_file() or candidate.is_symlink():
+                raise BackupEncryptionError(
+                    f"cannot recover interrupted snapshot key rotation: {row['snapshot_id']}"
+                )
+            size, digest = self._digest_file(candidate)
+            if size != row["new_size_bytes"] or digest != row["new_sha256"]:
+                raise BackupEncryptionError(
+                    f"rotated snapshot checksum mismatch during recovery: {row['snapshot_id']}"
+                )
+            if candidate == temporary:
+                os.replace(temporary, final_path)
+                self._fsync_directory(self.snapshots_dir)
+            self.connection.execute(
+                "UPDATE snapshots SET size_bytes=?,sha256=?,encryption_key_id=? "
+                "WHERE snapshot_id=?",
+                (size, digest, row["new_key_id"], row["snapshot_id"]),
+            )
+            self.connection.execute(
+                "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                (row["snapshot_id"],),
+            )
+        journaled = {
+            str(row["temporary_path"])
+            for row in self.connection.execute(
+                "SELECT temporary_path FROM snapshot_rotation_journal"
+            ).fetchall()
+        }
+        for orphan in self.snapshots_dir.glob(".rotate-snapshot-*.tmp"):
+            if str(orphan) in journaled:
+                continue
+            if orphan.is_symlink():
+                raise BackupEncryptionError(
+                    "refusing to clean a symlinked snapshot rotation temporary file"
+                )
+            if orphan.is_file():
+                orphan.unlink()
+
+    def rotate_snapshot_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
+        """Encrypt or re-encrypt every retained snapshot with a new key."""
+        if self.backup_keyring is None:
+            raise BackupEncryptionError("storage encryption must be enabled before snapshot key rotation")
+        updated = validate_keyring({new_key_id: new_key})
+        with self._lock:
+            self._ensure_open()
+            existing_key = self.backup_keyring.get(new_key_id)
+            if existing_key is not None and not hmac.compare_digest(existing_key, new_key):
+                raise BackupEncryptionError(
+                    "snapshot rotation cannot reuse a key ID with different key material"
+                )
+            self.backup_keyring.update(updated)
+            rows = self.connection.execute(
+                "SELECT snapshot_id,archive_path,encryption_key_id,size_bytes,sha256 "
+                "FROM snapshots ORDER BY created_at,snapshot_id"
+            ).fetchall()
+            rotated = 0
+            for row in rows:
+                snapshot_id = row["snapshot_id"]
+                source = Path(row["archive_path"])
+                if source.is_symlink() or not source.is_file():
+                    raise BackupEncryptionError(
+                        f"snapshot file is missing or unsafe: {snapshot_id}"
+                    )
+                self._assert_within(source, self.snapshots_dir)
+                source_size, source_digest = self._digest_file(source)
+                if (
+                    source_size != int(row["size_bytes"])
+                    or source_digest != row["sha256"]
+                ):
+                    raise SnapshotIntegrityError(
+                        f"snapshot checksum mismatch before key rotation: {snapshot_id}"
+                    )
+                fd, plaintext_name = tempfile.mkstemp(
+                    prefix=".rotate-snapshot-plain-", suffix=".tar", dir=self.imports_dir
+                )
+                os.close(fd)
+                plaintext = Path(plaintext_name)
+                plaintext.unlink()
+                encrypted_temp = self.snapshots_dir / f".rotate-snapshot-{snapshot_id}.tmp"
+                journaled = False
+                try:
+                    if row["encryption_key_id"] is None:
+                        shutil.copyfile(source, plaintext)
+                    else:
+                        source_key_id = decrypt_file(
+                            source, plaintext, keyring=self.backup_keyring,
+                            max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+                        )
+                        if source_key_id != row["encryption_key_id"]:
+                            raise SnapshotIntegrityError(
+                                f"snapshot encryption key metadata mismatch: {snapshot_id}"
+                            )
+                    encrypt_file(
+                        plaintext, encrypted_temp, key_id=new_key_id, key=new_key
+                    )
+                    new_size, new_digest = self._digest_file(encrypted_temp)
+                    self.connection.execute(
+                        """
+                        INSERT OR REPLACE INTO snapshot_rotation_journal(
+                            snapshot_id,temporary_path,new_key_id,new_size_bytes,new_sha256
+                        ) VALUES(?,?,?,?,?)
+                        """,
+                        (snapshot_id, str(encrypted_temp), new_key_id, new_size, new_digest),
+                    )
+                    self.connection.commit()
+                    journaled = True
+                    os.replace(encrypted_temp, source)
+                    self._fsync_directory(self.snapshots_dir)
+                    self.connection.execute(
+                        "UPDATE snapshots SET size_bytes=?,sha256=?,encryption_key_id=? "
+                        "WHERE snapshot_id=?",
+                        (new_size, new_digest, new_key_id, snapshot_id),
+                    )
+                    self.connection.execute(
+                        "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                        (snapshot_id,),
+                    )
+                    self.connection.commit()
+                    journaled = False
+                    rotated += 1
+                finally:
+                    plaintext.unlink(missing_ok=True)
+                    if not journaled:
+                        encrypted_temp.unlink(missing_ok=True)
+            self.active_backup_key_id = new_key_id
+            return rotated
+
     def rotate_backup_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
         """Re-encrypt every retained backup with a new key, journaling each file."""
         if self.backup_keyring is None:
@@ -1256,6 +1510,11 @@ class LocalFilesystemVolumeProvider:
         updated = validate_keyring({new_key_id: new_key})
         with self._lock:
             self._ensure_open()
+            existing_key = self.backup_keyring.get(new_key_id)
+            if existing_key is not None and not hmac.compare_digest(existing_key, new_key):
+                raise BackupEncryptionError(
+                    "backup rotation cannot reuse a key ID with different key material"
+                )
             self.backup_keyring.update(updated)
             rows = self.connection.execute(
                 "SELECT backup_id,archive_path,encryption_key_id FROM backups "
@@ -1280,10 +1539,14 @@ class LocalFilesystemVolumeProvider:
                     if row["encryption_key_id"] is None:
                         shutil.copyfile(source, plaintext)
                     else:
-                        decrypt_file(
+                        source_key_id = decrypt_file(
                             source, plaintext, keyring=self.backup_keyring,
                             max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
                         )
+                        if source_key_id != row["encryption_key_id"]:
+                            raise BackupEncryptionError(
+                                f"backup encryption key metadata mismatch: {backup_id}"
+                            )
                     encrypt_file(
                         plaintext, encrypted_temp, key_id=new_key_id, key=new_key
                     )

@@ -12,7 +12,7 @@ from pathlib import Path
 import threading
 import time
 import uuid
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
@@ -52,6 +52,8 @@ class LocalControlPlaneRuntime:
         workload_runtime: Any = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
+        storage_keyring: Optional[Mapping[str, bytes]] = None,
+        active_storage_key_id: Optional[str] = None,
         resource_monitor: Any = None,
         controller_id: Optional[str] = None,
         reconciliation_interval_seconds: float = 5.0,
@@ -76,6 +78,10 @@ class LocalControlPlaneRuntime:
         self.controller_id = f"{controller_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        if volume_provider is not None and (
+            storage_keyring is not None or active_storage_key_id is not None
+        ):
+            raise ValueError("storage encryption options cannot be combined with an injected volume_provider")
         self._owns_volume_provider = volume_provider is None
         self.volume_provider = (
             volume_provider
@@ -84,6 +90,8 @@ class LocalControlPlaneRuntime:
                 root_dir=str(self.data_dir / "storage"),
                 node_id=node_id,
                 clock=clock,
+                backup_keyring=storage_keyring,
+                active_backup_key_id=active_storage_key_id,
             )
         )
         self.resource_monitor = resource_monitor or HostResourceMonitor(

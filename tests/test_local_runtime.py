@@ -55,6 +55,28 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.runtime.close()
         self.temp.cleanup()
 
+    def test_storage_encryption_keyring_is_wired_into_default_provider(self):
+        runtime = LocalControlPlaneRuntime(
+            data_dir=str(self.root / "encrypted-storage-state"),
+            node_id="node-encrypted",
+            build_roots=(str(self.root),),
+            api_token="test-token-" + "z" * 40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+            storage_keyring={"volume-key": b"v" * 32},
+            active_storage_key_id="volume-key",
+        )
+        try:
+            self.assertEqual(
+                runtime.volume_provider.backup_keyring, {"volume-key": b"v" * 32}
+            )
+            self.assertEqual(
+                runtime.volume_provider.active_backup_key_id, "volume-key"
+            )
+        finally:
+            runtime.close()
+
     def test_overlay_provider_is_wired_from_runtime_into_deployment_service(self):
         workload_runtime = FakeRuntime()
         provider = Mock()

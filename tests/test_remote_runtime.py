@@ -38,6 +38,32 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
     @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
     @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_storage_encryption_keyring_is_wired_into_default_provider(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        runtime = RemoteNodeAgentRuntime(
+            **self.config,
+            workload_runtime=Mock(),
+            storage_keyring={"node-volume-key": b"n" * 32},
+            active_storage_key_id="node-volume-key",
+        )
+        try:
+            self.assertEqual(
+                runtime.volume_provider.backup_keyring,
+                {"node-volume-key": b"n" * 32},
+            )
+            self.assertEqual(
+                runtime.volume_provider.active_backup_key_id,
+                "node-volume-key",
+            )
+        finally:
+            runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
     def test_composes_fenced_agent_and_mtls_transports(
         self, server_cls, ack_cls, heartbeat_cls, service_cls,
     ):
