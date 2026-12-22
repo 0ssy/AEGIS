@@ -111,7 +111,10 @@ class XFSProjectQuotaBackend:
 
     def _project_command(self, path: Path, project_id: int, operation: str) -> None:
         mountpoint = self._require_mount()
-        resolved = path.expanduser().resolve(strict=True)
+        requested = path.expanduser()
+        if requested.is_symlink():
+            raise XFSQuotaError("quota project path cannot be a symbolic link")
+        resolved = requested.resolve(strict=True)
         try:
             resolved.relative_to(mountpoint)
         except ValueError as exc:
@@ -119,24 +122,37 @@ class XFSProjectQuotaBackend:
         if resolved.is_symlink() or not resolved.is_dir():
             raise XFSQuotaError("quota project path must be a real directory")
         command = f"project {operation} -p {shlex.quote(str(resolved))} {project_id}"
-        self._run([
+        return self._run([
             self.xfs_quota_executable, "-x", "-c", command, str(mountpoint)
         ])
 
     def apply(self, path: Path, project_id: int, capacity_bytes: int) -> None:
         limit_kib = self._validate_project(project_id, capacity_bytes)
-        self._project_command(Path(path), project_id, "-s")
-        self._run([
-            self.xfs_quota_executable, "-x", "-c",
-            f"limit -p bhard={limit_kib}k {project_id}",
-            str(self._require_mount()),
-        ])
-        if not self.verify(Path(path), project_id, capacity_bytes):
-            raise XFSQuotaError("XFS did not report the requested hard project quota")
+        project_path = Path(path)
+        try:
+            self._project_command(project_path, project_id, "-s")
+            self._run([
+                self.xfs_quota_executable, "-x", "-c",
+                f"limit -p bhard={limit_kib}k {project_id}",
+                str(self._require_mount()),
+            ])
+            if not self.verify(project_path, project_id, capacity_bytes):
+                raise XFSQuotaError("XFS did not report the requested hard project quota")
+        except Exception:
+            # A partial setup must not leave an untracked project ID or quota.
+            try:
+                self.remove(project_path, project_id)
+            except Exception as cleanup_error:
+                raise XFSQuotaError(
+                    "XFS quota setup failed and rollback could not be completed"
+                ) from cleanup_error
+            raise
 
     def verify(self, path: Path, project_id: int, capacity_bytes: int) -> bool:
         limit_kib = self._validate_project(project_id, capacity_bytes)
-        self._project_command(Path(path), project_id, "-c")
+        path_check = self._project_command(Path(path), project_id, "-c")
+        if path_check.stdout.strip():
+            return False
         report = self._run([
             self.xfs_quota_executable, "-x", "-c", "report -p -n",
             str(self._require_mount()),
@@ -157,7 +173,10 @@ class XFSProjectQuotaBackend:
 
     def remove(self, path: Path, project_id: int) -> None:
         mountpoint = self._require_mount()
-        resolved = path.expanduser().resolve(strict=False)
+        requested = path.expanduser()
+        if requested.is_symlink():
+            raise XFSQuotaError("quota project path cannot be a symbolic link")
+        resolved = requested.resolve(strict=False)
         try:
             resolved.relative_to(mountpoint)
         except ValueError as exc:
