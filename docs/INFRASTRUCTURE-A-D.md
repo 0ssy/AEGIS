@@ -62,6 +62,18 @@ developer workflows are deliberately outside this effort.
   accepted controller identity/epoch, and authenticated heartbeat recovery.
   An expired persisted lease is inspectable for recovery diagnostics but never
   authorizes command execution; a fresh authenticated heartbeat must renew it.
+- Two-node separate-process integration runs two independent remote node
+  processes concurrently. Each imports the signed artifact, executes only its
+  addressed scoped workload, and reports a durable acknowledgement. When one
+  process stops, the peer remains online and continues executing. The stopped
+  node restarts with its durable inbox/fence state, rejects a replay without a
+  second execution, renews to a higher controller epoch, and rejects an old
+  controller-epoch command.
+- A live-node heartbeat partition test uses a transparent TCP fault proxy while
+  leaving the isolated node process and command endpoint alive. It verifies
+  offline detection, peer continuity, heartbeat recovery, higher-epoch renewal,
+  stale-epoch rejection at the node receiver, and successful new-epoch work.
+  The exact-head run for commit `b5ffed2` passed all 549 tests.
 
 ### Still required
 
@@ -70,12 +82,9 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Expand separate-process coverage to two simultaneously active remote node
-  processes with concurrent heartbeat/acknowledgement traffic, network
-  partition/reconnect, and stale-command delivery. Current tests cover one
-  process restarting and recovering durable command/acknowledgement state,
-  plus two independent remote endpoints and per-node NodeAgent execution
-  within a single test process.
+- Automated certificate renewal, coordinated certificate/CRL reload,
+  protected CA backup/restore, and explicit CA-key recovery procedures remain
+  open.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -110,10 +119,6 @@ not overcommit nodes under concurrent deployment requests.
   identities.
 - OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
   outcomes; unhealthy restart requires explicit policy.
-- Generation-specific container identities keep the previous workload
-  generation intact while a replacement is created. A regression test injects
-  a replacement create failure and verifies that cleanup removes only the
-  failed new generation, leaving the last known-good container running.
 - Remote OCI artifact distribution and remote execution on trusted nodes.
 
 ### Still required
@@ -127,11 +132,8 @@ not overcommit nodes under concurrent deployment requests.
   failover. The D provider implements node-local capacity admission
   reservations, but these are not kernel-enforced write quotas. Ephemeral
   writable-layer quotas do not apply to persistent volumes.
-- Full workload lifecycle coordination for health-gated promotion, failed
-  rollout rollback, and operator-visible deployment history. The runtime now
-  preserves the prior generation on replacement-create failure, but AEGIS
-  does not yet provide a complete rollout controller that promotes only after
-  readiness and automatically rolls back an unhealthy replacement.
+- Explicit workload lifecycle coordination for stop, replacement, failed
+  rollout, and rollback while preserving the last known-good generation.
 - Runtime adapter conformance tests and clearly documented OCI-engine
   compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
   migration are not current capabilities and must not be implied.
@@ -258,11 +260,14 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #60 (encrypted project overlay foundation and
-  two-node smoke-test procedure) and PR #61 (node-local persistent volumes,
-  snapshots, backups, portable restore, authenticated API, and storage CLI).
-  PR #60's exact-head CI passed 499 tests; PR #61's exact-head CI passed 544.
-  A–D remain in progress: A still needs process-level reconnect/failure tests,
-  C still needs a live two-node Swarm acceptance run and network policy/ingress
-  work, and D still needs hard quotas, encryption, remote mTLS management,
-  and live Docker validation.
+- 2026-12-22: Merged PR #60 (encrypted project overlay foundation), PR #61
+  (persistent storage foundation), PR #63 (separate-process remote node
+  restart and durable lease recovery), and PR #64 (last-known-good workload
+  generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
+  respectively. PR #66 adds two independent node processes and live heartbeat
+  partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
+  tests. The remaining A–D release gates are still tracked above: automated
+  PKI operations and controller recovery, complete readiness-gated rollout
+  coordination, live two-node Swarm validation and managed ingress/policy,
+  hard persistent-volume quotas, encrypted storage/key rotation, remote mTLS
+  volume management, and live Docker storage validation.

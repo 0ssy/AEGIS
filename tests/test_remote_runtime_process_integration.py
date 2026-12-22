@@ -1,5 +1,8 @@
 import json
 import multiprocessing
+import select
+import socketserver
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 import queue
@@ -32,12 +35,19 @@ def _unused_port():
 class ProcessRecordingWorkloadRuntime:
     def __init__(self, state_path):
         self.state_path = Path(state_path)
-        self.imported = set()
+        self.imports_path = self.state_path.with_suffix(".imports.json")
+        if self.imports_path.exists():
+            self.imported = set(json.loads(self.imports_path.read_text(encoding="utf-8")))
+        else:
+            self.imported = set()
 
     def load_artifact(self, archive_path, expected_image_id, *, max_archive_bytes):
         if not Path(archive_path).is_file():
             raise RuntimeError("artifact archive is missing")
         self.imported.add(expected_image_id)
+        self.imports_path.write_text(
+            json.dumps(sorted(self.imported)), encoding="utf-8"
+        )
         return expected_image_id
 
     def start_scoped(self, node_id, scope, workload_id, generation, payload):
@@ -398,5 +408,514 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         self.assertEqual(self._drain_errors(), [])
 
 
+
+
+
+
+class _PartitionProxyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        proxy = self.server.proxy
+        if proxy.blocked:
+            return
+        try:
+            upstream = socket.create_connection(proxy.upstream, timeout=2)
+        except OSError:
+            return
+        sockets = (self.request, upstream)
+        try:
+            while True:
+                readable, _, exceptional = select.select(sockets, [], sockets, 0.2)
+                if exceptional:
+                    return
+                for source in readable:
+                    try:
+                        payload = source.recv(65536)
+                    except OSError:
+                        return
+                    if not payload:
+                        return
+                    target = upstream if source is self.request else self.request
+                    target.sendall(payload)
+        except OSError:
+            return
+        finally:
+            upstream.close()
+
+
+class _PartitionProxyServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class PartitionableTCPProxy:
+    """Transparent TCP relay that can drop new connections to simulate a partition."""
+    def __init__(self, upstream):
+        self.upstream = upstream
+        self.blocked = False
+        self.server = _PartitionProxyServer(("127.0.0.1", 0), _PartitionProxyHandler)
+        self.server.proxy = self
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+
+
+class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.now = datetime.now(timezone.utc)
+        self.controller_epoch = 1
+        self.lease_until = (self.now + timedelta(hours=1)).isoformat()
+        self.passphrase = b"two-node-process-passphrase"
+        self.authority = NodeCertificateAuthority(
+            str(self.root / "ca"), passphrase=b"two-node-ca-passphrase"
+        )
+        self.ca_path = self.root / "ca.pem"
+        self.ca_path.write_bytes(self.authority.certificate_pem)
+        self.controller_cert, self.controller_key = self._identity_files(
+            "controller", "controller-a", "controller", ip_addresses=("127.0.0.1",)
+        )
+
+        self.credentials = InMemoryCredentialProvider()
+        self.controller_credential = AgentCredential(
+            "controller-a", "controller-key", b"two-node-controller-secret"
+        )
+        self.credentials.put(self.controller_credential)
+        self.nodes = {}
+        for node_id in ("node-a", "node-b"):
+            cert, key = self._identity_files(
+                "node", node_id, node_id, ip_addresses=("127.0.0.1",)
+            )
+            credential = AgentCredential(
+                node_id, f"{node_id}-key", f"{node_id}-secret-material".encode()
+            )
+            self.credentials.put(credential)
+            self.nodes[node_id] = {
+                "cert": cert,
+                "key": key,
+                "credential": credential,
+                "port": _unused_port(),
+                "data_dir": self.root / f"{node_id}-data",
+                "state_path": self.root / f"{node_id}-executions.jsonl",
+            }
+
+        self.fleet = NodeFleet(NodeStateStore(self.root / "fleet.json"))
+        for node_id, info in self.nodes.items():
+            self.fleet.register(
+                node_id=node_id,
+                credential_secret=info["credential"].secret,
+                capabilities=NodeCapabilities(
+                    operating_system="linux",
+                    architecture="x86_64",
+                    cpu_cores=4,
+                    memory_mb=4096,
+                    disk_gb=100,
+                    runtimes=("oci",),
+                ),
+            )
+            self.fleet.approve(node_id)
+
+        self.repository = SQLiteStateRepository(str(self.root / "controller.sqlite"))
+        self.ack_port = _unused_port()
+        self.heartbeat_port = _unused_port()
+        endpoints = tuple(
+            RemoteNodeEndpoint(
+                node_id,
+                f"https://127.0.0.1:{info['port']}",
+                str(self.ca_path),
+            )
+            for node_id, info in self.nodes.items()
+        )
+        self.gateway = RemoteTransportGateway(
+            repository=self.repository,
+            fleet=self.fleet,
+            credentials=self.credentials,
+            controller_credential=self.controller_credential,
+            controller_lease=lambda: (
+                "controller-a", self.controller_epoch, self.lease_until
+            ),
+            data_dir=str(self.root / "gateway"),
+            server_cert=str(self.controller_cert),
+            server_key=str(self.controller_key),
+            node_client_ca=str(self.ca_path),
+            controller_client_cert=str(self.controller_cert),
+            controller_client_key=str(self.controller_key),
+            remote_nodes=endpoints,
+            acknowledgement_host="127.0.0.1",
+            acknowledgement_port=self.ack_port,
+            heartbeat_host="127.0.0.1",
+            heartbeat_port=self.heartbeat_port,
+            heartbeat_timeout_seconds=0.5,
+            monitor_interval_seconds=0.05,
+        )
+        self.gateway.start()
+        self.context = multiprocessing.get_context("spawn")
+        self.processes = {}
+
+    def tearDown(self):
+        for node_id in tuple(self.processes):
+            self._stop_node(node_id)
+        self.gateway.close()
+        self.repository.close()
+        self.authority.close()
+        self.temp.cleanup()
+
+    def _identity_files(self, kind, identity_id, prefix, *, ip_addresses=()):
+        encrypted_key, csr = generate_identity_csr(
+            kind, identity_id, passphrase=self.passphrase, ip_addresses=ip_addresses
+        )
+        certificate = self.authority.issue_from_csr(kind, identity_id, csr)
+        private_key = serialization.load_pem_private_key(
+            encrypted_key, password=self.passphrase
+        )
+        key_pem = private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        cert_path = self.root / f"{prefix}.crt"
+        key_path = self.root / f"{prefix}.key"
+        cert_path.write_bytes(certificate)
+        key_path.write_bytes(key_pem)
+        return cert_path, key_path
+
+    def _start_node(self, node_id):
+        info = self.nodes[node_id]
+        credential = info["credential"]
+        config = {
+            "node_id": node_id,
+            "data_dir": str(info["data_dir"]),
+            "controller_id": "controller-a",
+            "controller_key_id": self.controller_credential.key_id,
+            "controller_secret": self.controller_credential.secret,
+            "node_key_id": credential.key_id,
+            "node_secret": credential.secret,
+            "acknowledgement_url": f"https://127.0.0.1:{self.ack_port}",
+            "heartbeat_url": info.get("heartbeat_url", f"https://127.0.0.1:{self.heartbeat_port}"),
+            "control_plane_ca": str(self.ca_path),
+            "node_client_cert": str(info["cert"]),
+            "node_client_key": str(info["key"]),
+            "node_server_cert": str(info["cert"]),
+            "node_server_key": str(info["key"]),
+            "controller_client_ca": str(self.ca_path),
+            "listen_host": "127.0.0.1",
+            "listen_port": info["port"],
+            "poll_interval_seconds": 0.05,
+            "heartbeat_interval_seconds": 0.08,
+            "capabilities": ("oci",),
+        }
+        stop_event = self.context.Event()
+        ready_queue = self.context.Queue()
+        error_queue = self.context.Queue()
+        process = self.context.Process(
+            target=_remote_node_worker,
+            args=(
+                config, str(info["state_path"]),
+                ready_queue, stop_event, error_queue,
+            ),
+            daemon=True,
+        )
+        process.start()
+        try:
+            ready = ready_queue.get(timeout=12)
+        except queue.Empty:
+            self.fail(f"{node_id} process failed to start; errors={self._drain_node_errors(node_id)!r}")
+        self.assertTrue(ready.get("ready"), ready)
+        self.processes[node_id] = {
+            "process": process,
+            "stop_event": stop_event,
+            "ready_queue": ready_queue,
+            "error_queue": error_queue,
+        }
+        return ready
+
+    def _stop_node(self, node_id):
+        info = self.processes.pop(node_id, None)
+        if info is None:
+            return None
+        info["stop_event"].set()
+        process = info["process"]
+        process.join(timeout=8)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=3)
+        return process.exitcode
+
+    def _drain_node_errors(self, node_id):
+        info = self.processes.get(node_id)
+        if info is None:
+            return []
+        errors = []
+        while True:
+            try:
+                errors.append(info["error_queue"].get_nowait())
+            except queue.Empty:
+                break
+        return errors
+
+    def _wait_for(self, predicate, description, timeout=10):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.05)
+        self.fail(
+            f"timed out waiting for {description}; "
+            f"health={ {node: self.fleet.get(node).health.value for node in self.nodes} }; "
+            f"errors={ {node: self._drain_node_errors(node) for node in self.processes} }"
+        )
+
+    def _command(self, node_id, workload_id, generation, command_id, epoch):
+        now = datetime.now(timezone.utc)
+        command = AgentCommand(
+            target_node_id=node_id,
+            workload_id=workload_id,
+            workload_generation=generation,
+            operation=AgentOperation.START_WORKLOAD,
+            controller_id="controller-a",
+            controller_epoch=epoch,
+            idempotency_key=f"{node_id}-{workload_id}-{generation}",
+            correlation_id=f"two-node-{node_id}-{workload_id}",
+            issued_at=(now - timedelta(seconds=1)).isoformat(),
+            deadline=(now + timedelta(minutes=2)).isoformat(),
+            payload={
+                "artifact_id": "sha256:" + "e" * 64,
+                "runtime": "oci",
+                "scope": "project-shared",
+                "config": {},
+            },
+            command_id=command_id,
+        )
+        revisions = self.repository.revisions("project-shared")
+        self.repository.enqueue_commands(
+            "project-shared",
+            expected_desired_revision=revisions.desired_revision,
+            expected_actual_revision=revisions.actual_revision,
+            commands=(command,),
+            now=now,
+        )
+        return command, now
+
+    def _send(self, node_id, command, now, epoch):
+        return self.gateway.inbox_for_node(node_id).accept(
+            command,
+            current_controller_id="controller-a",
+            current_controller_epoch=epoch,
+            now=now,
+        )
+
+    def _assert_no_unexpected_node_errors(self, node_id):
+        # A node may briefly report a missing lease before its first heartbeat
+        # reaches the controller. That is the intended fail-closed startup state.
+        errors = self._drain_node_errors(node_id)
+        unexpected = [
+            error for error in errors
+            if "no live authenticated controller lease" not in error
+        ]
+        self.assertEqual(unexpected, [])
+
+    def _execution_records(self, node_id):
+        path = self.nodes[node_id]["state_path"]
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_two_remote_node_processes_execute_independently_and_recover(self):
+        self._start_node("node-a")
+        self._start_node("node-b")
+        self._wait_for(
+            lambda: all(
+                self.fleet.get(node_id).health == NodeHealth.ONLINE
+                for node_id in self.nodes
+            ),
+            "both independently running nodes authenticate",
+        )
+
+        artifact = self.root / "shared-image.tar"
+        artifact.write_bytes(b"two-node process OCI archive fixture")
+        artifact_id = "sha256:" + "e" * 64
+        for node_id in self.nodes:
+            receipt = self.gateway.distribute_artifact(node_id, artifact_id, str(artifact))
+            self.assertTrue(receipt.imported)
+
+        command_a, now_a = self._command(
+            "node-a", "web-a", 1, "two-process-command-a", 1
+        )
+        command_b, now_b = self._command(
+            "node-b", "web-b", 1, "two-process-command-b", 1
+        )
+        self.assertTrue(self._send("node-a", command_a, now_a, 1).accepted)
+        self.assertTrue(self._send("node-b", command_b, now_b, 1).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-a")) == 1
+            and len(self._execution_records("node-b")) == 1
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 2,
+            "both node processes execute only their addressed workload and report acknowledgements",
+        )
+
+        self.assertEqual(self._execution_records("node-a")[0]["workload_id"], "web-a")
+        self.assertEqual(self._execution_records("node-b")[0]["workload_id"], "web-b")
+        self.assertTrue(all(
+            item["status"] == "SUCCEEDED"
+            for item in self.repository.agent_acknowledgements("project-shared")
+        ))
+        self._assert_no_unexpected_node_errors("node-a")
+        self._assert_no_unexpected_node_errors("node-b")
+
+        self.assertEqual(self._stop_node("node-a"), 0)
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
+            "node-a disconnect is detected",
+            timeout=6,
+        )
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+        command_b2, now_b2 = self._command(
+            "node-b", "worker-b", 1, "two-process-command-b2", 1
+        )
+        self.assertTrue(self._send("node-b", command_b2, now_b2, 1).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-b")) == 2
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 3,
+            "healthy node continues while peer is offline",
+        )
+
+        restarted = self._start_node("node-a")
+        persisted_fence = restarted["fence_before_start"]
+        self.assertIsNotNone(persisted_fence)
+        self.assertEqual(tuple(persisted_fence[:2]), ("controller-a", 1))
+        self.assertGreater(
+            datetime.fromisoformat(persisted_fence[2]),
+            datetime.now(timezone.utc),
+        )
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node-a reconnects after process restart",
+        )
+        duplicate = self._send(
+            "node-a", command_a, datetime.now(timezone.utc), 1
+        )
+        self.assertTrue(duplicate.duplicate)
+        time.sleep(0.25)
+        self.assertEqual(len(self._execution_records("node-a")), 1)
+        self.assertEqual(len(self._execution_records("node-b")), 2)
+
+        self.controller_epoch = 2
+        self.lease_until = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE
+            and self.fleet.get("node-b").health == NodeHealth.ONLINE,
+            "both nodes receive renewed controller lease",
+        )
+        time.sleep(0.3)
+        command_a2, now_a2 = self._command(
+            "node-a", "web-a", 2, "two-process-command-a2", 2
+        )
+        self.assertTrue(self._send("node-a", command_a2, now_a2, 2).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-a")) == 2
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 4,
+            "new controller epoch authorizes fresh work after reconnect",
+        )
+
+        stale, stale_now = self._command(
+            "node-a", "stale-work", 1, "two-process-stale-epoch", 1
+        )
+        with self.assertRaises(PermissionError):
+            self._send("node-a", stale, stale_now, 2)
+        self.assertEqual(self._execution_records("node-a")[-1]["workload_id"], "web-a")
+        self.assertEqual(self._drain_node_errors("node-a"), [])
+        self.assertEqual(self._drain_node_errors("node-b"), [])
+
+    def test_live_node_survives_heartbeat_network_partition_and_rejects_stale_epoch_after_recovery(self):
+        proxy = PartitionableTCPProxy(("127.0.0.1", self.heartbeat_port))
+        self.addCleanup(proxy.close)
+        self.nodes["node-a"]["heartbeat_url"] = (
+            f"https://127.0.0.1:{proxy.address[1]}"
+        )
+
+        self._start_node("node-a")
+        self._start_node("node-b")
+        self._wait_for(
+            lambda: all(
+                self.fleet.get(node_id).health == NodeHealth.ONLINE
+                for node_id in self.nodes
+            ),
+            "both nodes authenticate before partition",
+        )
+
+        artifact = self.root / "partition-image.tar"
+        artifact.write_bytes(b"network-partition OCI fixture")
+        artifact_id = "sha256:" + "e" * 64
+        for node_id in self.nodes:
+            self.assertTrue(
+                self.gateway.distribute_artifact(
+                    node_id, artifact_id, str(artifact)
+                ).imported
+            )
+
+        proxy.blocked = True
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
+            "heartbeat loss marks node-a offline",
+            timeout=8,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+
+        # The node process and its command endpoint remain alive during the
+        # partition. The controller advances its epoch while node-a is isolated.
+        self.controller_epoch = 2
+        self.lease_until = (
+            datetime.now(timezone.utc) + timedelta(hours=1)
+        ).isoformat()
+        proxy.blocked = False
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node-a heartbeat recovers through the restored network path",
+            timeout=10,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+
+        stale, stale_now = self._command(
+            "node-a", "stale-after-partition", 1,
+            "partition-stale-epoch-command", 1,
+        )
+        with self.assertRaises(PermissionError):
+            self._send("node-a", stale, stale_now, 2)
+        self.assertEqual(self._execution_records("node-a"), [])
+
+        fresh, fresh_now = self._command(
+            "node-a", "recovered-workload", 1,
+            "partition-recovered-epoch-command", 2,
+        )
+        self.assertTrue(self._send("node-a", fresh, fresh_now, 2).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-a")) == 1
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 1,
+            "new-epoch workload executes after network recovery",
+        )
+        self.assertEqual(
+            self._execution_records("node-a")[0]["workload_id"],
+            "recovered-workload",
+        )
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+        self._assert_no_unexpected_node_errors("node-b")
+
+
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+
