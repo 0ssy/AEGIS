@@ -280,6 +280,10 @@ class DockerCLIAdapter:
             expected_network = project_network or "none"
             if host.get("NetworkMode", "none") != expected_network:
                 raise RuntimeExecutionError("Existing workload generation uses a different network mode")
+            restart_policy = self.RESTART.get(
+                config.get("restart_policy", "never"), "no"
+            )
+            self._run(["update", "--restart", restart_policy, name])
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             return
@@ -373,6 +377,7 @@ class DockerCLIAdapter:
         if any(not re.fullmatch(r"[0-9a-f]{12,64}", item) for item in container_ids):
             raise RuntimeExecutionError("OCI runtime returned an invalid managed container identity")
         if container_ids:
+            self._run(["update", "--restart", "no", *container_ids])
             self._run(["stop", "--time", "10", *container_ids])
         remaining = self._run([
             "ps", "--quiet", "--filter", "label=io.aegis.managed=true",
