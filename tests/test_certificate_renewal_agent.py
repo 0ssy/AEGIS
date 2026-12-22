@@ -40,7 +40,11 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             database_path=str(self.root / "enrollment.sqlite"),
         )
         key, csr = generate_identity_csr(
-            "node", "worker-a", passphrase=self.passphrase
+            "node",
+            "worker-a",
+            passphrase=self.passphrase,
+            dns_names=("worker-a.internal",),
+            ip_addresses=("127.0.0.1",),
         )
         token = self.enrollment.issue_bootstrap_token("worker-a")
         cert = self.enrollment.enroll("worker-a", token, csr)
@@ -109,6 +113,16 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.assertNotEqual(new_cert, old_cert)
         self.assertIn(b"ENCRYPTED", new_key)
         self.assertTrue(self.authority.verify_identity(new_cert, "node", "worker-a"))
+        new_san = x509.load_pem_x509_certificate(new_cert).extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+        self.assertEqual(
+            new_san.get_values_for_type(x509.DNSName), ["worker-a.internal"]
+        )
+        self.assertEqual(
+            tuple(str(value) for value in new_san.get_values_for_type(x509.IPAddress)),
+            ("127.0.0.1",),
+        )
         self.assertFalse(self.authority.verify_identity(old_cert, "node", "worker-a"))
         self.assertEqual(
             (self.identity_dir / "current" / "cert.pem").stat().st_mode & 0o777,
