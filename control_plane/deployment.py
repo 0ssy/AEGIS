@@ -256,7 +256,7 @@ class DeploymentService:
             )
         ):
             raise DeploymentError(
-                "remote deployment requires configured OCI artifact export and trusted-node distribution"
+                "remote nodes require configured OCI artifact export and trusted-node distribution"
             )
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
