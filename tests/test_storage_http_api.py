@@ -92,7 +92,7 @@ class TestAegisStorageHTTPAPI(unittest.TestCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("quota backend", body["error"].lower())
-        self.assertEqual(self.provider.list_volumes("project-a"), [])
+        self.assertEqual(self.provider.list_volumes("project-a"), ())
 
     def test_snapshot_backup_import_and_restore_workflows(self):
         status, created = self.request(
