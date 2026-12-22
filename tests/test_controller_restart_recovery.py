@@ -99,9 +99,9 @@ class TestControllerRestartRecoveryAcceptance(unittest.TestCase):
                 pending = restarted_inbox.pending()
                 self.assertEqual(len(pending), 2)
                 self.assertEqual(
-                    {command.controller_epoch for command in pending}, {1, 2}
+                    {command["controller_epoch"] for command in pending}, {1, 2}
                 )
-                self.assertEqual(len({command.command_id for command in pending}), 2)
+                self.assertEqual(len({command["command_id"] for command in pending}), 2)
                 self.assertEqual(result[0].controller_epoch, 2)
             finally:
                 restarted_inbox.close()
