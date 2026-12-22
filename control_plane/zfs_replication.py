@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import subprocess
@@ -185,7 +186,7 @@ class ZFSBlockReplicationProvider:
             if line.strip().startswith(prefix)
             and _SNAPSHOT.fullmatch(line.strip().split("@", 1)[-1])
         ]
-        return names[-1] if names else None
+        return names[-1] if names else ""
 
     def _guid(self, dataset_snapshot: str) -> str:
         value = self._local(["get", "-H", "-o", "value", "guid", dataset_snapshot]).strip()
@@ -211,6 +212,8 @@ class ZFSBlockReplicationProvider:
 
         previous_snapshot = self._remote_latest_snapshot(remote_dataset)
         send_args = ["send", "-w"]
+        if previous_snapshot == "":
+            raise VolumeReplicationError("remote ZFS dataset exists without a verified AEGIS snapshot base")
         if previous_snapshot is not None:
             previous_ref = f"{dataset}@{previous_snapshot}"
             self._local(["list", "-H", "-o", "name", previous_ref])
@@ -227,7 +230,8 @@ class ZFSBlockReplicationProvider:
         descriptor, stream_name = tempfile.mkstemp(
             prefix="aegis-zfs-send-", suffix=".stream", dir=self.temporary_dir
         )
-        os.fchmod(descriptor, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o600)
         stream_path = Path(stream_name)
         try:
             with os.fdopen(descriptor, "wb") as stream:
