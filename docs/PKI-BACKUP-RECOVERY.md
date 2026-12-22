@@ -75,7 +75,7 @@ python -m unittest tests.test_pki_backup -v
 python -m unittest discover -v
 ```
 
-The focused tests cover round-trip restoration, preservation of revoked serials, wrong backup passphrase, ciphertext tampering, refusal to overwrite, invalid CA passphrase, and short passphrases.
+The focused tests cover round-trip restoration, preservation of revoked serials, wrong backup passphrase, ciphertext tampering, refusal to overwrite, symbolic-link destination rejection, invalid CA passphrase, and short passphrases.
 
 ## Operational limitations
 
