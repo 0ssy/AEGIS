@@ -652,6 +652,22 @@ class ControlPlaneAcknowledgementHTTPServer:
     def address(self):
         return self.server.server_address
 
+    def reload_tls_identity(
+        self, *, server_cert: str, server_key: str,
+        client_ca: Optional[str] = None, client_crl: Optional[str] = None,
+    ) -> None:
+        """Reload TLS identity for future connections without dropping the listener."""
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        if client_ca:
+            context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        self.server.socket.context = context
+
     def serve_forever(self):
         self.server.serve_forever()
 
