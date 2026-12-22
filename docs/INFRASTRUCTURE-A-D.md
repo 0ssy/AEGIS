@@ -56,6 +56,12 @@ developer workflows are deliberately outside this effort.
   signed OCI artifact transfer imports the image, NodeAgentService executes a
   scoped command, and the terminal acknowledgement is persisted by the
   control-plane SQLite repository.
+- Separate-process remote node lifecycle coverage verifies command
+  execution and durable acknowledgement, clean process shutdown, node-offline
+  detection, restart from the same data directory, persistence of the last
+  accepted controller identity/epoch, and authenticated heartbeat recovery.
+  An expired persisted lease is inspectable for recovery diagnostics but never
+  authorizes command execution; a fresh authenticated heartbeat must renew it.
 
 ### Still required
 
@@ -64,11 +70,12 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Full two-node RemoteNodeAgentRuntime lifecycle tests across separate OS
-  processes, including simultaneous heartbeat/acknowledgement delivery,
-  disconnect, restart, reconnect, and stale command delivery. Current tests
-  cover a complete one-node runtime loop plus two independent remote endpoints
-  and per-node NodeAgent execution within a single test process.
+- Expand separate-process coverage to two simultaneously active remote node
+  processes with concurrent heartbeat/acknowledgement traffic, network
+  partition/reconnect, and stale-command delivery. Current tests cover one
+  process restarting and recovering durable command/acknowledgement state,
+  plus two independent remote endpoints and per-node NodeAgent execution
+  within a single test process.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
