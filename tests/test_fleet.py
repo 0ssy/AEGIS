@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_plane.fleet import NodeFleet
+from control_plane.fleet import FleetHeartbeatReceiver, NodeFleet, NodeFleetMonitor
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeHealth, NodeTrustState
 from control_plane.remote_agent_transport import NodeHeartbeat, SignedHeartbeatEnvelope
@@ -110,6 +110,39 @@ class NodeFleetTests(unittest.TestCase):
         reopened.revoke("node-a")
         reopened_again = NodeFleet(self.store)
         self.assertEqual(reopened_again.get("node-a").trust_state, NodeTrustState.REVOKED)
+
+
+    def test_http_receiver_adapter_enforces_fleet_trust(self):
+        self.fleet.register(
+            node_id="node-a", credential_secret=self.secret,
+            capabilities=NodeCapabilities(operating_system="linux"),
+        )
+        adapter = FleetHeartbeatReceiver(
+            fleet=self.fleet, credentials=self.credentials, receiver=self.receiver,
+        )
+        with self.assertRaises(PermissionError):
+            adapter.receive(self.envelope)
+        self.assertEqual(self.receiver.calls, 0)
+        self.fleet.approve("node-a")
+        self.assertTrue(adapter.receive(self.envelope)["accepted"])
+
+    def test_monitor_reports_nodes_transitioned_offline(self):
+        self._register_and_approve()
+        self.fleet.receive_heartbeat(
+            self.envelope, credentials=self.credentials, receiver=self.receiver,
+        )
+        reported = []
+        monitor = NodeFleetMonitor(
+            self.fleet, heartbeat_timeout_seconds=1,
+            on_offline=reported.append,
+        )
+        stale_at = datetime.now(timezone.utc) + timedelta(seconds=2)
+        self.assertEqual(monitor.run_once(now=stale_at), ("node-a",))
+        self.assertEqual(reported, ["node-a"])
+
+    def test_monitor_rejects_non_finite_intervals(self):
+        with self.assertRaises(ValueError):
+            NodeFleetMonitor(self.fleet, interval_seconds=float("inf"))
 
 
 if __name__ == "__main__":
