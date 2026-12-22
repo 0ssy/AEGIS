@@ -113,14 +113,13 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             heartbeat_cls.return_value.send.assert_called_once()
             self.assertEqual(errors, [])
             self.assertEqual(runtime.fence_store.current(), ("controller-1", 7))
-            runtime_impl.fence_all.assert_not_called()
         finally:
             runtime.close()
 
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
     @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
     @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
-    def test_missing_controller_lease_fences_workloads_and_blocks_commands(
+    def test_missing_controller_lease_blocks_commands_without_stopping_workloads(
         self, server_cls, ack_cls, heartbeat_cls,
     ):
         server_cls.return_value.address = ("0.0.0.0", 9443)
@@ -132,8 +131,11 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             **self.config, workload_runtime=runtime_impl
         )
         try:
+            runtime.agent.run_once = Mock(wraps=runtime.agent.run_once)
             runtime.agent_service.tick()
-            runtime_impl.fence_all.assert_called_once()
+            runtime.agent.run_once.assert_not_called()
+            runtime_impl.stop.assert_not_called()
+            self.assertTrue(runtime.agent_service.is_fenced)
             with self.assertRaises(PermissionError):
                 runtime.fence_store.current()
         finally:
