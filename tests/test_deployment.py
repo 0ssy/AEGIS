@@ -20,6 +20,7 @@ from control_plane.state_store import SQLiteStateRepository
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.nodes import NodeCapabilities, NodeRegistry
 from control_plane.placement import DeterministicScheduler
+from control_plane.storage import LocalFilesystemVolumeProvider
 
 NOW = datetime(2026, 12, 21, 21, 0, tzinfo=timezone.utc)
 IMAGE_ID = "sha256:" + "b" * 64
@@ -106,6 +107,103 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 build=build,workload_id="web",node_id="node-a",generation=1,
                 config={"restart_policy":[]},
             )
+
+    def test_persistent_volume_mount_contract_is_normalized(self):
+        request = self.request(config={
+            "volumes": [{
+                "volume_id": "database",
+                "mount_path": "/var/lib/app",
+                "read_only": True,
+            }]
+        })
+        self.assertEqual(request.config["volumes"], [{
+            "volume_id": "database",
+            "mount_path": "/var/lib/app",
+            "read_only": True,
+        }])
+
+    def test_invalid_persistent_volume_mounts_are_rejected(self):
+        invalid = [
+            [{"volume_id": "../escape", "mount_path": "/data"}],
+            [{"volume_id": "db", "mount_path": "/"}],
+            [{"volume_id": "db", "mount_path": "/data/../escape"}],
+            [{"volume_id": "db", "mount_path": "/data", "read_only": "yes"}],
+            [
+                {"volume_id": "db-a", "mount_path": "/data"},
+                {"volume_id": "db-b", "mount_path": "/data/nested"},
+            ],
+        ]
+        for mounts in invalid:
+            with self.subTest(mounts=mounts), self.assertRaises(ValueError):
+                self.request(config={"volumes": mounts})
+
+    def test_persistent_volume_deployment_is_pinned_to_volume_node(self):
+        provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "volume-provider"), node_id="node-a"
+        )
+        try:
+            provider.provision("project-a", "database", 1024 * 1024)
+            service = DeploymentService(
+                build_service=self.build_service,
+                repository=self.state_repository,
+                reconciliation=self.controller,
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 3),
+                inbox_for_node=lambda node_id: self.inbox,
+                clock=lambda: NOW,
+                volume_provider=provider,
+            )
+            result = service.deploy(self.request(
+                build_id="volume-build",
+                node_id="auto",
+                config={"volumes": [{
+                    "volume_id": "database", "mount_path": "/var/lib/app"
+                }]},
+            ))
+            self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+            self.assertEqual(result.target_node_id, "node-a")
+            desired = self.state_repository.load_snapshot("project-a").desired.resources
+            self.assertEqual(desired[0].resource.metadata["node_id"], "node-a")
+            self.assertEqual(desired[0].spec["config"]["volumes"][0]["read_only"], False)
+        finally:
+            provider.close()
+
+    def test_persistent_volume_deployment_fails_closed_without_provider(self):
+        request = self.request(config={"volumes": [{
+            "volume_id": "database", "mount_path": "/var/lib/app"
+        }]})
+        with self.assertRaisesRegex(DeploymentError, "volume provider"):
+            self.service.deploy(request)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_persistent_volume_node_affinity_rejects_remote_target(self):
+        provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "volume-provider"), node_id="node-a"
+        )
+        try:
+            provider.provision("project-a", "database", 1024 * 1024)
+            service = DeploymentService(
+                build_service=self.build_service,
+                repository=self.state_repository,
+                reconciliation=self.controller,
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 3),
+                inbox_for_node=lambda node_id: self.inbox,
+                clock=lambda: NOW,
+                volume_provider=provider,
+            )
+            request = self.request(
+                build_id="remote-volume-build",
+                node_id="node-b",
+                config={"volumes": [{
+                    "volume_id": "database", "mount_path": "/var/lib/app"
+                }]},
+            )
+            with self.assertRaisesRegex(DeploymentError, "requested node"):
+                service.deploy(request)
+            self.assertEqual(self.runner.calls, [])
+        finally:
+            provider.close()
 
     def test_overlay_network_request_is_normalized_and_provider_runs_before_build(self):
         provider = SimpleNamespace(ensure_project_network=Mock())
