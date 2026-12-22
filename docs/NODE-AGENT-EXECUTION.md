@@ -78,3 +78,24 @@ service.run_forever(stop_event)
 ```
 
 The caller remains responsible for provisioning credentials/certificates, constructing the command and heartbeat clients, providing a health provider, and configuring process supervision. This service loop is not itself a Windows Service or systemd unit.
+
+
+## Remote-node command concurrency and generation fencing
+
+The SQLite command inbox serializes its shared connection with a re-entrant lock.
+The HTTP command receiver and the node-agent worker can therefore accept,
+claim, acknowledge, and report commands from separate runtime threads without
+concurrently using the same SQLite connection unsafely.
+
+For scoped workloads, acceptance also records the highest command generation
+seen for each (project scope, workload ID) in the same SQLite transaction as
+the command inbox insert. A newly delivered command with a lower generation
+is rejected. The node agent uses this durable inbox generation fence by
+default when no external desired-generation callback is configured. This
+prevents a delayed older command from executing after a newer generation has
+already been accepted, including after a node-agent process restart.
+
+This is an accepted-command monotonicity fence, not a replacement for the
+control plane's authoritative desired-state repository. It does not infer
+deletions or authorize a command; controller fencing, signatures, inbox
+validation, and control-plane policy remain independent requirements.
