@@ -97,19 +97,22 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Full live `RemoteNodeAgentRuntime` command, heartbeat, and acknowledgement
-  traffic during multi-node renewal and controller process restart. PR #86
-  adds a two-node renewal/recovery test: both node identities rotate through
-  one controller, the CA/enrollment stores are reopened, the renewal listener
-  restarts, and both nodes retain their new identities while old credentials
-  remain rejected. Node-side renewal scheduling, encrypted atomic identity
-  installation, bounded retry, live node TLS reload, and CA-wide listener-
-  driven CRL reload are implemented by PRs #79, #81, and #86. The gateway
-  automatically reloads all registered mTLS listeners on every CRL
-  publication; a live peer-identity verifier rejects revoked serials even if
-  a listener reload fails. Reloads affect new handshakes, not established
-  sessions. See [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
-- Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
+- Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
+  two-node renewal, durable revocation, CA/enrollment database recovery, and
+  controller renewal-listener restart. PR #88 exercises the real supervised
+  `RemoteNodeAgentRuntime`: automatic encrypted identity rotation with SAN
+  preservation, post-rotation heartbeat and command acknowledgement, then a
+  controller gateway restart followed by heartbeat reconnection and another
+  successful command/acknowledgement cycle. The exact-head suite passed 650
+  tests. Node-side scheduling, atomic key/certificate installation, runtime
+  TLS reload, CA-wide CRL listener reload, and live peer verification are
+  implemented. See [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
+
+- CA-key recovery, scheduled backup automation, and off-host replication
+  remain open. The encrypted backup/restore primitive is implemented; operators
+  still manage backup cadence, off-host retention, and independent passphrases.
+  See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline
+  procedure.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
