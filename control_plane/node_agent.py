@@ -224,6 +224,8 @@ class DockerCLIAdapter:
         container_ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
         if not container_ids:
             return []
+        if len(container_ids) > 1024:
+            raise RuntimeExecutionError("Managed OCI container count exceeds telemetry limit")
         stats_result = self._run(
             ["stats", "--no-stream", "--format", "{{json .}}", *container_ids],
             check=False,
