@@ -47,6 +47,9 @@ if ($EnrollmentDatabasePath) {
     }
     & icacls $EnrollmentDatabasePath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database." }
+    $enrollmentDirectory = Split-Path -Parent $EnrollmentDatabasePath
+    & icacls $enrollmentDirectory /inheritance:r /grant:r "$($taskIdentity):(OI)(CI)(M)" "SYSTEM:(OI)(CI)(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database directory." }
 }
 foreach ($secretPath in @($CaPassphraseFile, $BackupPassphraseFile)) {
     & icacls $secretPath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
