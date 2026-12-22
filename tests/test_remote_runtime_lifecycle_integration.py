@@ -1,6 +1,9 @@
 """End-to-end remote node runtime, heartbeat, artifact, execution, and ack test."""
 from datetime import datetime, timedelta, timezone
+import os
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -323,6 +326,138 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         )
         self.assertTrue((original_data_dir / "command-inbox.sqlite").exists())
         self.assertTrue((original_data_dir / "controller-fence.sqlite").exists())
+
+
+    def test_remote_node_process_restarts_and_reuses_persisted_controller_fence(self):
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node online before process restart",
+        )
+        self.node_runtime.close()
+        ready_file = self.root / "child-runtime-fence.txt"
+        child_script = r"""
+import os
+import signal
+import threading
+import time
+from pathlib import Path
+from control_plane.remote_runtime import RemoteNodeAgentRuntime
+
+class Runtime:
+    def load_artifact(self, archive_path, expected_image_id, *, max_archive_bytes):
+        return expected_image_id
+    def start(self, node_id, workload_id, generation, payload):
+        return None
+    def stop(self, node_id, workload_id, generation):
+        return None
+    def restart(self, node_id, workload_id, generation):
+        return None
+    def inspect(self, node_id, workload_id, generation):
+        return {"status": "running"}
+    def list_managed_workloads(self, node_id):
+        return ()
+
+stop = threading.Event()
+signal.signal(signal.SIGTERM, lambda *_: stop.set())
+runtime = RemoteNodeAgentRuntime(
+    node_id="node-a",
+    data_dir=os.environ["AEGIS_NODE_DATA"],
+    controller_id="controller-a",
+    controller_key_id="controller-key",
+    controller_secret=b"controller-secret-for-tests",
+    node_key_id="node-key",
+    node_secret=b"node-secret-for-tests",
+    acknowledgement_url=os.environ["AEGIS_ACK_URL"],
+    heartbeat_url=os.environ["AEGIS_HEARTBEAT_URL"],
+    control_plane_ca=os.environ["AEGIS_CA"],
+    node_client_cert=os.environ["AEGIS_NODE_CERT"],
+    node_client_key=os.environ["AEGIS_NODE_KEY"],
+    node_server_cert=os.environ["AEGIS_NODE_CERT"],
+    node_server_key=os.environ["AEGIS_NODE_KEY"],
+    controller_client_ca=os.environ["AEGIS_CA"],
+    listen_host="127.0.0.1",
+    listen_port=int(os.environ["AEGIS_NODE_PORT"]),
+    poll_interval_seconds=0.05,
+    heartbeat_interval_seconds=0.1,
+    capabilities=("oci",),
+    workload_runtime=Runtime(),
+)
+try:
+    runtime.start()
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and not stop.is_set():
+        fence = runtime.fence_store.current()
+        if fence is not None:
+            Path(os.environ["AEGIS_FENCE_FILE"]).write_text(
+                f"{fence[0]}:{fence[1]}", encoding="utf-8"
+            )
+            break
+        time.sleep(0.05)
+    stop.wait(30)
+finally:
+    runtime.close()
+"""
+        environment = os.environ.copy()
+        environment.update({
+            "AEGIS_NODE_DATA": str(self.root / "node-a"),
+            "AEGIS_ACK_URL": f"https://127.0.0.1:{self.ack_port}",
+            "AEGIS_HEARTBEAT_URL": f"https://127.0.0.1:{self.heartbeat_port}",
+            "AEGIS_CA": str(self.ca_path),
+            "AEGIS_NODE_CERT": str(self.node_cert),
+            "AEGIS_NODE_KEY": str(self.node_key),
+            "AEGIS_NODE_PORT": str(self.node_port),
+            "AEGIS_FENCE_FILE": str(ready_file),
+        })
+
+        def launch():
+            ready_file.unlink(missing_ok=True)
+            process = subprocess.Popen(
+                [sys.executable, "-c", child_script],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env=environment,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    stderr = process.stderr.read() if process.stderr else ""
+                    self.fail(f"remote node child exited early: {stderr}")
+                if ready_file.exists():
+                    self.assertEqual(
+                        ready_file.read_text(encoding="utf-8"),
+                        "controller-a:1",
+                    )
+                    return process
+                time.sleep(0.05)
+            process.terminate()
+            process.wait(timeout=5)
+            self.fail("remote node child did not persist its controller fence")
+
+        first = launch()
+        try:
+            self._wait_for(
+                lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+                "first child process heartbeat",
+            )
+        finally:
+            first.terminate()
+            first.wait(timeout=10)
+
+        second = launch()
+        try:
+            self._wait_for(
+                lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+                "restarted child process heartbeat",
+            )
+            self.assertEqual(
+                ready_file.read_text(encoding="utf-8"),
+                "controller-a:1",
+            )
+        finally:
+            second.terminate()
+            second.wait(timeout=10)
 
 
 if __name__ == "__main__":
