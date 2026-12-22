@@ -721,7 +721,13 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
         )
 
         restarted = self._start_node("node-a")
-        self.assertEqual(tuple(restarted["fence_before_start"]), ("controller-a", 1))
+        persisted_fence = restarted["fence_before_start"]
+        self.assertIsNotNone(persisted_fence)
+        self.assertEqual(tuple(persisted_fence[:2]), ("controller-a", 1))
+        self.assertGreater(
+            datetime.fromisoformat(persisted_fence[2]),
+            datetime.now(timezone.utc),
+        )
         self._wait_for(
             lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
             "node-a reconnects after process restart",
