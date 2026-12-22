@@ -74,46 +74,48 @@ class SQLiteControllerFenceStore:
             raise ValueError("controller identity and positive epoch are required")
         if until <= current:
             raise PermissionError("controller lease has expired")
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            row = self.connection.execute(
-                "SELECT * FROM controller_fence WHERE singleton=1"
-            ).fetchone()
-            if row is not None:
-                previous_epoch = int(row["epoch"])
-                if epoch < previous_epoch:
-                    raise PermissionError("stale controller epoch")
-                if epoch == previous_epoch and controller_id != row["controller_id"]:
-                    raise PermissionError("controller identity changed without an epoch increment")
-                if (
-                    epoch == previous_epoch
-                    and until < self._parse(row["lease_until"])
-                ):
-                    raise PermissionError("controller lease renewal regressed")
-            self.connection.execute(
-                """
-                INSERT INTO controller_fence(singleton,controller_id,epoch,lease_until)
-                VALUES(1,?,?,?)
-                ON CONFLICT(singleton) DO UPDATE SET
-                    controller_id=excluded.controller_id,
-                    epoch=excluded.epoch,
-                    lease_until=excluded.lease_until
-                """,
-                (controller_id, epoch, until.isoformat()),
-            )
-            self.connection.execute("COMMIT")
-        except Exception:
-            self.connection.execute("ROLLBACK")
-            raise
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.connection.execute(
+                    "SELECT * FROM controller_fence WHERE singleton=1"
+                ).fetchone()
+                if row is not None:
+                    previous_epoch = int(row["epoch"])
+                    if epoch < previous_epoch:
+                        raise PermissionError("stale controller epoch")
+                    if epoch == previous_epoch and controller_id != row["controller_id"]:
+                        raise PermissionError("controller identity changed without an epoch increment")
+                    if (
+                        epoch == previous_epoch
+                        and until < self._parse(row["lease_until"])
+                    ):
+                        raise PermissionError("controller lease renewal regressed")
+                self.connection.execute(
+                    """
+                    INSERT INTO controller_fence(singleton,controller_id,epoch,lease_until)
+                    VALUES(1,?,?,?)
+                    ON CONFLICT(singleton) DO UPDATE SET
+                        controller_id=excluded.controller_id,
+                        epoch=excluded.epoch,
+                        lease_until=excluded.lease_until
+                    """,
+                    (controller_id, epoch, until.isoformat()),
+                )
+                self.connection.execute("COMMIT")
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
 
     def current(self, *, now: Optional[datetime] = None) -> tuple[str, int]:
         current = self._now(now)
-        row = self.connection.execute(
-            "SELECT * FROM controller_fence WHERE singleton=1"
-        ).fetchone()
-        if row is None or self._parse(row["lease_until"]) <= current:
-            raise PermissionError("no live authenticated controller lease")
-        return row["controller_id"], int(row["epoch"])
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT * FROM controller_fence WHERE singleton=1"
+            ).fetchone()
+            if row is None or self._parse(row["lease_until"]) <= current:
+                raise PermissionError("no live authenticated controller lease")
+            return row["controller_id"], int(row["epoch"])
 
     @staticmethod
     def _now(value: Optional[datetime]) -> datetime:
@@ -695,6 +697,9 @@ class HeartbeatReceipt:
     sequence: int
     accepted: bool
     duplicate: bool
+    controller_id: Optional[str] = None
+    controller_epoch: Optional[int] = None
+    controller_lease_until: Optional[str] = None
 
 
 class HeartbeatEnvelopeSigner:
@@ -900,9 +905,13 @@ class NodeHeartbeatHTTPClient:
                 result = json.loads(response.read())
                 if not result.get("accepted"):
                     raise RemoteDeliveryError("control plane did not accept heartbeat")
+                lease = result.get("controller_lease") or {}
                 return HeartbeatReceipt(
                     result["node_id"], int(result["sequence"]), True,
                     bool(result.get("duplicate")),
+                    lease.get("controller_id"),
+                    int(lease["epoch"]) if lease.get("epoch") is not None else None,
+                    lease.get("lease_until"),
                 )
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:1000]
@@ -920,6 +929,7 @@ class ControlPlaneHeartbeatHTTPServer:
         max_body_bytes: int = 4 * 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -932,6 +942,7 @@ class ControlPlaneHeartbeatHTTPServer:
             context.load_verify_locations(cafile=client_crl)
             context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         self.peer_identity_verifier = peer_identity_verifier
+        self.controller_lease_provider = controller_lease_provider
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -961,10 +972,19 @@ class ControlPlaneHeartbeatHTTPServer:
                         self, "node", envelope.heartbeat.node_id
                     )
                     receipt = outer.receiver.receive(envelope)
-                    self._json(200, {
+                    response = {
                         "node_id": receipt.node_id, "sequence": receipt.sequence,
                         "accepted": receipt.accepted, "duplicate": receipt.duplicate,
-                    })
+                    }
+                    if outer.controller_lease_provider is not None:
+                        lease = outer.controller_lease_provider(receipt.node_id)
+                        if lease is not None:
+                            response["controller_lease"] = {
+                                "controller_id": lease.controller_id,
+                                "epoch": lease.epoch,
+                                "lease_until": lease.lease_until,
+                            }
+                    self._json(200, response)
                 except PermissionError as exc:
                     self._json(403, {"error": str(exc)[:1000]})
                 except (ValueError, KeyError, TypeError) as exc:
