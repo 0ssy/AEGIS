@@ -21,7 +21,7 @@ from .pki_backup_service import (
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aegis-pki-backup",
-        description="Create, restore-verify, and optionally replicate an encrypted AEGIS CA backup.",
+        description="Create, restore-verify, and optionally replicate an encrypted AEGIS controller security-state backup.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     backup = commands.add_parser(
