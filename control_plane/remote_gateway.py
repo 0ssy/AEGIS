@@ -138,6 +138,15 @@ class RemoteTransportGateway:
         self.controller_lease_provider = controller_lease_provider
         self.local_inbox_for_node = local_inbox_for_node
         self.on_error = on_error
+        authority_crl = getattr(
+            getattr(enrollment_service, "authority", None), "crl_path", None
+        )
+        self.node_client_crl = (
+            node_client_crl or (str(authority_crl) if authority_crl is not None else None)
+        )
+        if node_client_crl is not None and authority_crl is not None:
+            if Path(node_client_crl).expanduser().resolve() != Path(authority_crl).expanduser().resolve():
+                raise ValueError("node_client_crl must match the enrollment authority CRL")
 
         self.ack_replay_guard = SQLiteReplayGuard(
             str(self.data_dir / "acknowledgement-replay.sqlite")
@@ -172,7 +181,7 @@ class RemoteTransportGateway:
             server_key=server_key,
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
-            client_crl=node_client_crl,
+            client_crl=self.node_client_crl,
         )
         self.heartbeat_server = ControlPlaneHeartbeatHTTPServer(
             self.heartbeat_receiver,
@@ -182,7 +191,7 @@ class RemoteTransportGateway:
             server_key=server_key,
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
-            client_crl=node_client_crl,
+            client_crl=self.node_client_crl,
             controller_lease_provider=controller_lease_provider,
         )
         self.enrollment_server = (
@@ -206,6 +215,7 @@ class RemoteTransportGateway:
                 port=renewal_port,
                 server_cert=server_cert,
                 server_key=server_key,
+                on_crl_updated=self._after_crl_updated,
             )
             if enrollment_service is not None else None
         )
@@ -276,6 +286,39 @@ class RemoteTransportGateway:
             return None
         host, port = self.renewal_server.address[:2]
         return str(host), int(port)
+
+    def reload_pki_trust(self) -> None:
+        """Reload node CA/CRL trust on every controller-side mTLS listener."""
+        listeners = [
+            self.acknowledgement_server,
+            self.heartbeat_server,
+        ]
+        if self.renewal_server is not None:
+            listeners.append(self.renewal_server)
+        errors = []
+        for listener in listeners:
+            method_name = (
+                "reload_trust_material"
+                if listener is self.renewal_server
+                else "reload_client_trust"
+            )
+            method = getattr(listener, method_name, None)
+            if not callable(method):
+                errors.append(f"{type(listener).__name__} does not support {method_name}")
+                continue
+            try:
+                method()
+            except Exception as exc:
+                errors.append(f"{type(listener).__name__}: {exc}")
+        if errors:
+            raise RemoteGatewayError("one or more controller TLS listeners failed to reload trust: " + "; ".join(errors))
+
+    def _after_crl_updated(self) -> None:
+        try:
+            self.reload_pki_trust()
+        except Exception as exc:
+            self._report("pki-crl-reload", exc)
+            raise
 
     def inbox_for_node(self, node_id: str):
         remote = self.remote_inboxes.get(node_id)

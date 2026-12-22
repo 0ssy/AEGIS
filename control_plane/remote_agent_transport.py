@@ -658,6 +658,8 @@ class ControlPlaneAcknowledgementHTTPServer:
 
         self.max_body_bytes = max_body_bytes
         self.receiver = receiver
+        self._tls_config = (server_cert, server_key, client_ca, client_crl)
+        self._tls_context = context
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
@@ -665,6 +667,17 @@ class ControlPlaneAcknowledgementHTTPServer:
     @property
     def address(self):
         return self.server.server_address
+
+    def reload_client_trust(self) -> None:
+        """Reload the configured node CA/CRL for future acknowledgement handshakes."""
+        _server_cert, _server_key, client_ca, client_crl = self._tls_config
+        # Mutate the existing context object: the listening SSLSocket has not
+        # accepted a TLS connection yet, so replacing its context property is
+        # unsupported. OpenSSL reloads the updated CA/CRL store for new peers.
+        self._tls_context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            self._tls_context.load_verify_locations(cafile=client_crl)
+            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
@@ -1156,6 +1169,8 @@ class ControlPlaneHeartbeatHTTPServer:
                 return
 
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
+        self._tls_config = (server_cert, server_key, client_ca, client_crl)
+        self._tls_context = context
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
@@ -1163,6 +1178,15 @@ class ControlPlaneHeartbeatHTTPServer:
     @property
     def address(self):
         return self.server.server_address
+
+    def reload_client_trust(self) -> None:
+        """Reload the configured node CA/CRL for future heartbeat handshakes."""
+        _server_cert, _server_key, client_ca, client_crl = self._tls_config
+        # Reload trust in the existing context used by the listening socket.
+        self._tls_context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            self._tls_context.load_verify_locations(cafile=client_crl)
+            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()

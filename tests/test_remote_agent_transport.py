@@ -6,6 +6,7 @@ import tempfile
 from types import SimpleNamespace
 import threading
 import unittest
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -447,5 +448,33 @@ class TestRemoteCommandTransport(unittest.TestCase):
             NodeCommandHTTPClient(
                 "http://127.0.0.1:8080",server_ca="ca",client_cert="cert",client_key="key"
             )
+
+class TestControlPlaneTLSReload(unittest.TestCase):
+    def test_acknowledgement_and_heartbeat_listeners_reload_ca_and_crl(self):
+        for server_type in (
+            ControlPlaneAcknowledgementHTTPServer,
+            ControlPlaneHeartbeatHTTPServer,
+        ):
+            server = object.__new__(server_type)
+            server._tls_config = (
+                "/certs/controller.pem",
+                "/certs/controller.key",
+                "/certs/node-ca.pem",
+                "/certs/node-crl.pem",
+            )
+            server.server = SimpleNamespace(socket=Mock())
+            context = Mock()
+            context.verify_flags = 0
+            server._tls_context = context
+            server.reload_client_trust()
+            self.assertEqual(
+                context.load_verify_locations.call_args_list,
+                [
+                    unittest.mock.call(cafile="/certs/node-ca.pem"),
+                    unittest.mock.call(cafile="/certs/node-crl.pem"),
+                ],
+            )
+            self.assertIs(server._tls_context, context)
+
 
 if __name__=="__main__": unittest.main()

@@ -112,12 +112,14 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         node_key_path.write_bytes(first_key)
         server_cert, server_key = self._server_identity()
 
+        self.crl_updates = []
         self.server = NodeCertificateRenewalHTTPServer(
             self.enrollment,
             host="127.0.0.1",
             port=0,
             server_cert=server_cert,
             server_key=server_key,
+            on_crl_updated=lambda: self.crl_updates.append(True),
         )
         self.server_thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
@@ -145,10 +147,31 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
             self.authority.verify_identity(first_cert, "node", "worker-a")
         )
         self.assertIn(b"ENCRYPTED", replacement_key)
+        self.assertEqual(self.crl_updates, [True])
 
         with self.assertRaises(CertificateRenewalTransportError) as caught:
             client.renew("worker-a", replacement_csr)
         self.assertEqual(caught.exception.status_code, 403)
+
+
+    def test_reload_trust_material_replaces_listener_context(self):
+        server_cert, server_key = self._server_identity()
+        server = NodeCertificateRenewalHTTPServer(
+            self.enrollment,
+            host="127.0.0.1",
+            port=0,
+            server_cert=server_cert,
+            server_key=server_key,
+        )
+        try:
+            previous = server._tls_context
+            server.reload_trust_material()
+            self.assertIs(server._tls_context, previous)
+            self.assertTrue(
+                server._tls_context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF
+            )
+        finally:
+            server.server.server_close()
 
 
 if __name__ == "__main__":

@@ -148,8 +148,12 @@ consumption, certificate issuance, rotation, and CRL generation.
 - Back up the CA key, CA certificate, revocation database, and CRL securely.
   Loss of the CA key requires a controlled trust-root migration.
 - Certificates are valid for at most 90 days; the default is 30 days.
-- The current implementation generates CRLs but does not provide OCSP,
-  automated renewal agents, unattended rotation, or live TLS-context reload.
+- The implementation generates signed CRLs and supports supervised node
+  renewal, atomic encrypted identity rotation, and live node-side TLS context
+  reload. The controller gateway now reloads its acknowledgement, heartbeat,
+  and renewal listener trust contexts after a successful authenticated
+  renewal. OCSP, controller-certificate renewal, and multi-controller
+  revocation consensus are not included.
 - The CA currently uses a single trust root and a local SQLite revocation
   database. Multi-CA federation, HSM integration, and multi-controller
   revocation consensus are not included.
@@ -194,9 +198,13 @@ The client validates the returned CA pin, certificate signature, node URI
 identity, common name, validity interval, and CSR public key before returning
 the replacement certificate.
 
-**Lifecycle boundary:** this endpoint and client provide the authenticated
-renewal transport, but they do not yet schedule renewal automatically,
-persist the replacement key/certificate pair atomically, or reload already-
-running TLS contexts. A node supervisor must retain the old credential until
-the replacement is durably installed and the new mTLS connection succeeds.
-These steps remain explicit A-workstream acceptance requirements.
+**Lifecycle boundary:** `RemoteNodeAgentRuntime` can supervise the
+`NodeCertificateRenewalAgent`, which persists encrypted key/certificate
+generations atomically and reloads the node command listener plus outbound
+heartbeat and acknowledgement client contexts. The controller gateway reloads
+its node-client CA/CRL contexts after each successful renewal. Operator-driven
+CA revocation outside the renewal flow must be followed by
+`RemoteTransportGateway.reload_pki_trust()`. The reload affects future TLS
+handshakes; established sessions remain open until they naturally close.
+Multi-node renewal/restart fault-injection and controller restart acceptance
+remain release gates.

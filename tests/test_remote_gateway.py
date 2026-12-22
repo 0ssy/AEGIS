@@ -71,6 +71,39 @@ class TestRemoteTransportGateway(unittest.TestCase):
             controller_lease_provider=controller_lease_provider,
         )
 
+    @patch("control_plane.remote_gateway.NodeCertificateRenewalHTTPServer")
+    @patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer")
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_gateway_reloads_crl_on_all_controller_mtls_listeners(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls, enrollment_server_cls, renewal_server_cls,
+    ):
+        authority = type(
+            "Authority", (), {"crl_path": str(Path(self.temp.name) / "node-ca.crl")}
+        )()
+        enrollment_service = type("Enrollment", (), {"authority": authority})()
+        gateway = self._gateway(enrollment_service=enrollment_service)
+        self.assertEqual(
+            ack_server_cls.call_args.kwargs["client_crl"], authority.crl_path
+        )
+        self.assertEqual(
+            heartbeat_server_cls.call_args.kwargs["client_crl"], authority.crl_path
+        )
+        gateway.reload_pki_trust()
+        ack_server_cls.return_value.reload_client_trust.assert_called_once_with()
+        heartbeat_server_cls.return_value.reload_client_trust.assert_called_once_with()
+        renewal_server_cls.return_value.reload_trust_material.assert_called_once_with()
+        callback = renewal_server_cls.call_args.kwargs["on_crl_updated"]
+        self.assertTrue(callable(callback))
+        callback()
+        self.assertEqual(ack_server_cls.return_value.reload_client_trust.call_count, 2)
+        self.assertEqual(heartbeat_server_cls.return_value.reload_client_trust.call_count, 2)
+        self.assertEqual(renewal_server_cls.return_value.reload_trust_material.call_count, 2)
+        gateway.close()
+
     @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
@@ -249,6 +282,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
             port=9447,
             server_cert="/certs/control-plane.pem",
             server_key="/certs/control-plane.key",
+            on_crl_updated=unittest.mock.ANY,
         )
         gateway.start()
         gateway.close()
