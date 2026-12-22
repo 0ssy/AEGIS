@@ -150,6 +150,33 @@ class DeterministicScheduler:
                 f"node {node_id!r} does not satisfy workload capacity or capabilities"
             )
         previous = self._reservations.get(workload.workload_id)
+        reserved_cpu = max(previous[1], workload.cpu_cores) if previous else workload.cpu_cores
+        reserved_memory = max(previous[2], workload.memory_mb) if previous else workload.memory_mb
+        if previous is not None:
+            self._reserved_cpu[node_id] = max(
+                0, self._reserved_cpu.get(node_id, 0) - previous[1]
+            )
+            self._reserved_memory[node_id] = max(
+                0, self._reserved_memory.get(node_id, 0) - previous[2]
+            )
+        self._assignments[workload.workload_id] = node_id
+        self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + reserved_cpu
+        self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + reserved_memory
+        self._reservations[workload.workload_id] = (
+            node_id, reserved_cpu, reserved_memory
+        )
+        return self._decision(workload, node_id, 1, "restored-or-pending-reservation")
+
+    @_serialized
+    def commit_reservation(self, workload: WorkloadSpec, node_id: str) -> PlacementDecision:
+        """Commit exact resources after the desired-state update succeeds."""
+        node = self.registry.get(node_id)
+        previous = self._reservations.get(workload.workload_id)
+        if previous is not None and previous[0] != node_id:
+            self.release(workload.workload_id)
+            previous = None
+        if not self._eligible(node, workload, ignore_workload_id=workload.workload_id):
+            raise RuntimeError("committed workload no longer fits its selected node")
         if previous is not None:
             self._reserved_cpu[node_id] = max(
                 0, self._reserved_cpu.get(node_id, 0) - previous[1]
@@ -163,7 +190,7 @@ class DeterministicScheduler:
         self._reservations[workload.workload_id] = (
             node_id, workload.cpu_cores, workload.memory_mb
         )
-        return self._decision(workload, node_id, 1, "restored-or-explicit-reservation")
+        return self._decision(workload, node_id, 1, "committed-reservation")
 
     @_serialized
     def placement(self, workload: WorkloadSpec, *, attempt: int = 1) -> PlacementDecision:
