@@ -198,6 +198,33 @@ class TestAgentCommandInbox(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only config is optional"):
             self.accept(self.command(payload={"command": "rm -rf /"}))
 
+    def test_start_command_accepts_only_supported_resource_contract_version(self):
+        command = self.command(
+            operation=AgentOperation.START_WORKLOAD,
+            payload={
+                "artifact_id": "sha256:" + "a" * 64,
+                "runtime": "oci",
+                "resource_contract_version": "1.0",
+                "config": {"memory_mb": 256},
+            },
+        )
+        accepted = self.accept(command)
+        self.assertTrue(accepted.accepted)
+
+        unsupported = self.command(
+            command_id="command-v2",
+            idempotency_key="key-v2",
+            operation=AgentOperation.START_WORKLOAD,
+            payload={
+                "artifact_id": "sha256:" + "b" * 64,
+                "runtime": "oci",
+                "resource_contract_version": "2.0",
+                "config": {"memory_mb": 256},
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "supported version 1.0"):
+            self.accept(unsupported)
+
     def test_start_config_rejects_executable_fields_and_accepts_declarative_limits(self):
         with self.assertRaisesRegex(ValueError, "executable fields"):
             self.accept(self.command(payload={

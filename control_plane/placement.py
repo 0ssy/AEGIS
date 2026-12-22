@@ -139,6 +139,9 @@ class DeterministicScheduler:
         max_cpu_load_per_core: float = 2.0,
         memory_reserve_mb: int = 256,
         minimum_disk_available_gb: float = 1.0,
+        max_container_memory_fraction: float = 0.95,
+        max_container_cpu_percent: float = 200.0,
+        max_container_pids: int = 115,
     ) -> None:
         if (
             isinstance(resource_usage_max_age_seconds, bool)
@@ -168,6 +171,29 @@ class DeterministicScheduler:
         self.max_cpu_load_per_core = float(max_cpu_load_per_core)
         self.memory_reserve_mb = memory_reserve_mb
         self.minimum_disk_available_gb = float(minimum_disk_available_gb)
+        if (
+            isinstance(max_container_memory_fraction, bool)
+            or not isinstance(max_container_memory_fraction, (int, float))
+            or not math.isfinite(max_container_memory_fraction)
+            or not 0 < max_container_memory_fraction <= 1
+        ):
+            raise ValueError("max_container_memory_fraction must be in (0, 1]")
+        if (
+            isinstance(max_container_cpu_percent, bool)
+            or not isinstance(max_container_cpu_percent, (int, float))
+            or not math.isfinite(max_container_cpu_percent)
+            or max_container_cpu_percent <= 0
+        ):
+            raise ValueError("max_container_cpu_percent must be finite and positive")
+        if (
+            not isinstance(max_container_pids, int)
+            or isinstance(max_container_pids, bool)
+            or max_container_pids < 1
+        ):
+            raise ValueError("max_container_pids must be a positive integer")
+        self.max_container_memory_fraction = float(max_container_memory_fraction)
+        self.max_container_cpu_percent = float(max_container_cpu_percent)
+        self.max_container_pids = max_container_pids
         self._lock = threading.RLock()
         self._assignments: dict[str, str] = {}
         self._reserved_cpu: dict[str, int] = {}
@@ -369,6 +395,61 @@ class DeterministicScheduler:
                     and disk_available < self.minimum_disk_available_gb + workload.ephemeral_storage_mb / 1024
                 ):
                     return False
+                if "workloads" in usage:
+                    container_samples = usage["workloads"]
+                    if (
+                        not isinstance(container_samples, list)
+                        or len(container_samples) > 1024
+                    ):
+                        return False
+                    container_cpu_cores = 0.0
+                    container_memory_mb = 0.0
+                    for sample in container_samples:
+                        if not isinstance(sample, Mapping):
+                            return False
+                        sample_node = sample.get("node_id")
+                        sample_cpu = sample.get("cpu_percent")
+                        sample_used = sample.get("memory_used_bytes")
+                        sample_limit = sample.get("memory_limit_bytes")
+                        sample_pids = sample.get("pids")
+                        if (
+                            sample_node != node.node_id
+                            or not isinstance(sample.get("workload_id"), str)
+                            or not sample["workload_id"]
+                            or isinstance(sample_cpu, bool)
+                            or not isinstance(sample_cpu, (int, float))
+                            or not math.isfinite(sample_cpu)
+                            or sample_cpu < 0
+                            or not isinstance(sample_used, int)
+                            or isinstance(sample_used, bool)
+                            or sample_used < 0
+                            or not isinstance(sample_limit, int)
+                            or isinstance(sample_limit, bool)
+                            or sample_limit < 1
+                            or not isinstance(sample_pids, int)
+                            or isinstance(sample_pids, bool)
+                            or sample_pids < 0
+                        ):
+                            return False
+                        memory_fraction = sample_used / sample_limit
+                        if (
+                            memory_fraction >= self.max_container_memory_fraction
+                            or sample_cpu >= self.max_container_cpu_percent
+                            or sample_pids >= self.max_container_pids
+                        ):
+                            return False
+                        container_cpu_cores += sample_cpu / 100.0
+                        container_memory_mb += sample_used / (1024.0 ** 2)
+                    if (
+                        container_cpu_cores + workload.cpu_cores
+                        > caps.cpu_cores * self.max_cpu_load_per_core
+                    ):
+                        return False
+                    if (
+                        container_memory_mb + workload.memory_mb
+                        + self.memory_reserve_mb > caps.memory_mb
+                    ):
+                        return False
         return True
 
     @staticmethod

@@ -696,10 +696,18 @@ class AgentCommandInbox:
                 ):
                     raise ValueError(f"{field_name} must be a positive integer")
         elif operation == AgentOperation.START_WORKLOAD:
-            allowed = {"artifact_id", "runtime", "config", "scope", "readiness_probe"}
+            allowed = {
+                "artifact_id", "runtime", "config", "scope", "readiness_probe",
+                "resource_contract_version",
+            }
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
-                raise ValueError("START_WORKLOAD requires artifact_id and runtime; only config is optional")
+                raise ValueError(
+                    "START_WORKLOAD requires artifact_id and runtime; only config is optional, with version metadata allow-listed"
+                )
+            resource_contract_version = payload.get("resource_contract_version", "1.0")
+            if resource_contract_version != "1.0":
+                raise ValueError("resource_contract_version must be supported version 1.0")
             if not isinstance(payload["artifact_id"], str) or not re.fullmatch(
                 r"sha256:[0-9a-f]{64}", payload["artifact_id"]
             ):
