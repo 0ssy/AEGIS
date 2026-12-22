@@ -104,9 +104,10 @@ destination over mTLS. The destination verifies a controller-signed request
 that binds the backup ID, scope, byte count, SHA-256, and encryption key ID;
 it checks the archive bytes and returns a node-signed import receipt.
 
-The destination provider must have the matching encryption key when the source
-archive is encrypted. Repeating the same replication to the same destination
-backup ID with identical content is idempotent. Conflicting content is
+Remote-to-remote replication requires an encrypted source archive so the
+controller's temporary staging file contains ciphertext, not plaintext. The
+destination provider must have the matching encryption key. Repeating the same
+replication to the same destination backup ID with identical content is idempotent. Conflicting content is
 rejected. The controller's temporary staging file is removed after the
 operation.
 
