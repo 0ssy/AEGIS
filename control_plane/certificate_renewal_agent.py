@@ -213,7 +213,7 @@ class NodeCertificateRenewalAgent:
             or len(names) != 1 or names[0].value != self.node_id
             or cert.public_key().public_numbers() != csr.public_key().public_numbers()
             or self._not_before(cert) > now or self._not_after(cert) <= now
-            or self._not_after(cert) <= self._not_after(old_cert)):
+            or self._not_after(cert) < self._not_after(old_cert)):
             raise RenewalAgentError("renewal certificate identity, validity, or CSR key is invalid")
         try:
             ca.public_key().verify(cert.signature, cert.tbs_certificate_bytes, ec.ECDSA(cert.signature_hash_algorithm))
