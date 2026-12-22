@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import threading
-from typing import Any, Callable, Optional
+import uuid
+from typing import Any, Callable, Mapping, Optional
+
+from .agent_commands import AgentCommand, AgentOperation
 
 from .artifact_transfer import NodeArtifactHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
@@ -252,6 +256,61 @@ class RemoteTransportGateway:
                 return local
         raise KeyError(f"no command transport is configured for node {node_id!r}")
 
+
+    def manage_remote_storage(
+        self, node_id: str, payload: Mapping[str, Any],
+    ):
+        """Submit an allow-listed storage operation to a trusted online node."""
+        from .nodes import NodeHealth, NodeTrustState
+
+        if not isinstance(payload, Mapping):
+            raise ValueError("remote storage payload must be an object")
+        record = self.fleet.get(node_id)
+        if record.trust_state != NodeTrustState.TRUSTED:
+            raise PermissionError("remote storage target is not trusted")
+        if record.health != NodeHealth.ONLINE:
+            raise PermissionError("remote storage target is not online")
+        controller_id, epoch, lease_until = self.controller_lease()
+        now = datetime.now(timezone.utc)
+        parsed_lease = datetime.fromisoformat(lease_until)
+        if parsed_lease.tzinfo is None or parsed_lease.astimezone(timezone.utc) <= now:
+            raise PermissionError("controller lease is expired or invalid")
+        deadline = min(
+            parsed_lease.astimezone(timezone.utc),
+            now + timedelta(seconds=30),
+        )
+        resource_id = (
+            payload.get("volume_id") or payload.get("snapshot_id")
+            or payload.get("backup_id") or payload.get("new_volume_id") or "storage"
+        )
+        command = AgentCommand(
+            target_node_id=node_id,
+            workload_id=str(resource_id),
+            workload_generation=1,
+            operation=AgentOperation.MANAGE_STORAGE,
+            controller_id=controller_id,
+            controller_epoch=epoch,
+            idempotency_key=f"storage-{uuid.uuid4()}",
+            correlation_id=str(uuid.uuid4()),
+            issued_at=now.isoformat(),
+            deadline=deadline.isoformat(),
+            payload=dict(payload),
+        )
+        accepted = self.inbox_for_node(node_id).accept(
+            command,
+            current_controller_id=controller_id,
+            current_controller_epoch=epoch,
+            now=now,
+        )
+        return {
+            "node_id": node_id,
+            "command_id": accepted.command_id,
+            "accepted": accepted.accepted,
+            "duplicate": accepted.duplicate,
+            "accepted_at": accepted.accepted_at,
+            "status": accepted.acknowledgement.status.value,
+            "correlation_id": accepted.acknowledgement.correlation_id,
+        }
 
     def distribute_artifact(
         self, node_id: str, artifact_id: str, archive_path: str,
