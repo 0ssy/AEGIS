@@ -223,7 +223,10 @@ def restore_controller_state_backup(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 )
             }
-            if not {"aegis_state_scope", "aegis_resource_state", "aegis_outbox"}.issubset(tables):
+            if not {
+                "aegis_state_scope", "aegis_resource_state",
+                "aegis_command_outbox", "agent_acknowledgement", "node_heartbeat",
+            }.issubset(tables):
                 raise ControllerStateBackupError(
                     "desired-state database is missing required controller tables"
                 )
