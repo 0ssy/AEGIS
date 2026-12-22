@@ -431,22 +431,6 @@ class RemoteTransportGateway:
             raise PermissionError("remote backup source node is not online")
         return client.fetch(node_id, backup_id, scope, destination)
 
-    def export_remote_backup(
-        self, node_id: str, backup_id: str, scope: str, destination: str,
-    ):
-        """Fetch and authenticate a backup archive from a trusted online node."""
-        from .nodes import NodeHealth, NodeTrustState
-
-        client = self.backup_clients.get(node_id)
-        if client is None:
-            raise KeyError(f"no backup export transport is configured for node {node_id!r}")
-        record = self.fleet.get(node_id)
-        if record.trust_state != NodeTrustState.TRUSTED:
-            raise PermissionError("remote backup source node is not trusted")
-        if record.health != NodeHealth.ONLINE:
-            raise PermissionError("remote backup source node is not online")
-        return client.fetch(node_id, backup_id, scope, destination)
-
     def distribute_artifact(
         self, node_id: str, artifact_id: str, archive_path: str,
     ):
