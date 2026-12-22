@@ -600,7 +600,7 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             "node_key_id": credential.key_id,
             "node_secret": credential.secret,
             "acknowledgement_url": f"https://127.0.0.1:{self.ack_port}",
-            "heartbeat_url": f"https://127.0.0.1:{self.heartbeat_port}",
+            "heartbeat_url": info.get("heartbeat_url", f"https://127.0.0.1:{self.heartbeat_port}"),
             "control_plane_ca": str(self.ca_path),
             "node_client_cert": str(info["cert"]),
             "node_client_key": str(info["key"]),
