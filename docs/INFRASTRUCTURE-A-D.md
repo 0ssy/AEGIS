@@ -131,14 +131,17 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- The PKI and controller-state archives are separate artifacts; operators
-  must restore both into the same isolated recovery environment and verify
-  trust, controller fencing, and reconciliation before dispatch resumes.
-  Node-local command inboxes, runtime state, OCI images, and volume data are
-  deliberately excluded and require node/storage recovery procedures.
-  Remote-destination retention and periodic off-host restore drills remain
-  operator-managed; CA key rotation and multi-CA migration are separate release
-  gates. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) and
+- The PKI and controller-state archives are separate artifacts and are
+  not yet produced as one scheduled, atomic recovery set. Controller-state
+  backup creation/replication is currently an API workflow, not yet wired into
+  the PKI scheduler's retention and off-host SFTP task. Operators must preserve
+  matching recovery points and restore both archives into the same isolated
+  environment, then verify trust, controller fencing, and reconciliation
+  before dispatch resumes. Node-local command inboxes, runtime state, OCI
+  images, and volume data are excluded and require node/storage recovery
+  procedures. Periodic off-host restore drills remain operator-managed; CA key
+  rotation and multi-CA migration are separate release gates. See
+  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
