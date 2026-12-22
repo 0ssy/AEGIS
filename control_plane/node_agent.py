@@ -217,8 +217,13 @@ class DockerCLIAdapter:
                 raise ValueError("volume_id is invalid")
             if (
                 not isinstance(mount_path, str) or not mount_path.startswith("/")
-                or mount_path == "/" or "//" in mount_path
+                or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
+                or "\\" in mount_path or "," in mount_path
                 or any(part in {".", ".."} for part in mount_path.split("/"))
+                or any(
+                    mount_path == root or mount_path.startswith(root + "/")
+                    for root in ("/proc", "/sys", "/dev", "/run", "/etc", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/root")
+                )
             ):
                 raise ValueError("mount_path must be an absolute normalized non-root path")
             if not isinstance(read_only, bool):
