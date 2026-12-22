@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from control_plane.backup_crypto import (
+    MAGIC,
     BackupEncryptionError,
     decrypt_file,
     encrypt_file,
@@ -94,7 +95,7 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         snapshot = self.provider.create_snapshot("project-a", "database")
         backup = self.provider.create_backup(snapshot.snapshot_id, "encrypted-1")
         stored = Path(backup.archive_path).read_bytes()
-        self.assertTrue(stored.startswith(b"AEGIS-VOLUME-BACKUP\\x01"))
+        self.assertTrue(stored.startswith(MAGIC))
         self.assertEqual(backup.encryption_key_id, "key-a")
         self.assertNotIn(b"secret-volume-state", stored)
 
@@ -128,12 +129,11 @@ class EncryptedBackupProviderTests(unittest.TestCase):
             backup_keyring={"key-a": self.key_b}, active_backup_key_id="key-a",
         )
         try:
-            imported = other.import_backup(
-                backup.archive_path, "wrong-key-import",
-                expected_sha256=backup.sha256, scope="project-a",
-            )
             with self.assertRaises(BackupEncryptionError):
-                other.restore_backup(imported.backup_id, "should-not-exist")
+                other.import_backup(
+                    backup.archive_path, "wrong-key-import",
+                    expected_sha256=backup.sha256, scope="project-a",
+                )
         finally:
             other.close()
 
