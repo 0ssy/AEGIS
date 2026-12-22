@@ -287,6 +287,20 @@ class ZFSBlockReplicationProvider:
             data_digest = digest_state.hexdigest()
             if data_digest != checkpoint.get("sha256") or size != checkpoint.get("size_bytes"):
                 raise VolumeReplicationError("ZFS send stream digest or size changed before transfer")
+            remote_base = self._remote_latest_snapshot(remote_dataset)
+            if remote_base != checkpoint.get("previous_snapshot"):
+                raise VolumeReplicationError("remote ZFS replication base changed after checkpoint creation")
+            if remote_base == "":
+                raise VolumeReplicationError("remote ZFS dataset has no safe incremental base")
+            if remote_base is not None:
+                remote_readonly = self._remote(
+                    "zfs get -H -o value readonly " + shlex.quote(remote_dataset)
+                )
+                remote_mounted = self._remote(
+                    "zfs get -H -o value mounted " + shlex.quote(remote_dataset)
+                )
+                if remote_readonly != "on" or remote_mounted == "yes":
+                    raise VolumeReplicationError("refusing to replicate into a writable or mounted destination")
             command = (
                 "zfs receive -u -o readonly=on -o mountpoint=none "
                 + shlex.quote(remote_dataset)
