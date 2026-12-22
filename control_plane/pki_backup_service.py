@@ -114,8 +114,7 @@ class SFTPBackupDestination:
 
     @staticmethod
     def _sftp_quote(value: str) -> str:
-        if any(ch in value for ch in ("
-", "\r", "\x00")):
+        if any(ch in value for ch in ("\n", "\r", "\x00")):
             raise ValueError("SFTP paths cannot contain control characters")
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
