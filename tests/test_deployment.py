@@ -106,6 +106,15 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 config={"restart_policy":[]},
             )
 
+    def test_ephemeral_storage_request_is_normalized_and_validated(self):
+        request = self.request(config={"ephemeral_storage_mb": 512})
+        self.assertEqual(request.config["ephemeral_storage_mb"], 512)
+        for value in (True, -1, 1.5, "512"):
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError, "ephemeral_storage_mb"
+            ):
+                self.request(config={"ephemeral_storage_mb": value})
+
     def test_deployment_rejects_secret_refs_without_a_secret_store_before_build(self):
         request=self.request(config={
             "secret_refs":{"DATABASE_PASSWORD":{"secret_id":"secret-1","version":1}}

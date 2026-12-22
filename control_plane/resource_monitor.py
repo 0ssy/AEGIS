@@ -99,6 +99,19 @@ def collect_resource_usage(
     per-container counters is explicit as a null workloads field.
     """
     sample = monitor.sample()
+    storage_root_provider = getattr(workload_runtime, "storage_root", None)
+    if callable(storage_root_provider):
+        try:
+            disk = shutil.disk_usage(storage_root_provider())
+            sample["disk_total_gb"] = round(disk.total / (1024 ** 3), 3)
+            sample["disk_available_gb"] = round(disk.free / (1024 ** 3), 3)
+        except Exception as exc:
+            # The Docker daemon's storage filesystem is authoritative for
+            # writable-layer quotas. Unknown capacity must fail closed.
+            sample["disk_total_gb"] = None
+            sample["disk_available_gb"] = 0.0
+            if on_error is not None:
+                on_error("container-storage-capacity", exc)
     provider = getattr(workload_runtime, "resource_usage", None)
     if callable(provider):
         try:

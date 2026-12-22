@@ -32,13 +32,14 @@ class WorkloadSpec:
     workload_id: str
     cpu_cores: int = 0
     memory_mb: int = 0
+    ephemeral_storage_mb: int = 0
     runtimes: tuple[str, ...] = ()
     labels: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.workload_id, str) or not self.workload_id.strip():
             raise ValueError("workload_id must not be empty")
-        for name, value in (("cpu_cores", self.cpu_cores), ("memory_mb", self.memory_mb)):
+        for name, value in (("cpu_cores", self.cpu_cores), ("memory_mb", self.memory_mb), ("ephemeral_storage_mb", self.ephemeral_storage_mb)):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
         if not isinstance(self.runtimes, tuple) or any(
@@ -168,7 +169,8 @@ class DeterministicScheduler:
         self._assignments: dict[str, str] = {}
         self._reserved_cpu: dict[str, int] = {}
         self._reserved_memory: dict[str, int] = {}
-        self._reservations: dict[str, tuple[str, int, int]] = {}
+        self._reserved_disk_mb: dict[str, int] = {}
+        self._reservations: dict[str, tuple[str, int, int, int]] = {}
 
 
     @_serialized
@@ -188,6 +190,7 @@ class DeterministicScheduler:
         previous = self._reservations.get(workload.workload_id)
         reserved_cpu = max(previous[1], workload.cpu_cores) if previous else workload.cpu_cores
         reserved_memory = max(previous[2], workload.memory_mb) if previous else workload.memory_mb
+        reserved_disk = max(previous[3], workload.ephemeral_storage_mb) if previous else workload.ephemeral_storage_mb
         if previous is not None:
             self._reserved_cpu[node_id] = max(
                 0, self._reserved_cpu.get(node_id, 0) - previous[1]
@@ -195,11 +198,15 @@ class DeterministicScheduler:
             self._reserved_memory[node_id] = max(
                 0, self._reserved_memory.get(node_id, 0) - previous[2]
             )
+            self._reserved_disk_mb[node_id] = max(
+                0, self._reserved_disk_mb.get(node_id, 0) - previous[3]
+            )
         self._assignments[workload.workload_id] = node_id
         self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + reserved_cpu
         self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + reserved_memory
+        self._reserved_disk_mb[node_id] = self._reserved_disk_mb.get(node_id, 0) + reserved_disk
         self._reservations[workload.workload_id] = (
-            node_id, reserved_cpu, reserved_memory
+            node_id, reserved_cpu, reserved_memory, reserved_disk
         )
         return self._decision(workload, node_id, 1, "restored-or-pending-reservation")
 
@@ -220,11 +227,15 @@ class DeterministicScheduler:
             self._reserved_memory[node_id] = max(
                 0, self._reserved_memory.get(node_id, 0) - previous[2]
             )
+            self._reserved_disk_mb[node_id] = max(
+                0, self._reserved_disk_mb.get(node_id, 0) - previous[3]
+            )
         self._assignments[workload.workload_id] = node_id
         self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + workload.cpu_cores
         self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + workload.memory_mb
+        self._reserved_disk_mb[node_id] = self._reserved_disk_mb.get(node_id, 0) + workload.ephemeral_storage_mb
         self._reservations[workload.workload_id] = (
-            node_id, workload.cpu_cores, workload.memory_mb
+            node_id, workload.cpu_cores, workload.memory_mb, workload.ephemeral_storage_mb
         )
         return self._decision(workload, node_id, 1, "committed-reservation")
 
@@ -236,15 +247,18 @@ class DeterministicScheduler:
             workload,
             ignore_workload_id=workload.workload_id,
         ):
-            previous = self._reservations.get(workload.workload_id, (existing, 0, 0))
+            previous = self._reservations.get(workload.workload_id, (existing, 0, 0, 0))
             self._reserved_cpu[existing] = (
                 self._reserved_cpu.get(existing, 0) - previous[1] + workload.cpu_cores
             )
             self._reserved_memory[existing] = (
                 self._reserved_memory.get(existing, 0) - previous[2] + workload.memory_mb
             )
+            self._reserved_disk_mb[existing] = (
+                self._reserved_disk_mb.get(existing, 0) - previous[3] + workload.ephemeral_storage_mb
+            )
             self._reservations[workload.workload_id] = (
-                existing, workload.cpu_cores, workload.memory_mb
+                existing, workload.cpu_cores, workload.memory_mb, workload.ephemeral_storage_mb
             )
             return self._decision(workload, existing, attempt, "existing-assignment")
         if existing:
@@ -256,22 +270,27 @@ class DeterministicScheduler:
             self._assignments[workload.workload_id] = node.node_id
             self._reserved_cpu[node.node_id] = self._reserved_cpu.get(node.node_id, 0) + workload.cpu_cores
             self._reserved_memory[node.node_id] = self._reserved_memory.get(node.node_id, 0) + workload.memory_mb
-            self._reservations[workload.workload_id] = (node.node_id, workload.cpu_cores, workload.memory_mb)
+            self._reserved_disk_mb[node.node_id] = self._reserved_disk_mb.get(node.node_id, 0) + workload.ephemeral_storage_mb
+            self._reservations[workload.workload_id] = (node.node_id, workload.cpu_cores, workload.memory_mb, workload.ephemeral_storage_mb)
             return self._decision(workload, node.node_id, attempt, "deterministic-first-fit")
         raise RuntimeError(f"no eligible node for workload {workload.workload_id!r}")
 
     @_serialized
-    def release(self, workload_id: str, *, cpu_cores: int = 0, memory_mb: int = 0) -> None:
+    def release(
+        self, workload_id: str, *, cpu_cores: int = 0, memory_mb: int = 0,
+        ephemeral_storage_mb: int = 0,
+    ) -> None:
         reservation = self._reservations.pop(workload_id, None)
         node_id = self._assignments.pop(workload_id, None)
         if reservation is not None:
-            node_id, reserved_cpu, reserved_memory = reservation
+            node_id, reserved_cpu, reserved_memory, reserved_disk = reservation
         else:
-            reserved_cpu, reserved_memory = cpu_cores, memory_mb
+            reserved_cpu, reserved_memory, reserved_disk = cpu_cores, memory_mb, ephemeral_storage_mb
         if node_id is None:
             return
         self._reserved_cpu[node_id] = max(0, self._reserved_cpu.get(node_id, 0) - reserved_cpu)
         self._reserved_memory[node_id] = max(0, self._reserved_memory.get(node_id, 0) - reserved_memory)
+        self._reserved_disk_mb[node_id] = max(0, self._reserved_disk_mb.get(node_id, 0) - reserved_disk)
 
     @_serialized
     def assigned_node(self, workload_id: str) -> Optional[str]:
@@ -287,15 +306,18 @@ class DeterministicScheduler:
         caps = node.capabilities
         reserved_cpu = self._reserved_cpu.get(node.node_id, 0)
         reserved_memory = self._reserved_memory.get(node.node_id, 0)
+        reserved_disk = self._reserved_disk_mb.get(node.node_id, 0)
         own = self._reservations.get(ignore_workload_id) if ignore_workload_id else None
         if own is not None and own[0] == node.node_id:
             reserved_cpu -= own[1]
             reserved_memory -= own[2]
+            reserved_disk -= own[3]
         if not (
             node.trust_state == NodeTrustState.TRUSTED
             and node.health == NodeHealth.ONLINE
             and caps.cpu_cores - reserved_cpu >= workload.cpu_cores
             and caps.memory_mb - reserved_memory >= workload.memory_mb
+            and caps.disk_gb * 1024 - reserved_disk >= workload.ephemeral_storage_mb
             and set(workload.runtimes).issubset(caps.runtimes)
             and all(caps.labels.get(key) == value for key, value in workload.labels.items())
         ):
@@ -341,7 +363,7 @@ class DeterministicScheduler:
                 if (
                     isinstance(disk_available, (int, float))
                     and not isinstance(disk_available, bool)
-                    and disk_available < self.minimum_disk_available_gb
+                    and disk_available < self.minimum_disk_available_gb + workload.ephemeral_storage_mb / 1024
                 ):
                     return False
         return True

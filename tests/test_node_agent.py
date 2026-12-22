@@ -374,6 +374,18 @@ class TestDockerCLIAdapter(unittest.TestCase):
         adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
         self.assertEqual(adapter.resource_usage(), [])
 
+    def test_storage_root_is_discovered_once_and_cached(self):
+        calls = []
+        def runner(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(
+                command, 0, stdout="/var/lib/docker\n", stderr=""
+            )
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        self.assertEqual(adapter.storage_root(), "/var/lib/docker")
+        self.assertEqual(adapter.storage_root(), "/var/lib/docker")
+        self.assertEqual(len(calls), 1)
+
     def test_resource_size_parser_rejects_unknown_units(self):
         with self.assertRaisesRegex(RuntimeExecutionError, "Unsupported OCI resource size unit"):
             DockerCLIAdapter._parse_size_bytes("10XB")
@@ -388,6 +400,66 @@ class TestDockerCLIAdapter(unittest.TestCase):
         for flag in ("--network=none","--read-only","--cap-drop=ALL","--pids-limit=128","--pull=never"):
             self.assertIn(flag,args)
         self.assertTrue(all(call.kwargs.get("shell") is None for call in self.runner.call_args_list))
+    def test_create_enforces_ephemeral_storage_quota_or_fails_closed(self):
+        missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
+        image=subprocess.CompletedProcess([],0,stdout="[]",stderr="")
+        self.runner.side_effect=[
+            missing,
+            image,
+            subprocess.CompletedProcess([],0,stdout="created",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="started",stderr=""),
+        ]
+        self.adapter.start(
+            "node-a","web",3,
+            {
+                "artifact_id":"sha256:"+"a"*64,
+                "runtime":"oci",
+                "config":{"ephemeral_storage_mb":256},
+            },
+        )
+        create_args=self.runner.call_args_list[2].args[0]
+        self.assertIn("--storage-opt",create_args)
+        self.assertIn("size=256m",create_args)
+
+    def test_existing_container_must_match_requested_ephemeral_storage_quota(self):
+        existing={
+            "Config":{
+                "Image":"sha256:"+"a"*64,
+                "Labels":{
+                    "io.aegis.managed":"true","io.aegis.node":"node-a",
+                    "io.aegis.workload":"web","io.aegis.generation":"3",
+                },
+            },
+            "HostConfig":{"NetworkMode":"none","StorageOpt":{}},
+            "State":{"Running":True},
+        }
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout=json.dumps([existing]),stderr="")
+        ]
+        with self.assertRaisesRegex(RuntimeExecutionError,"different ephemeral storage quota"):
+            self.adapter.start(
+                "node-a","web",3,
+                {
+                    "artifact_id":"sha256:"+"a"*64,
+                    "runtime":"oci",
+                    "config":{"ephemeral_storage_mb":256},
+                },
+            )
+        self.assertEqual(self.runner.call_count,1)
+
+    def test_ephemeral_storage_quota_rejects_invalid_values(self):
+        for value in (True, -1, 1.5, "256"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError,"ephemeral_storage_mb"):
+                self.adapter.start(
+                    "node-a","web",3,
+                    {
+                        "artifact_id":"sha256:"+"a"*64,
+                        "runtime":"oci",
+                        "config":{"ephemeral_storage_mb":value},
+                    },
+                )
+        self.runner.assert_not_called()
+
     def test_scoped_start_writes_project_label(self):
         missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
         self.runner.side_effect=[

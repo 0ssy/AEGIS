@@ -36,6 +36,47 @@ class TestDeterministicCapacityScheduler(unittest.TestCase):
                 WorkloadSpec("project-c:web", cpu_cores=1, memory_mb=1, runtimes=("oci",))
             )
 
+    def test_ephemeral_disk_reservations_prevent_overcommit(self):
+        first = WorkloadSpec(
+            "project-a:disk-a", cpu_cores=1, memory_mb=256,
+            ephemeral_storage_mb=40000, runtimes=("oci",),
+        )
+        second = WorkloadSpec(
+            "project-b:disk-b", cpu_cores=1, memory_mb=256,
+            ephemeral_storage_mb=20000, runtimes=("oci",),
+        )
+        self.scheduler.reserve(first, "node-a")
+        with self.assertRaisesRegex(RuntimeError, "does not satisfy workload capacity"):
+            self.scheduler.reserve(second, "node-a")
+        self.scheduler.release(first.workload_id)
+        self.scheduler.reserve(second, "node-a")
+        self.assertEqual(self.scheduler.assigned_node(second.workload_id), "node-a")
+
+    def test_live_free_disk_must_cover_requested_quota_and_safety_margin(self):
+        usage = {
+            "cpu_count": 2,
+            "cpu_load_1m": 0.1,
+            "memory_total_mb": 2048,
+            "memory_available_mb": 2048,
+            "disk_total_gb": 50.0,
+            "disk_available_gb": 2.0,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.registry.heartbeat(
+            "node-a", identity_fingerprint="fingerprint-a", resource_usage=usage
+        )
+        workload = WorkloadSpec(
+            "project-a:disk-heavy", cpu_cores=1, memory_mb=256,
+            ephemeral_storage_mb=1536, runtimes=("oci",),
+        )
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(workload)
+
+    def test_workload_spec_rejects_invalid_ephemeral_storage_requests(self):
+        for value in (True, -1, 1.5):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "ephemeral_storage_mb"):
+                WorkloadSpec("invalid:disk", ephemeral_storage_mb=value)
+
     def test_reservation_is_restorable_and_idempotent(self):
         workload = WorkloadSpec(
             "project-a:web", cpu_cores=1, memory_mb=512, runtimes=("oci",)

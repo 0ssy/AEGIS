@@ -67,6 +67,22 @@ class DockerCLIAdapter:
             except OSError:
                 pass
         self.secret_tmp_dir = secret_tmp_dir
+        self._storage_root_cache: Optional[str] = None
+
+    def storage_root(self) -> str:
+        """Return the OCI daemon's storage root for accurate disk admission."""
+        if self._storage_root_cache is not None:
+            return self._storage_root_cache
+        result = self._run(["info", "--format", "{{.DockerRootDir}}"], check=False)
+        if result.returncode:
+            raise RuntimeExecutionError(
+                (result.stderr or "OCI storage root discovery failed")[:2000]
+            )
+        path = result.stdout.strip()
+        if not path:
+            raise RuntimeExecutionError("OCI daemon returned an empty storage root")
+        self._storage_root_cache = path
+        return path
 
     @staticmethod
     def _name(
@@ -336,6 +352,13 @@ class DockerCLIAdapter:
             raise ValueError("port mappings require network_mode=project")
         if network_mode == "project" and scope is None:
             raise ValueError("project networking requires a project scope")
+        ephemeral_storage_mb = config.get("ephemeral_storage_mb", 0)
+        if (
+            not isinstance(ephemeral_storage_mb, int)
+            or isinstance(ephemeral_storage_mb, bool)
+            or ephemeral_storage_mb < 0
+        ):
+            raise ValueError("ephemeral_storage_mb must be a non-negative integer")
         project_network = (
             self._ensure_project_network(node_id, scope)
             if network_mode == "project" and scope is not None else None
@@ -393,6 +416,12 @@ class DockerCLIAdapter:
             expected_network = project_network or "none"
             if host.get("NetworkMode", "none") != expected_network:
                 raise RuntimeExecutionError("Existing workload generation uses a different network mode")
+            if ephemeral_storage_mb:
+                storage_options = host.get("StorageOpt") or {}
+                if storage_options.get("size") != f"{ephemeral_storage_mb}m":
+                    raise RuntimeExecutionError(
+                        "Existing workload generation uses a different ephemeral storage quota"
+                    )
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             return
@@ -412,6 +441,10 @@ class DockerCLIAdapter:
                 "--publish",
                 f"127.0.0.1:{port['host_port']}:{port['container_port']}/{port['protocol']}",
             ])
+        if ephemeral_storage_mb:
+            # Docker fails the create request when the backing storage driver
+            # cannot enforce this quota; AEGIS never silently drops the limit.
+            args.extend(["--storage-opt", f"size={ephemeral_storage_mb}m"])
         for key, value in labels.items():
             args.extend(["--label", f"{key}={value}"])
         cpu = config.get("cpu_millis", 1000)
