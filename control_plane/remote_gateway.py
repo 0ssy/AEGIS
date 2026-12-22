@@ -225,11 +225,6 @@ class RemoteTransportGateway:
             if enrollment_service is not None else None
         )
 
-        self._unregister_crl_listener = (
-            enrollment_authority.register_crl_listener(self._reload_node_crl_contexts)
-            if enrollment_authority is not None else None
-        )
-
         self.remote_inboxes = {}
         self.artifact_clients = {}
         self.backup_clients = {}
@@ -272,6 +267,10 @@ class RemoteTransportGateway:
         self._started = False
         self._closed = False
         self._lock = threading.RLock()
+        self._unregister_crl_listener = (
+            enrollment_authority.register_crl_listener(self._reload_node_crl_contexts)
+            if enrollment_authority is not None else None
+        )
 
     @property
     def acknowledgement_address(self) -> tuple[str, int]:
