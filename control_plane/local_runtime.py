@@ -667,6 +667,17 @@ class LocalControlPlaneRuntime:
                     daemon=True,
                 ),
                 threading.Thread(
+                    target=self.build_service.run_recovery_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "worker_id": f"build-recovery-{self.controller_id}",
+                        "interval_seconds": 5.0,
+                        "on_error": lambda exc: self._report("build-recovery", exc),
+                    },
+                    name="aegis-build-recovery",
+                    daemon=True,
+                ),
+                threading.Thread(
                     target=self.api.serve_forever,
                     name="aegis-http-api",
                     daemon=True,

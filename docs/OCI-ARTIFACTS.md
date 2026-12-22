@@ -51,8 +51,10 @@ leaves desired state unchanged.
 
 ## Remaining distribution work
 
-- Disk-capacity reservation and cleanup of abandoned files after hard process
-  termination (normal request paths always clean temporary archives).
+- Disk-capacity reservation for incoming archives and durable artifact/image
+  retention with workload-aware garbage collection. Startup cleanup handles
+  stale receiver temporary archives after hard process termination, but does
+  not delete imported OCI images or controller-side build/export artifacts.
 - Resumable/chunked transfer for very large images and cross-version protocol
   compatibility.
 - End-to-end tests with real mTLS certificates and a real OCI daemon, including
