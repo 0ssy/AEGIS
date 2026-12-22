@@ -5,6 +5,10 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from control_plane.remote_runtime import RemoteNodeAgentRuntime, RemoteNodeRuntimeError
+from control_plane.fleet import NodeFleet
+from control_plane.nodes import NodeCapabilities
+from control_plane.node_store import NodeStateStore
+from control_plane.pki import NodeCertificateAuthority, NodeEnrollmentService, generate_identity_csr
 from control_plane.remote_agent_transport import HeartbeatReceipt
 
 
@@ -82,6 +86,82 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             self.assertTrue(volume.at_rest_encryption_enforced)
         finally:
             runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_automatic_certificate_renewal_uses_atomic_shared_node_identity(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        ca = NodeCertificateAuthority(
+            str(Path(self.temp.name) / "renewal-ca"),
+            passphrase=b"runtime-test-ca-passphrase",
+        )
+        fleet = NodeFleet(NodeStateStore(Path(self.temp.name) / "renewal-fleet.json"))
+        fleet.register(
+            node_id="worker-1",
+            credential_secret=b"worker-1-renewal-secret",
+            capabilities=NodeCapabilities(
+                operating_system="linux", architecture="x86_64",
+                cpu_cores=4, memory_mb=4096, disk_gb=100, runtimes=("oci",),
+            ),
+        )
+        enrollment = NodeEnrollmentService(
+            fleet=fleet, authority=ca,
+            database_path=str(Path(self.temp.name) / "renewal-enrollment.sqlite"),
+        )
+        passphrase = b"remote-runtime-renewal-passphrase"
+        private_key, csr = generate_identity_csr(
+            "node", "worker-1", passphrase=passphrase
+        )
+        token = enrollment.issue_bootstrap_token("worker-1")
+        certificate = enrollment.enroll("worker-1", token, csr)
+        cert_path = Path(self.temp.name) / "node-identity.pem"
+        key_path = Path(self.temp.name) / "node-identity-key.pem"
+        cert_path.write_bytes(certificate)
+        key_path.write_bytes(private_key)
+        config = dict(self.config)
+        config.update({
+            "control_plane_ca": str(ca.cert_path),
+            "node_client_cert": str(cert_path),
+            "node_client_key": str(key_path),
+            "node_server_cert": str(cert_path),
+            "node_server_key": str(key_path),
+            "certificate_renewal_url": "https://controller.internal:9447",
+            "node_identity_passphrase": passphrase,
+        })
+        runtime = RemoteNodeAgentRuntime(**config, workload_runtime=Mock())
+        try:
+            self.assertIsNotNone(runtime.certificate_renewal_agent)
+            self.assertTrue((Path(self.data_dir) / "identity" / "current").is_symlink())
+            self.assertEqual(
+                Path(runtime.node_client_cert).read_bytes(), certificate
+            )
+            self.assertEqual(
+                Path(runtime.node_server_cert).read_bytes(), certificate
+            )
+            server_cls.assert_called_once()
+            self.assertEqual(
+                server_cls.call_args.kwargs["server_key_password"], passphrase
+            )
+            self.assertEqual(
+                ack_cls.call_args.kwargs["client_key_password"], passphrase
+            )
+            self.assertEqual(
+                heartbeat_cls.call_args.kwargs["client_key_password"], passphrase
+            )
+            runtime._reload_node_identity(
+                runtime.node_client_cert, runtime.node_client_key
+            )
+            runtime.command_server.reload_tls_credentials.assert_called_once()
+            runtime.acknowledgement_client.reload_tls_credentials.assert_called_once()
+            runtime.heartbeat_client.reload_tls_credentials.assert_called_once()
+        finally:
+            runtime.close()
+            enrollment.close()
+            ca.close()
 
     @patch("control_plane.remote_runtime.NodeAgentService")
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
