@@ -135,6 +135,49 @@ Run PowerShell as the task account (elevated if required) from the repository ro
 
 Create a dedicated enrollment directory and place the database there. The script registers a daily task, ignores overlapping instances, and restricts the secret-file, enrollment database/directory, and backup-directory ACLs to the task identity and SYSTEM. The enrollment directory must remain writable by the task identity so SQLite can create its journal/WAL sidecar files. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
 
+### Paired PKI and controller-state recovery set
+
+For a full controller recovery point, stop the AEGIS controller service and all
+remote mTLS listeners before running the backup command. The CLI checks that
+the persisted controller lease is absent or expired both before and after the
+paired snapshot. It also requires an explicit stop confirmation; that flag is
+an operator assertion, not a process supervisor.
+
+Linux example (adjust the service name and paths to the installation):
+
+```sh
+sudo systemctl stop aegis.service
+# Wait until the controller lease expires; the CLI will refuse a live lease.
+python -m control_plane.pki_backup_cli backup-once \
+  --pki-dir /var/lib/aegis/pki \
+  --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite \
+  --backup-dir /var/backups/aegis/controller \
+  --ca-passphrase-file /etc/aegis/secrets/ca-passphrase \
+  --backup-passphrase-file /etc/aegis/secrets/backup-passphrase \
+  --node-registry /var/lib/aegis/nodes.json \
+  --desired-state-db /var/lib/aegis/state.sqlite \
+  --scheduler-db /var/lib/aegis/scheduler.sqlite \
+  --controller-runtime-stopped
+sudo systemctl start aegis.service
+```
+
+The result reports `controller_state_included: true` and writes one
+`aegis-recovery-set-*.backup` file. That file contains the encrypted PKI
+archive (including enrollment tokens when `--enrollment-db` is supplied) and
+the encrypted fleet/desired-state/scheduler archive. The existing SFTP
+replicator transfers and verifies the complete recovery-set file before local
+retention pruning. Configure the same `--sftp-*` arguments as for CA backups.
+
+The three controller store paths must refer to the existing `nodes.json`,
+`state.sqlite`, and `scheduler.sqlite` files. The CLI refuses partial path
+configuration, symlinks, missing files, store-path overlap, a missing stop
+confirmation, or a still-live controller lease. Do not run it while the
+controller or remote listeners are serving requests. After the backup finishes,
+restart the service. For restore, use
+`restore_recovery_set(...)` from
+[paired recovery-set documentation](PAIRED-RECOVERY-SETS.md); restore publishes
+both PKI and controller state under one new directory.
+
 ### Optional OpenSSH SFTP replication
 
 Pass all five options to `backup-once` (or configure them in the scheduler):
@@ -171,8 +214,8 @@ The focused tests cover round-trip restoration, preservation of revoked serials,
 ## Operational limitations
 
 - Version 1 backups are CA-only. Version 2 includes the bootstrap-token database only when the active database is explicitly supplied through `--enrollment-db`; verify the CLI's `enrollment_database_included` result before treating a backup as a controller-security-state backup.
-- The fleet registry and controller desired-state/scheduler databases, command outbox/inbox state, and other controller application state are not included. Full controller disaster recovery must back up and restore those stores with explicit consistency and fencing semantics.
+- A paired recovery set includes the fleet registry, desired-state database, and scheduler database, but not node-local command inboxes, running container state, OCI images, or persistent-volume data. Those require their own node and storage recovery procedures.
 - Operators must protect and retain both passphrases independently. A lost CA passphrase or backup passphrase cannot be recovered by AEGIS. On Windows, restrict the secret files and enrollment directory with NTFS ACLs to the task identity and SYSTEM.
 - Restore creates a separate CA directory and places the version 2 enrollment database at `enrollment.sqlite` within it; point `NodeEnrollmentService.database_path` to that restored file before restarting the controller. Restore does not replace a running control-plane CA, reload TLS listeners, or distribute a new trust root to nodes.
-- CA key rotation, multi-CA migration, full fleet/controller-state recovery, and automated recovery orchestration remain separate release gates.
+- CA key rotation and multi-CA migration remain separate release gates. Full node/volume recovery and automated isolated off-host restore drills remain operational acceptance gates.
 - Backups should be periodically restored in an isolated environment, including an off-host restore drill. A successful backup write alone is not proof of recoverability.
