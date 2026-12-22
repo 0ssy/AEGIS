@@ -326,15 +326,17 @@ class PKIBackupScheduler:
                     import sqlite3
                     restored_db = sqlite3.connect(str(enrollment_path))
                     try:
-                        restored_count = restored_db.execute(
-                            "SELECT COUNT(*) FROM enrollment_token"
-                        ).fetchone()[0]
-                        active_count = self.enrollment_service._db.execute(
-                            "SELECT COUNT(*) FROM enrollment_token"
-                        ).fetchone()[0]
-                        if restored_count != active_count:
+                        restored_rows = restored_db.execute(
+                            "SELECT token_hash,node_id,expires_at,consumed_at "
+                            "FROM enrollment_token ORDER BY token_hash"
+                        ).fetchall()
+                        active_rows = self.enrollment_service._db.execute(
+                            "SELECT token_hash,node_id,expires_at,consumed_at "
+                            "FROM enrollment_token ORDER BY token_hash"
+                        ).fetchall()
+                        if restored_rows != active_rows:
                             raise PKIBackupError(
-                                "restored enrollment token count differs from active state"
+                                "restored enrollment token state differs from active state"
                             )
                     finally:
                         restored_db.close()
