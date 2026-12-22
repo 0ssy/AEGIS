@@ -1,9 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
 from control_plane.remote_runtime import RemoteNodeAgentRuntime, RemoteNodeRuntimeError
+from control_plane.remote_agent_transport import HeartbeatReceipt
 
 
 class TestRemoteNodeAgentRuntime(unittest.TestCase):
@@ -87,6 +89,51 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
         with self.assertRaises(RemoteNodeRuntimeError):
             runtime.start()
         server.server.server_close.assert_called_once()
+
+
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_heartbeat_renews_controller_fence_before_command_poll(
+        self, server_cls, ack_cls, heartbeat_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        lease_until = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+        heartbeat_cls.return_value.send.return_value = HeartbeatReceipt(
+            "worker-1", 1, True, False, "controller-1", 7, lease_until
+        )
+        runtime_impl = Mock()
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, workload_runtime=runtime_impl
+        )
+        try:
+            runtime.agent_service.tick()
+            self.assertEqual(runtime.fence_store.current(), ("controller-1", 7))
+            runtime_impl.fence_all.assert_not_called()
+        finally:
+            runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_missing_controller_lease_fences_workloads_and_blocks_commands(
+        self, server_cls, ack_cls, heartbeat_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        heartbeat_cls.return_value.send.return_value = HeartbeatReceipt(
+            "worker-1", 1, True, False
+        )
+        runtime_impl = Mock()
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, workload_runtime=runtime_impl
+        )
+        try:
+            runtime.agent_service.tick()
+            runtime_impl.fence_all.assert_called_once()
+            with self.assertRaises(PermissionError):
+                runtime.fence_store.current()
+        finally:
+            runtime.close()
 
 
 if __name__ == "__main__":
