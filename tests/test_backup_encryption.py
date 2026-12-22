@@ -195,6 +195,35 @@ class EncryptedBackupProviderTests(unittest.TestCase):
             (Path(restored.path) / "data").read_bytes(), b"recover-rotation"
         )
 
+    def test_key_rotation_migrates_existing_plaintext_backups(self):
+        volume = self.provider.provision("project-a", "legacy", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"legacy-plaintext-backup")
+        snapshot = self.provider.create_snapshot("project-a", "legacy")
+        self.provider.close()
+        legacy_provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "node-a"), node_id="node-a"
+        )
+        try:
+            plain_backup = legacy_provider.create_backup(
+                snapshot.snapshot_id, "legacy-plain"
+            )
+            self.assertIsNone(plain_backup.encryption_key_id)
+        finally:
+            legacy_provider.close()
+        self.provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "node-a"), node_id="node-a",
+            backup_keyring={"key-a": self.key_a}, active_backup_key_id="key-a",
+        )
+        self.assertEqual(
+            self.provider.rotate_backup_encryption_key("key-b", self.key_b), 1
+        )
+        migrated = self.provider.get_backup("legacy-plain")
+        self.assertEqual(migrated.encryption_key_id, "key-b")
+        restored = self.provider.restore_backup("legacy-plain", "legacy-restored")
+        self.assertEqual(
+            (Path(restored.path) / "data").read_bytes(), b"legacy-plaintext-backup"
+        )
+
     def test_encryption_requires_explicit_active_key(self):
         with self.assertRaisesRegex(ValueError, "active_backup_key_id"):
             LocalFilesystemVolumeProvider(
