@@ -70,6 +70,7 @@ def _inside(path: Path, parent: Path) -> bool:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     authority = None
+    enrollment_service = None
     try:
         pki_dir = Path(args.pki_dir).expanduser().resolve()
         backup_dir_requested = Path(args.backup_dir).expanduser()
