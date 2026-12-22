@@ -354,6 +354,15 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
             "heartbeat authenticated with rotated node identity",
         )
 
+        artifact_id = "sha256:" + "e" * 64
+        archive = self.root / "renewal-runtime-artifact.tar"
+        archive.write_bytes(b"deterministic OCI archive for renewal runtime")
+        receipt = self.gateway.distribute_artifact(
+            "node-a", artifact_id, str(archive)
+        )
+        self.assertTrue(receipt.imported)
+        self.assertIn(artifact_id, self.runtime.imported)
+
         def deliver_command(command_id, expected_ack_count):
             now = datetime.now(timezone.utc)
             scope = "project-renewal-runtime"
@@ -369,7 +378,7 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
                 issued_at=(now - timedelta(seconds=1)).isoformat(),
                 deadline=(now + timedelta(minutes=2)).isoformat(),
                 payload={
-                    "artifact_id": "sha256:" + "e" * 64,
+                    "artifact_id": artifact_id,
                     "runtime": "oci",
                     "scope": scope,
                 },
