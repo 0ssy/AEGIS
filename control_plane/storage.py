@@ -319,7 +319,11 @@ class LocalFilesystemVolumeProvider:
         if row["node_id"] != self.node_id:
             raise StorageError("volume belongs to a different node")
         path = Path(row["path"])
-        if path.is_symlink() or not path.is_dir():
+        expected_path = self._volume_path(scope, volume_id)
+        if (
+            path.is_symlink() or not path.is_dir()
+            or path.resolve(strict=True) != expected_path.resolve(strict=False)
+        ):
             raise StorageError("volume directory is missing or unsafe")
         self._assert_within(path, self.volumes_dir)
         return row
@@ -357,6 +361,8 @@ class LocalFilesystemVolumeProvider:
         with self._lock:
             self._ensure_open()
             row = self._volume_row(scope, volume_id)
+            if self._directory_size(Path(row["path"])) > int(row["capacity_bytes"]):
+                raise StorageCapacityError("volume data exceeds its reserved capacity")
             current = self.connection.execute(
                 "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
                 (scope, volume_id),
@@ -383,6 +389,17 @@ class LocalFilesystemVolumeProvider:
                 (scope, volume_id, workload_id),
             )
             return cursor.rowcount > 0
+
+    def detach_workload(self, scope: str, workload_id: str) -> int:
+        scope = self._scope(scope)
+        workload_id = self._component(workload_id, "workload_id")
+        with self._lock:
+            self._ensure_open()
+            cursor = self.connection.execute(
+                "DELETE FROM attachments WHERE scope=? AND workload_id=?",
+                (scope, workload_id),
+            )
+            return cursor.rowcount
 
     def delete(self, scope: str, volume_id: str) -> bool:
         scope = self._scope(scope)
@@ -557,6 +574,26 @@ class LocalFilesystemVolumeProvider:
                 )
                 removed += 1
             return removed
+
+    def delete_snapshot(self, snapshot_id: str) -> bool:
+        snapshot_id = self._component(snapshot_id, "snapshot_id")
+        with self._lock:
+            self._ensure_open()
+            row = self.connection.execute(
+                "SELECT archive_path FROM snapshots WHERE snapshot_id=?",
+                (snapshot_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            path = Path(row["archive_path"])
+            if path.is_symlink():
+                raise SnapshotIntegrityError("refusing to delete a symlinked snapshot")
+            self._assert_within(path, self.snapshots_dir)
+            path.unlink(missing_ok=True)
+            self.connection.execute(
+                "DELETE FROM snapshots WHERE snapshot_id=?", (snapshot_id,)
+            )
+            return True
 
     def _manifest(self, archive_path: Path) -> dict[str, Any]:
         try:
@@ -865,6 +902,23 @@ class LocalFilesystemVolumeProvider:
                 raise
             self.prune_backups(scope, manifest["volume_id"], keep_last=self.max_backups_per_volume)
             return self.get_backup(backup_id)
+
+    def import_backup_file(
+        self,
+        filename: str,
+        backup_id: str,
+        *,
+        expected_sha256: str,
+        scope: str,
+    ) -> BackupRecord:
+        filename = self._component(filename, "filename")
+        source = self.imports_dir / filename
+        if source.suffix != ".tar":
+            raise ValueError("backup import filename must end in .tar")
+        self._assert_within(source, self.imports_dir)
+        return self.import_backup(
+            str(source), backup_id, expected_sha256=expected_sha256, scope=scope
+        )
 
     def restore_backup(
         self, backup_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
