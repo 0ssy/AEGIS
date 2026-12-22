@@ -52,6 +52,7 @@ class LocalControlPlaneRuntime:
         builder: Any = None,
         workload_runtime: Any = None,
         overlay_network_provider: Any = None,
+        egress_proxy_provider: Any = None,
         volume_provider: Any = None,
         storage_keyring: Optional[Mapping[str, bytes]] = None,
         active_storage_key_id: Optional[str] = None,
@@ -255,6 +256,7 @@ class LocalControlPlaneRuntime:
             artifact_exporter=getattr(self.builder, "export_artifact", None),
             artifact_distributor=self._distribute_remote_artifact,
             overlay_network_provider=self.overlay_network_provider,
+            egress_proxy_provider=egress_proxy_provider,
             volume_provider=self.volume_provider,
             artifact_distribution_available=lambda: self.remote_gateway is not None,
         )

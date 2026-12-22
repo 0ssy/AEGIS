@@ -39,6 +39,20 @@ class BuildRunner:
         return subprocess.CompletedProcess(command, self.returncode, stdout="", stderr="failed")
 
 
+class FakeOverlayNetworkProvider:
+    def ensure_project_network(self, scope):
+        return "aegis-overlay-test"
+
+
+class FakeEgressProxyProvider:
+    def __init__(self):
+        self.policies = []
+
+    def ensure_project_proxy(self, scope, policy):
+        self.policies.append((scope, policy))
+        return "http://aegis-egress-proxy:3128"
+
+
 class TestLocalDeploymentOrchestration(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -94,6 +108,43 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             readiness_probe=readiness_probe,
             resource_contract_version=resource_contract_version,
         )
+
+    def test_project_egress_policy_injects_managed_proxy_environment(self):
+        proxy = FakeEgressProxyProvider()
+        self.service.overlay_network_provider = FakeOverlayNetworkProvider()
+        self.service.egress_proxy_provider = proxy
+        request = self.request(config={
+            "network_mode": "overlay",
+            "egress_policy": {
+                "allow": [{"host": "api.example.com", "ports": [443]}],
+            },
+        })
+        result = self.service.deploy(request)
+        self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+        self.assertEqual(len(proxy.policies), 1)
+        desired = self.state_repository.load_snapshot("project-a").desired.resources[0]
+        config = desired.spec["config"]
+        self.assertEqual(config["env"]["HTTP_PROXY"], "http://aegis-egress-proxy:3128")
+        self.assertEqual(config["env"]["HTTPS_PROXY"], "http://aegis-egress-proxy:3128")
+        self.assertNotIn("egress_policy", config)
+
+    def test_egress_policy_reserves_proxy_environment_variables(self):
+        with self.assertRaisesRegex(ValueError, "proxy environment names are reserved"):
+            self.request(config={
+                "network_mode": "overlay",
+                "egress_policy": {
+                    "allow": [{"host": "api.example.com", "ports": [443]}],
+                },
+                "env": {"HTTP_PROXY": "http://attacker.invalid:3128"},
+            })
+
+    def test_egress_policy_requires_overlay_networking(self):
+        with self.assertRaisesRegex(ValueError, "requires overlay networking"):
+            self.request(config={
+                "egress_policy": {
+                    "allow": [{"host": "api.example.com", "ports": [443]}],
+                },
+            })
 
     def test_invalid_unhashable_readiness_and_restart_values_are_rejected(self):
         build = BuildRequest(

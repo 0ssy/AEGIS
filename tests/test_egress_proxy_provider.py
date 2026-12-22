@@ -1,0 +1,102 @@
+import json
+import unittest
+from types import SimpleNamespace
+
+from control_plane.egress_proxy import EgressRule, ProjectEgressPolicy
+from control_plane.egress_proxy_provider import (
+    DockerEgressProxyProvider, EgressProxyProvisionError,
+)
+
+
+class FakeRunner:
+    def __init__(self):
+        self.calls = []
+        self.container = None
+        self.image_id = "sha256:" + "a" * 64
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(args)
+        command = args[1:3]
+        if command == ["network", "inspect"]:
+            value = [{
+                "Driver": "overlay", "Internal": True, "Attachable": True,
+                "Labels": {"io.aegis.managed": "true", "io.aegis.scope": "project-a"},
+                "IPAM": {"Config": [{"Subnet": "10.88.0.0/24"}]},
+            }]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
+        if command == ["image", "inspect"]:
+            value = [{"Id": self.image_id}]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
+        if command == ["container", "inspect"]:
+            if self.container is None:
+                return SimpleNamespace(returncode=1, stdout="", stderr="No such object")
+            return SimpleNamespace(returncode=0, stdout=json.dumps([self.container]), stderr="")
+        if command == ["run", "--detach"]:
+            self.container = {
+                "Image": self.image_id,
+                "Config": {"Labels": {
+                    "io.aegis.managed": "true", "io.aegis.scope": "project-a",
+                    "io.aegis.component": "egress-proxy",
+                    "io.aegis.policy-sha256": next(
+                        value.split("=", 1)[1] for value in args if value.startswith("io.aegis.policy-sha256=")
+                    ),
+                }},
+                "NetworkSettings": {"Networks": {"aegis-overlay": {}, "bridge": {}}},
+                "State": {"Running": True},
+            }
+            return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+class FakeOverlay:
+    def ensure_project_network(self, scope):
+        return "aegis-overlay"
+
+    @staticmethod
+    def network_name(scope):
+        return "aegis-overlay"
+
+
+class TestDockerEgressProxyProvider(unittest.TestCase):
+    def setUp(self):
+        self.runner = FakeRunner()
+        self.policy = ProjectEgressPolicy(
+            "project-a", (EgressRule("api.example.com", (443,)),)
+        )
+        self.provider = DockerEgressProxyProvider(
+            FakeOverlay(), image="aegis-egress:1.0",
+            expected_image_id="sha256:" + "a" * 64,
+            executable="/usr/bin/docker", runner=self.runner,
+        )
+
+    def test_creates_proxy_only_on_internal_overlay_and_outbound_bridge(self):
+        endpoint = self.provider.ensure_project_proxy("project-a", self.policy)
+        self.assertEqual(endpoint, "http://aegis-egress-proxy:3128")
+        run_call = next(call for call in self.runner.calls if call[1:3] == ["run", "--detach"])
+        self.assertIn("--read-only", run_call)
+        self.assertIn("--cap-drop=ALL", run_call)
+        self.assertIn("--network", run_call)
+        self.assertIn("10.88.0.0/24", " ".join(run_call))
+        self.assertEqual(self.runner.calls[-2][1:3], ["network", "connect"])
+
+    def test_project_policy_cannot_be_silently_replaced(self):
+        self.provider.ensure_project_proxy("project-a", self.policy)
+        changed = ProjectEgressPolicy(
+            "project-a", (EgressRule("other.example.com", (443,)),)
+        )
+        with self.assertRaisesRegex(EgressProxyProvisionError, "already exists with different rules"):
+            self.provider.ensure_project_proxy("project-a", changed)
+
+    def test_rejects_unpinned_local_image(self):
+        self.runner.image_id = "sha256:" + "a" * 64
+        bad = DockerEgressProxyProvider(
+            FakeOverlay(), image="aegis-egress:latest",
+            expected_image_id="sha256:" + "b" * 64,
+            executable="/usr/bin/docker", runner=self.runner,
+        )
+        with self.assertRaises(EgressProxyProvisionError):
+            bad.ensure_project_proxy("project-a", self.policy)
+
+
+if __name__ == "__main__":
+    unittest.main()
