@@ -250,7 +250,7 @@ class NodeCertificateRenewalHTTPClient:
         if (
             not_before > now
             or not_after < now
-            ca.fingerprint(hashes.SHA256())
+            or ca.fingerprint(hashes.SHA256())
             != self.server_ca_certificate.fingerprint(hashes.SHA256())
             or cert.issuer != ca.subject
             or uris != [expected_uri]
