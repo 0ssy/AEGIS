@@ -389,8 +389,12 @@ class NodeEnrollmentService:
         self.fleet = fleet
         self.authority = authority
         self._lock = threading.RLock()
-        database = Path(database_path).expanduser().resolve()
+        requested_database = Path(database_path).expanduser()
+        if requested_database.is_symlink():
+            raise ValueError("enrollment database must not be a symbolic link")
+        database = requested_database.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
+        self.database_path = str(database)
         self._db = sqlite3.connect(str(database), check_same_thread=False)
         try:
             os.chmod(database, 0o600)
