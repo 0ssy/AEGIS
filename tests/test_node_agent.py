@@ -600,6 +600,30 @@ class TestDockerCLIAdapter(unittest.TestCase):
             self.runner.assert_not_called()
 
 
+    def test_fence_all_stops_and_verifies_all_managed_containers(self):
+        container_id = "a" * 64
+        self.runner.side_effect = [
+            subprocess.CompletedProcess([], 0, stdout=container_id + "\\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout=container_id + "\\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+        ]
+        stopped = self.adapter.fence_all()
+        self.assertEqual(stopped, (container_id,))
+        commands = [call.args[0][1:] for call in self.runner.call_args_list]
+        self.assertEqual(commands[0][:2], ["ps", "--quiet"])
+        self.assertEqual(commands[1][:3], ["stop", "--time", "10"])
+        self.assertEqual(commands[2][:2], ["ps", "--quiet"])
+
+    def test_fence_all_fails_if_managed_container_remains_running(self):
+        self.runner.side_effect = [
+            subprocess.CompletedProcess([], 0, stdout="b" * 64, stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="b" * 64, stderr=""),
+            subprocess.CompletedProcess([], 0, stdout="b" * 64, stderr=""),
+        ]
+        with self.assertRaisesRegex(RuntimeExecutionError, "remain running"):
+            self.adapter.fence_all()
+
+
 class TestNodeAgentLeaseFencing(unittest.TestCase):
     def test_expired_controller_lease_stops_commands_until_renewed(self):
         state = {"live": False, "now": 0.0}
