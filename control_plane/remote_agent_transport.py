@@ -1413,6 +1413,8 @@ class NodeCommandHTTPServer:
                 "nonce": handler.headers.get("X-AEGIS-Nonce"),
                 "message_id": handler.headers.get("X-AEGIS-Message-ID"),
                 "sequence": handler.headers.get("X-AEGIS-Sequence"),
+                "issued_at": handler.headers.get("X-AEGIS-Issued-At"),
+                "deadline": handler.headers.get("X-AEGIS-Deadline"),
                 "signature": handler.headers.get("X-AEGIS-Signature"),
             }
             if any(not isinstance(value, str) or not value.strip() for value in required_headers.values()):
@@ -1430,10 +1432,25 @@ class NodeCommandHTTPServer:
                 nonce=required_headers["nonce"],
                 message_id=required_headers["message_id"],
                 sequence=sequence,
+                issued_at=required_headers["issued_at"],
+                deadline=required_headers["deadline"],
                 signature=required_headers["signature"],
             )
             self._verify_peer_identity(handler, "controller", request.controller_id)
             now = datetime.now(timezone.utc)
+            try:
+                issued_at = datetime.fromisoformat(request.issued_at)
+                deadline = datetime.fromisoformat(request.deadline)
+            except ValueError as exc:
+                raise ValueError("backup export timestamps are invalid") from exc
+            if (
+                issued_at.tzinfo is None or deadline.tzinfo is None
+                or issued_at.astimezone(timezone.utc) > now + timedelta(seconds=30)
+                or deadline.astimezone(timezone.utc) <= now
+                or deadline.astimezone(timezone.utc) <= issued_at.astimezone(timezone.utc)
+                or (deadline - issued_at).total_seconds() > 60
+            ):
+                raise PermissionError("backup export request is expired or outside its time window")
             credential = self.receiver.credentials.get(
                 request.controller_id, request.key_id
             )
@@ -1450,7 +1467,7 @@ class NodeCommandHTTPServer:
             try:
                 self.receiver.replay_guard.accept(
                     request.controller_id, request.nonce,
-                    expires_at=now + timedelta(minutes=15),
+                    expires_at=deadline.astimezone(timezone.utc),
                     now=now, message_id=request.message_id, sequence=request.sequence,
                 )
             except ValueError as exc:
