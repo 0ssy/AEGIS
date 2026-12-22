@@ -268,6 +268,7 @@ class AegisHTTPAPI:
                         }[result.status]
                         self._send(status, {
                             "status": result.status.value,
+                            "target_node_id": result.target_node_id,
                             "build": _json_value(result.build),
                             "desired_revision": result.desired_revision,
                             "decision": _json_value(result.decision),
