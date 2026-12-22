@@ -1222,9 +1222,9 @@ class ControlPlaneHeartbeatHTTPServer:
                 return
 
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
@@ -1448,9 +1448,9 @@ class NodeCommandHTTPServer:
             def log_message(self, format, *args):
                 return
 
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
