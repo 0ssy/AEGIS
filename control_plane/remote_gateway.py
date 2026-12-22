@@ -288,12 +288,14 @@ class RemoteTransportGateway:
             listeners.append(self.renewal_server)
         errors = []
         for listener in listeners:
-            method = (
-                getattr(listener, "reload_trust_material", None)
-                or getattr(listener, "reload_client_trust", None)
+            method_name = (
+                "reload_trust_material"
+                if listener is self.renewal_server
+                else "reload_client_trust"
             )
+            method = getattr(listener, method_name, None)
             if not callable(method):
-                errors.append(f"{type(listener).__name__} does not support trust reload")
+                errors.append(f"{type(listener).__name__} does not support {method_name}")
                 continue
             try:
                 method()
