@@ -892,6 +892,14 @@ class NodeAgentService:
         return self._heartbeat_failures
 
     @property
+    def is_fenced(self) -> bool:
+        return self._fenced
+
+    @property
+    def fence_confirmed(self) -> bool:
+        return self._fence_confirmed
+
+    @property
     def last_heartbeat_success(self) -> Optional[float]:
         return self._last_heartbeat_success
 
