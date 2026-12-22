@@ -138,8 +138,10 @@ class RemoteStorageCommandTests(unittest.TestCase):
 class FakeRemoteInbox:
     def __init__(self):
         self.command = None
+        self.calls = 0
 
     def accept(self, command, **kwargs):
+        self.calls += 1
         self.command = command
         return SimpleNamespace(
             command_id=command.command_id, accepted=True, duplicate=False,
@@ -180,6 +182,38 @@ class RemoteGatewayStorageTests(unittest.TestCase):
         self.assertEqual(command.target_node_id, "node-a")
         self.assertEqual(command.payload["volume_id"], "database")
         self.assertEqual(result["status"], "DELIVERED")
+
+    def test_gateway_retries_with_same_idempotency_key_return_original_command(self):
+        gateway = self.gateway()
+        payload = {
+            "action": "provision", "scope": "project-a",
+            "volume_id": "database", "capacity_bytes": 8192,
+        }
+        first = gateway.manage_remote_storage(
+            "node-a", payload, idempotency_key="create-db-once"
+        )
+        second = gateway.manage_remote_storage(
+            "node-a", payload, idempotency_key="create-db-once"
+        )
+        self.assertEqual(first["command_id"], second["command_id"])
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(gateway.remote_inboxes["node-a"].calls, 1)
+
+    def test_gateway_rejects_reusing_idempotency_key_for_different_payload(self):
+        gateway = self.gateway()
+        gateway.manage_remote_storage(
+            "node-a",
+            {"action": "provision", "scope": "project-a",
+             "volume_id": "database", "capacity_bytes": 8192},
+            idempotency_key="create-db-once",
+        )
+        with self.assertRaisesRegex(ValueError, "different storage operation"):
+            gateway.manage_remote_storage(
+                "node-a",
+                {"action": "provision", "scope": "project-a",
+                 "volume_id": "database", "capacity_bytes": 16384},
+                idempotency_key="create-db-once",
+            )
 
     def test_gateway_rejects_expired_controller_lease(self):
         gateway = self.gateway(
