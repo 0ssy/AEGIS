@@ -194,9 +194,11 @@ class RemoteNodeAgentRuntime:
             desired_generation=lambda workload_id: None,
             acknowledgement_sink=self.acknowledgement_client.send,
         )
+        if not callable(getattr(self.workload_runtime, "fence_all", None)):
+            raise ValueError("remote workload runtime must support verified fence_all")
         self.agent_service = NodeAgentService(
             agent=self.agent,
-            heartbeat_sink=self.heartbeat_client.send,
+            heartbeat_sink=self._send_heartbeat,
             poll_interval_seconds=poll_interval_seconds,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             capabilities=capabilities,
@@ -205,12 +207,28 @@ class RemoteNodeAgentRuntime:
                 "runtime": "oci",
             },
             on_error=on_error,
+            lease_guard=self.fence_store.current,
+            fence_action=self.workload_runtime.fence_all,
         )
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._started = False
         self._closed = False
         self._lock = threading.RLock()
+
+
+    def _send_heartbeat(self, heartbeat: NodeHeartbeat):
+        receipt = self.heartbeat_client.send(heartbeat)
+        controller_id = getattr(receipt, "controller_id", None)
+        controller_epoch = getattr(receipt, "controller_epoch", None)
+        lease_until = getattr(receipt, "controller_lease_until", None)
+        if (
+            isinstance(controller_id, str) and controller_id.strip()
+            and isinstance(controller_epoch, int) and not isinstance(controller_epoch, bool)
+            and isinstance(lease_until, str) and lease_until.strip()
+        ):
+            self.fence_store.accept(controller_id, controller_epoch, lease_until)
+        return receipt
 
     @property
     def address(self) -> tuple[str, int]:
