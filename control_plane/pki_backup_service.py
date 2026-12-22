@@ -1,6 +1,7 @@
 """Scheduled, verified local and off-host replication of encrypted CA backups."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -15,10 +16,12 @@ import shlex
 import subprocess
 import tempfile
 import threading
-from typing import Callable, Optional, Protocol
+from typing import Callable, ContextManager, Optional, Protocol
 
 from .pki import NodeCertificateAuthority, NodeEnrollmentService
 from .pki_backup import PKIBackupError, create_ca_backup, restore_ca_backup
+from .controller_state_backup import restore_controller_state_backup
+from .recovery_set import build_recovery_set
 
 
 class BackupReplicator(Protocol):
@@ -44,6 +47,7 @@ class PKIBackupRunResult:
     created_at: datetime
     replicated: bool
     remote_reference: Optional[str] = None
+    controller_state_included: bool = False
 
 
 class SFTPBackupDestination:
@@ -141,7 +145,7 @@ class SFTPBackupDestination:
             + self._sftp_quote(backup_path.as_posix())
             + " "
             + self._sftp_quote(remote_path)
-            + "\n"
+            + "\\n"
         )
         target = f"{self.username}@{self.host}"
         try:
@@ -241,6 +245,8 @@ class PKIBackupScheduler:
         retention_count: int = 30,
         replicator: Optional[BackupReplicator] = None,
         enrollment_service: Optional[NodeEnrollmentService] = None,
+        controller_state_backup_provider: Optional[Callable[[bytes], bytes]] = None,
+        recovery_set_quiesce: Optional[Callable[[], ContextManager[object]]] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         jitter: Callable[[float], float] = lambda seconds: random.uniform(seconds * 0.95, seconds * 1.05),
     ):
@@ -250,6 +256,12 @@ class PKIBackupScheduler:
             raise ValueError("CA and backup passphrase providers must be callable")
         if isinstance(retention_count, bool) or not isinstance(retention_count, int) or retention_count < 1:
             raise ValueError("retention_count must be a positive integer")
+        if (controller_state_backup_provider is None) != (recovery_set_quiesce is None):
+            raise ValueError("controller-state backup provider and recovery-set quiescence barrier must be supplied together")
+        if controller_state_backup_provider is not None and not callable(controller_state_backup_provider):
+            raise ValueError("controller-state backup provider must be callable")
+        if recovery_set_quiesce is not None and not callable(recovery_set_quiesce):
+            raise ValueError("recovery-set quiescence barrier must be callable")
         if not callable(clock) or not callable(jitter):
             raise ValueError("clock and jitter must be callable")
 
@@ -289,6 +301,8 @@ class PKIBackupScheduler:
                 )
         self.authority = authority
         self.enrollment_service = enrollment_service
+        self.controller_state_backup_provider = controller_state_backup_provider
+        self.recovery_set_quiesce = recovery_set_quiesce
         self.ca_passphrase_provider = ca_passphrase_provider
         self.backup_passphrase_provider = backup_passphrase_provider
         self.retention_count = retention_count
@@ -356,7 +370,8 @@ class PKIBackupScheduler:
 
     def _write_backup(self, data: bytes, created_at: datetime) -> Path:
         timestamp = created_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        destination = self.backup_directory / f"aegis-ca-{timestamp}-{secrets.token_hex(4)}.backup"
+        prefix = "aegis-recovery-set" if self.controller_state_backup_provider is not None else "aegis-ca"
+        destination = self.backup_directory / f"{prefix}-{timestamp}-{secrets.token_hex(4)}.backup"
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".aegis-ca-backup-", suffix=".tmp", dir=self.backup_directory
         )
@@ -386,7 +401,8 @@ class PKIBackupScheduler:
     def _prune(self) -> None:
         backups = sorted(
             (
-                path for path in self.backup_directory.glob("aegis-ca-*.backup")
+                path for pattern in ("aegis-ca-*.backup", "aegis-recovery-set-*.backup")
+                for path in self.backup_directory.glob(pattern)
                 if path.is_file() and not path.is_symlink()
             ),
             key=lambda path: path.stat().st_mtime_ns,
@@ -409,25 +425,42 @@ class PKIBackupScheduler:
         created_at = self.clock()
         if created_at.tzinfo is None:
             raise ValueError("backup clock must return a timezone-aware datetime")
-        if self.enrollment_service is None:
-            backup = create_ca_backup(
-                self.authority, passphrase=backup_passphrase
-            )
-            self._verify_backup(backup, backup_passphrase, ca_passphrase)
-        else:
-            # Keep both state stores frozen through restore verification so
-            # concurrent token issue/consume or certificate revocation cannot
-            # make a valid snapshot appear inconsistent after it is created.
-            with self.enrollment_service._lock:
-                with self.authority._lock:
-                    backup = create_ca_backup(
-                        self.authority,
+        with (self.recovery_set_quiesce() if self.recovery_set_quiesce is not None else nullcontext()):
+            if self.enrollment_service is None:
+                backup = create_ca_backup(
+                    self.authority, passphrase=backup_passphrase
+                )
+                self._verify_backup(backup, backup_passphrase, ca_passphrase)
+            else:
+                # Keep both state stores frozen through restore verification so
+                # concurrent token issue/consume or certificate revocation cannot
+                # make a valid snapshot appear inconsistent after it is created.
+                with self.enrollment_service._lock:
+                    with self.authority._lock:
+                        backup = create_ca_backup(
+                            self.authority,
+                            passphrase=backup_passphrase,
+                            enrollment_service=self.enrollment_service,
+                        )
+                        self._verify_backup(
+                            backup, backup_passphrase, ca_passphrase
+                        )
+    
+            controller_state_included = False
+            if self.controller_state_backup_provider is not None:
+                controller_backup = self.controller_state_backup_provider(backup_passphrase)
+                if not isinstance(controller_backup, bytes) or not controller_backup:
+                    raise PKIBackupError("controller-state backup provider returned an empty or invalid archive")
+                with tempfile.TemporaryDirectory(prefix="aegis-controller-verify-") as temporary:
+                    restore_controller_state_backup(
+                        controller_backup,
+                        Path(temporary) / "restored",
                         passphrase=backup_passphrase,
-                        enrollment_service=self.enrollment_service,
                     )
-                    self._verify_backup(
-                        backup, backup_passphrase, ca_passphrase
-                    )
+                backup = build_recovery_set(
+                    backup, controller_backup, created_at=created_at
+                )
+                controller_state_included = True
         backup_path = self._write_backup(backup, created_at)
         digest = hashlib.sha256(backup).hexdigest()
         remote_reference = None
@@ -447,6 +480,7 @@ class PKIBackupScheduler:
             created_at=created_at.astimezone(timezone.utc),
             replicated=self.replicator is not None,
             remote_reference=remote_reference,
+            controller_state_included=controller_state_included,
         )
 
     def run_once(self) -> PKIBackupRunResult:
