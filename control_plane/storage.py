@@ -742,7 +742,7 @@ class LocalFilesystemVolumeProvider:
                         name = member.name
                         rel = PurePosixPath(name)
                         if (
-                            not name or "\\" in name or "\x00" in name
+                            not name or "\\" in name or ":" in name or "\x00" in name
                             or rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts)
                             or name == self.MANIFEST_NAME or name in seen
                         ):
