@@ -137,6 +137,20 @@ class TestRemoteCommandTransport(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError,"stale"):
             self.receiver.receive(self.envelope(stale,3,"n3","m3"))
 
+    def test_persisted_fence_is_inspectable_after_lease_expiry_but_not_authoritative(self):
+        self.fence.accept("controller-a", 4, LEASE, now=NOW)
+        self.assertEqual(
+            self.fence.last_accepted(),
+            ("controller-a", 4, LEASE),
+        )
+        expired_at = NOW + timedelta(seconds=31)
+        with self.assertRaisesRegex(PermissionError, "no live authenticated controller lease"):
+            self.fence.current(now=expired_at)
+        self.assertEqual(
+            self.fence.last_accepted(),
+            ("controller-a", 4, LEASE),
+        )
+
     def test_expired_controller_lease_is_rejected(self):
         expired=(NOW-timedelta(seconds=1)).isoformat()
         with self.assertRaisesRegex(PermissionError,"lease has expired"):

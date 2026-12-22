@@ -108,6 +108,21 @@ class SQLiteControllerFenceStore:
                 self.connection.execute("ROLLBACK")
                 raise
 
+    def last_accepted(self) -> Optional[tuple[str, int, str]]:
+        """Return the last persisted controller fence, even when its lease expired.
+
+        This is diagnostic/recovery state only. Call current() before authorizing
+        command execution; an expired lease must never be treated as live.
+        """
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT controller_id, epoch, lease_until "
+                "FROM controller_fence WHERE singleton=1"
+            ).fetchone()
+            if row is None:
+                return None
+            return row["controller_id"], int(row["epoch"]), row["lease_until"]
+
     def current(self, *, now: Optional[datetime] = None) -> tuple[str, int]:
         current = self._now(now)
         with self._lock:
