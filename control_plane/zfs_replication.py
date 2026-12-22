@@ -42,6 +42,7 @@ class ZFSBlockReplicationProvider:
         known_hosts_file: str,
         destination_mountpoint: Callable[[VolumeReplicationPolicy], str],
         temporary_dir: str,
+        verify_fencing_proof: Callable[[FencingProof], bool] | None = None,
         zfs_executable: str = "zfs",
         ssh_executable: str = "ssh",
         port: int = 22,
@@ -66,6 +67,8 @@ class ZFSBlockReplicationProvider:
             raise ValueError("retention_count must be at least two snapshots")
         if not callable(runner) or not callable(clock) or not callable(destination_mountpoint):
             raise ValueError("runner, clock, and destination_mountpoint must be callable")
+        if verify_fencing_proof is not None and not callable(verify_fencing_proof):
+            raise ValueError("verify_fencing_proof must be callable")
         self.source_node_id = source_node_id
         self.destination_node_id = destination_node_id
         self.local_dataset_root = self._validate_dataset(local_dataset_root)
@@ -75,6 +78,7 @@ class ZFSBlockReplicationProvider:
         self.identity_file = self._private_file(identity_file, "SSH identity")
         self.known_hosts_file = self._private_file(known_hosts_file, "SSH known-hosts")
         self.destination_mountpoint = destination_mountpoint
+        self.verify_fencing_proof = verify_fencing_proof
         self.temporary_dir = Path(temporary_dir).expanduser()
         if self.temporary_dir.is_symlink():
             raise ValueError("ZFS stream directory must not be a symbolic link")
@@ -400,8 +404,10 @@ class ZFSBlockReplicationProvider:
             or proof.volume_id != policy.volume_id
             or proof.source_node_id != policy.source_node_id
             or proof.fencing_epoch <= policy.fencing_epoch
+            or self.verify_fencing_proof is None
+            or self.verify_fencing_proof(proof) is not True
         ):
-            raise VolumeReplicationError("ZFS promotion requires a matching source-fencing proof")
+            raise VolumeReplicationError("ZFS promotion requires a cryptographically verified source-fencing proof")
         remote_dataset = self._dataset(self.remote_dataset_root, policy)
         mountpoint = self.destination_mountpoint(policy)
         if (
