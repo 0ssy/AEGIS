@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 from cryptography.x509 import SubjectAlternativeName, UniformResourceIdentifier
 
@@ -192,6 +194,9 @@ class NodeCertificateRenewalHTTPClient:
         self.context.load_cert_chain(client_cert, client_key, password=client_key_password)
         self.timeout_seconds = float(timeout_seconds)
         self.ca_certificate_pem = Path(server_ca).read_bytes()
+        self.server_ca_certificate = x509.load_pem_x509_certificate(
+            self.ca_certificate_pem
+        )
 
     def renew(self, node_id: str, csr_pem: bytes) -> CertificateRenewalResult:
         if not isinstance(node_id, str) or not _NODE_ID.fullmatch(node_id):
@@ -232,8 +237,30 @@ class NodeCertificateRenewalHTTPClient:
         except (ValueError, x509.ExtensionNotFound, UnicodeError) as exc:
             raise CertificateRenewalTransportError("renewal endpoint returned an invalid certificate") from exc
         expected_uri = NodeCertificateAuthority.identity_uri("node", node_id)
-        if cert.issuer != ca.subject or uris != [expected_uri] or len(common_names) != 1 or common_names[0].value != node_id or cert.public_key().public_numbers() != csr.public_key().public_numbers():
-            raise CertificateRenewalTransportError("renewal certificate identity or public key does not match the request")
+        if (
+            ca.fingerprint(hashes.SHA256())
+            != self.server_ca_certificate.fingerprint(
+                __import__("cryptography").hazmat.primitives.hashes.SHA256()
+            )
+            or cert.issuer != ca.subject
+            or uris != [expected_uri]
+            or len(common_names) != 1
+            or common_names[0].value != node_id
+            or cert.public_key().public_numbers() != csr.public_key().public_numbers()
+        ):
+            raise CertificateRenewalTransportError(
+                "renewal certificate identity or public key does not match the request"
+            )
+        try:
+            ca.public_key().verify(
+                cert.signature,
+                cert.tbs_certificate_bytes,
+                ec.ECDSA(cert.signature_hash_algorithm),
+            )
+        except Exception as exc:
+            raise CertificateRenewalTransportError(
+                "renewal certificate signature is not trusted by the configured CA"
+            ) from exc
         return CertificateRenewalResult(
             node_id=node_id,
             certificate_pem=result["certificate_pem"].encode("ascii"),
