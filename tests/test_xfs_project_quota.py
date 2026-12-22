@@ -63,7 +63,7 @@ class FakeXFSRunner:
                 for project_id, hard in sorted(self.hard_inode_limits.items()):
                     lines.append(f"{project_id} 0 0 {hard} 00 [------]")
                 return subprocess.CompletedProcess(
-                    command, 0, stdout="\\n".join(lines), stderr=""
+                    command, 0, stdout="\n".join(lines), stderr=""
                 )
             if operation == "report -p -n":
                 lines = ["Project ID Used Soft Hard Warn/Grace"]
