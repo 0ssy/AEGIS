@@ -541,7 +541,17 @@ class DockerCLIAdapter:
         existing = self._inspect(name)
         if existing is not None:
             actual = existing.get("Config", {}).get("Labels") or {}
-            if any(actual.get(k) != v for k, v in labels.items()):
+            actual_contract_version = actual.get(
+                "io.aegis.resource-contract", "1.0"
+            )
+            if actual_contract_version != resource_contract_version:
+                raise RuntimeExecutionError(
+                    "Existing workload generation uses a different resource contract version"
+                )
+            if any(
+                actual.get(k) != v for k, v in labels.items()
+                if k != "io.aegis.resource-contract"
+            ):
                 raise RuntimeExecutionError("Container name belongs to a different workload")
             if existing.get("Config", {}).get("Image") != image:
                 raise RuntimeExecutionError("Existing workload generation uses a different image")
