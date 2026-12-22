@@ -1,5 +1,4 @@
 """End-to-end bootstrap enrollment over verified HTTPS."""
-from datetime import datetime, timezone
 import tempfile
 import threading
 from pathlib import Path
