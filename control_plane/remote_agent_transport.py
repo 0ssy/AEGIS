@@ -550,6 +550,7 @@ class ControlPlaneAcknowledgementHTTPServer:
         max_body_bytes: int = 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -695,6 +696,9 @@ class HeartbeatReceipt:
     sequence: int
     accepted: bool
     duplicate: bool
+    controller_id: Optional[str] = None
+    controller_epoch: Optional[int] = None
+    controller_lease_until: Optional[str] = None
 
 
 class HeartbeatEnvelopeSigner:
@@ -900,9 +904,13 @@ class NodeHeartbeatHTTPClient:
                 result = json.loads(response.read())
                 if not result.get("accepted"):
                     raise RemoteDeliveryError("control plane did not accept heartbeat")
+                lease = result.get("controller_lease") or {}
                 return HeartbeatReceipt(
                     result["node_id"], int(result["sequence"]), True,
                     bool(result.get("duplicate")),
+                    lease.get("controller_id"),
+                    int(lease["epoch"]) if lease.get("epoch") is not None else None,
+                    lease.get("lease_until"),
                 )
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:1000]
@@ -932,6 +940,7 @@ class ControlPlaneHeartbeatHTTPServer:
             context.load_verify_locations(cafile=client_crl)
             context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         self.peer_identity_verifier = peer_identity_verifier
+        self.controller_lease_provider = controller_lease_provider
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -961,10 +970,19 @@ class ControlPlaneHeartbeatHTTPServer:
                         self, "node", envelope.heartbeat.node_id
                     )
                     receipt = outer.receiver.receive(envelope)
-                    self._json(200, {
+                    response = {
                         "node_id": receipt.node_id, "sequence": receipt.sequence,
                         "accepted": receipt.accepted, "duplicate": receipt.duplicate,
-                    })
+                    }
+                    if outer.controller_lease_provider is not None:
+                        lease = outer.controller_lease_provider(receipt.node_id)
+                        if lease is not None:
+                            response["controller_lease"] = {
+                                "controller_id": lease.controller_id,
+                                "epoch": lease.epoch,
+                                "lease_until": lease.lease_until,
+                            }
+                    self._json(200, response)
                 except PermissionError as exc:
                     self._json(403, {"error": str(exc)[:1000]})
                 except (ValueError, KeyError, TypeError) as exc:
