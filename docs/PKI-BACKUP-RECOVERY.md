@@ -170,8 +170,9 @@ The focused tests cover round-trip restoration, preservation of revoked serials,
 
 ## Operational limitations
 
-- The scheduler backs up the CA key, certificate, revocation database, and CRL. The separate `NodeEnrollmentService` bootstrap-token database is not yet included and must be protected by a separate consistent backup until controller-wide security-state backup is implemented.
-- Operators must protect and retain both passphrases independently. A lost CA passphrase or backup passphrase cannot be recovered by AEGIS. On Windows, restrict the secret files with NTFS ACLs to the task identity and SYSTEM.
-- Restore creates a separate CA directory; it does not replace a running control-plane CA, reload TLS listeners, or distribute a new trust root to nodes.
-- CA key rotation, multi-CA migration, enrollment-database backup/restore, and automated full controller disaster-recovery orchestration remain separate release gates.
-- Backups should be periodically restored in an isolated environment. A successful backup write alone is not proof of recoverability.
+- Version 1 backups are CA-only. Version 2 includes the bootstrap-token database only when the active database is explicitly supplied through `--enrollment-db`; verify the CLI's `enrollment_database_included` result before treating a backup as a controller-security-state backup.
+- The fleet registry and controller desired-state/scheduler databases, command outbox/inbox state, and other controller application state are not included. Full controller disaster recovery must back up and restore those stores with explicit consistency and fencing semantics.
+- Operators must protect and retain both passphrases independently. A lost CA passphrase or backup passphrase cannot be recovered by AEGIS. On Windows, restrict the secret files and enrollment directory with NTFS ACLs to the task identity and SYSTEM.
+- Restore creates a separate CA directory and places the version 2 enrollment database at `enrollment.sqlite` within it; point `NodeEnrollmentService.database_path` to that restored file before restarting the controller. Restore does not replace a running control-plane CA, reload TLS listeners, or distribute a new trust root to nodes.
+- CA key rotation, multi-CA migration, full fleet/controller-state recovery, and automated recovery orchestration remain separate release gates.
+- Backups should be periodically restored in an isolated environment, including an off-host restore drill. A successful backup write alone is not proof of recoverability.
