@@ -22,7 +22,7 @@ class ManagedImage:
 class ImageGarbageCollectionRuntime(Protocol):
     def list_managed_images(self) -> tuple[ManagedImage, ...]: ...
     def list_container_image_ids(self) -> frozenset[str]: ...
-    def remove_managed_image_tag(self, tag: str) -> None: ...
+    def remove_managed_image_tag(self, tag: str, *, expected_image_id: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -104,11 +104,23 @@ class ImageGarbageCollector:
                 eligible.append((image.image_id, tag))
 
         eligible.sort(key=lambda item: (item[0], item[1]))
-        selected = tuple(tag for _, tag in eligible[: self.max_tags_per_run])
+        selected_pairs = tuple(eligible[: self.max_tags_per_run])
+        selected = tuple(tag for _, tag in selected_pairs)
         removed: list[str] = []
         if not dry_run:
-            for tag in selected:
-                self.runtime.remove_managed_image_tag(tag)
+            for image_id, tag in selected_pairs:
+                # Refresh both durable and container references immediately before
+                # each mutation; the adapter also verifies that the tag still
+                # resolves to the image ID inspected during candidate discovery.
+                protected_now = set(self.protected_image_ids())
+                if any(not isinstance(value, str) or not _IMAGE_ID.fullmatch(value) for value in protected_now):
+                    raise ValueError("protected image provider returned an invalid immutable image ID")
+                in_use_now = set(self.runtime.list_container_image_ids())
+                if any(not isinstance(value, str) or not _IMAGE_ID.fullmatch(value) for value in in_use_now):
+                    raise ValueError("runtime returned an invalid container image ID")
+                if image_id in protected_now or image_id in in_use_now:
+                    continue
+                self.runtime.remove_managed_image_tag(tag, expected_image_id=image_id)
                 removed.append(tag)
         return ImageGarbageCollectionResult(
             scanned_images=len(candidates),
