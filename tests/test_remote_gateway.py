@@ -3,6 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from control_plane.backup_transfer import (
+    BackupExportReceipt, BackupImportReceipt, BackupTransferError,
+)
 from control_plane.fleet import NodeFleet
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeTrustState
@@ -39,7 +42,10 @@ class TestRemoteTransportGateway(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _gateway(self, local_inbox_for_node=None, enrollment_service=None, controller_lease_provider=None):
+    def _gateway(
+        self, local_inbox_for_node=None, enrollment_service=None,
+        controller_lease_provider=None, remote_nodes=None,
+    ):
         return RemoteTransportGateway(
             repository=object(),
             fleet=self.fleet,
@@ -54,7 +60,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
             node_client_ca="/certs/node-ca.pem",
             controller_client_cert="/certs/controller-client.pem",
             controller_client_key="/certs/controller-client.key",
-            remote_nodes=(self.endpoint,),
+            remote_nodes=remote_nodes or (self.endpoint,),
             local_inbox_for_node=local_inbox_for_node,
             acknowledgement_host="0.0.0.0",
             acknowledgement_port=9444,
@@ -63,6 +69,76 @@ class TestRemoteTransportGateway(unittest.TestCase):
             enrollment_service=enrollment_service,
             controller_lease_provider=controller_lease_provider,
         )
+
+    @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_replicates_backup_between_two_trusted_online_nodes(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls, backup_client_cls,
+    ):
+        node_b_secret = b"remote-node-b-secret"
+        self.credentials.put(AgentCredential("node-b", "node-b-key", node_b_secret))
+        self.fleet.register(
+            node_id="node-b",
+            credential_secret=node_b_secret,
+            capabilities=NodeCapabilities(
+                operating_system="linux", cpu_cores=4, memory_mb=4096,
+                disk_gb=80, runtimes=("oci",),
+            ),
+        )
+        for node_id, secret in (
+            ("node-a", self.node_secret), ("node-b", node_b_secret)
+        ):
+            self.fleet.approve(node_id)
+            self.fleet._registry.heartbeat(
+                node_id,
+                identity_fingerprint=NodeFleet.credential_fingerprint(secret),
+            )
+        endpoint_b = RemoteNodeEndpoint(
+            "node-b", "https://worker-b.example:9443", "/certs/worker-b-ca.pem"
+        )
+        gateway = self._gateway(remote_nodes=(self.endpoint, endpoint_b))
+        source_client = unittest.mock.Mock()
+        destination_client = unittest.mock.Mock()
+        backup_client_cls.side_effect = [source_client, destination_client]
+        source_receipt = BackupExportReceipt(
+            "node-a", "backup-a", "project-a", "a" * 64, 17, "backup-key"
+        )
+        destination_receipt = BackupImportReceipt(
+            "node-b", "backup-b", "project-a", "a" * 64, 17, "backup-key", False
+        )
+        def export(node_id, backup_id, scope, destination):
+            self.assertEqual((node_id, backup_id, scope), ("node-a", "backup-a", "project-a"))
+            Path(destination).write_bytes(b"encrypted-backup")
+            return source_receipt
+        def import_backup(node_id, backup_id, scope, archive_path, **kwargs):
+            self.assertEqual((node_id, backup_id, scope), ("node-b", "backup-b", "project-a"))
+            self.assertEqual(Path(archive_path).read_bytes(), b"encrypted-backup")
+            self.assertEqual(kwargs["archive_sha256"], "a" * 64)
+            self.assertEqual(kwargs["size_bytes"], 17)
+            self.assertEqual(kwargs["encryption_key_id"], "backup-key")
+            return destination_receipt
+        source_client.fetch.side_effect = export
+        destination_client.push.side_effect = import_backup
+        result = gateway.replicate_remote_backup(
+            "node-a", "node-b", "backup-a", "project-a", "backup-b"
+        )
+        self.assertEqual(result, destination_receipt)
+        source_client.fetch.assert_called_once()
+        destination_client.push.assert_called_once()
+        source_client.fetch.side_effect = None
+        source_client.fetch.return_value = BackupExportReceipt(
+            "node-a", "backup-a", "project-a", "b" * 64, 17, None
+        )
+        with self.assertRaisesRegex(BackupTransferError, "requires an encrypted"):
+            gateway.replicate_remote_backup(
+                "node-a", "node-b", "backup-a", "project-a", "backup-b"
+            )
+        destination_client.push.assert_called_once()
+        gateway.close()
 
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
