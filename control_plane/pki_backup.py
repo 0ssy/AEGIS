@@ -156,22 +156,32 @@ def restore_ca_backup(
     """
     if not isinstance(backup, bytes) or len(backup) > _MAX_BACKUP_BYTES:
         raise PKIBackupError("CA backup is missing or exceeds the maximum supported size")
-    minimum = len(_MAGIC) + _SALT_BYTES + _NONCE_BYTES + 16
-    if len(backup) < minimum or not backup.startswith(_MAGIC):
+    if backup.startswith(_MAGIC_V2):
+        magic = _MAGIC_V2
+        expected_files = _FILES_V2
+        includes_enrollment = True
+    elif backup.startswith(_MAGIC):
+        magic = _MAGIC
+        expected_files = _FILES
+        includes_enrollment = False
+    else:
         raise PKIBackupError("CA backup header is invalid")
+    minimum = len(magic) + _SALT_BYTES + _NONCE_BYTES + 16
+    if len(backup) < minimum:
+        raise PKIBackupError("CA backup is truncated")
     if not isinstance(backup_passphrase, bytes) or len(backup_passphrase) < 16:
         raise ValueError("backup passphrase must contain at least 16 bytes")
     if not isinstance(ca_passphrase, bytes) or len(ca_passphrase) < 16:
         raise ValueError("CA passphrase must contain at least 16 bytes")
 
-    offset = len(_MAGIC)
+    offset = len(magic)
     salt = backup[offset:offset + _SALT_BYTES]
     offset += _SALT_BYTES
     nonce = backup[offset:offset + _NONCE_BYTES]
     ciphertext = backup[offset + _NONCE_BYTES:]
     try:
         plaintext = AESGCM(_derive_key(backup_passphrase, salt)).decrypt(
-            nonce, ciphertext, _MAGIC
+            nonce, ciphertext, magic
         )
     except InvalidTag as exc:
         raise PKIBackupError("CA backup authentication failed") from exc
@@ -190,8 +200,8 @@ def restore_ca_backup(
             with zipfile.ZipFile(BytesIO(plaintext), "r") as archive:
                 infos = archive.infolist()
                 names = [info.filename for info in infos]
-                if len(names) != len(_FILES) or set(names) != set(_FILES):
-                    raise PKIBackupError("CA backup must contain exactly the four required files")
+                if len(names) != len(expected_files) or set(names) != set(expected_files):
+                    raise PKIBackupError("CA backup file manifest is incomplete or contains unexpected files")
                 total = 0
                 for info in infos:
                     mode = (info.external_attr >> 16) & 0xFFFF
@@ -220,6 +230,8 @@ def restore_ca_backup(
         os.chmod(stage / "ca-crl.pem", 0o644)
         os.chmod(stage / "revocations.sqlite", 0o600)
         os.chmod(stage, 0o700)
+        if includes_enrollment:
+            os.chmod(stage / "enrollment.sqlite", 0o600)
 
         database = sqlite3.connect(str(stage / "revocations.sqlite"))
         try:
@@ -235,6 +247,30 @@ def restore_ca_backup(
             raise PKIBackupError("CA revocation database is malformed") from exc
         finally:
             database.close()
+
+        if includes_enrollment:
+            enrollment_database = sqlite3.connect(str(stage / "enrollment.sqlite"))
+            try:
+                integrity = enrollment_database.execute("PRAGMA integrity_check").fetchone()
+                if integrity is None or integrity[0] != "ok":
+                    raise PKIBackupError("enrollment token database failed its integrity check")
+                columns = {
+                    row[1] for row in enrollment_database.execute(
+                        "PRAGMA table_info(enrollment_token)"
+                    )
+                }
+                if columns != {"token_hash", "node_id", "expires_at", "consumed_at"}:
+                    raise PKIBackupError("enrollment token database schema is invalid")
+                invalid_rows = enrollment_database.execute(
+                    "SELECT 1 FROM enrollment_token "
+                    "WHERE length(token_hash) != 64 OR node_id = '' OR expires_at = '' LIMIT 1"
+                ).fetchone()
+                if invalid_rows is not None:
+                    raise PKIBackupError("enrollment token database contains invalid records")
+            except sqlite3.DatabaseError as exc:
+                raise PKIBackupError("enrollment token database is malformed") from exc
+            finally:
+                enrollment_database.close()
 
         try:
             restored = NodeCertificateAuthority(str(stage), passphrase=ca_passphrase)
