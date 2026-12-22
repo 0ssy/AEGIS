@@ -58,8 +58,10 @@ the project's workloads and explicitly replace its proxy.
 - DNS is resolved by the proxy at connection time. Every returned address
   must be globally routable; loopback, private, link-local, multicast, and
   reserved destinations are rejected to reduce SSRF and DNS-rebinding risk.
-- HTTPS uses CONNECT tunnelling. The proxy does not decrypt TLS or inspect
-  application paths. Plain HTTP absolute-form requests are also supported.
+- HTTPS uses CONNECT tunnelling. The proxy does not decrypt TLS, inspect SNI,
+  or inspect application paths. A shared public IP may host multiple virtual
+  hosts; use dedicated destination IPs for particularly sensitive allowlists.
+  Plain HTTP absolute-form requests are also supported.
 - UDP, arbitrary raw sockets, non-proxy-aware clients, transparent proxying,
   and private-network destinations are not supported. Do not attach workloads
   to a non-internal network to work around these limits.
