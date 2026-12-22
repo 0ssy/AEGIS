@@ -225,6 +225,8 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             self.provider.restore_snapshot(snapshot.snapshot_id, "should-not-exist")
         with self.assertRaises(VolumeNotFoundError):
             self.provider.get_volume("project-a", "should-not-exist")
+        self.assertEqual(self.provider.get_volume("project-a", "data").volume_id, "data")
+        self.assertEqual(self.provider.get_snapshot(snapshot.snapshot_id).snapshot_id, snapshot.snapshot_id)
 
     def test_restore_rejects_existing_target_volume(self):
         volume = self.create_volume()
@@ -355,6 +357,8 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         with self.assertRaises(SnapshotIntegrityError):
             self.provider.restore_backup(imported.backup_id, "restored")
         self.assertFalse((Path(self.temp.name) / "escape.txt").exists())
+        with self.assertRaises(VolumeNotFoundError):
+            self.provider.get_volume("project-a", "restored")
 
     def test_import_rejects_oversized_backup_before_copy(self):
         source = Path(self.temp.name) / "too-large.tar"
