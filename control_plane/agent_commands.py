@@ -770,6 +770,7 @@ class AgentCommandInbox:
                 if not isinstance(volume_mounts, list) or len(volume_mounts) > 16:
                     raise ValueError("config.volumes must be a list of at most 16 volume mounts")
                 mount_paths = []
+        volume_ids = set()
                 for mount in volume_mounts:
                     if (
                         not isinstance(mount, Mapping)
@@ -785,6 +786,9 @@ class AgentCommandInbox:
                         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
                     ):
                         raise ValueError("config.volumes contains an invalid volume_id")
+                    if volume_id in volume_ids:
+                raise ValueError("config.volumes volume IDs must be unique")
+                    volume_ids.add(volume_id)
                     if (
                         not isinstance(mount_path, str) or not mount_path.startswith("/")
                         or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
