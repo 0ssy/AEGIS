@@ -516,7 +516,6 @@ class NodeAcknowledgementHTTPClient:
         self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
         credential: AgentCredential, sequence_store: SQLiteSequenceStore,
         client_key_password: str | bytes | None = None,
-        client_key_password: str | bytes | None = None,
         timeout_seconds: float = 10.0,
         signer: Optional[AcknowledgementEnvelopeSigner] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -1009,6 +1008,7 @@ class NodeHeartbeatHTTPClient:
     def __init__(
         self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
         credential: AgentCredential, sequence_store: SQLiteSequenceStore,
+        client_key_password: str | bytes | None = None,
         timeout_seconds: float = 10.0,
         signer: Optional[HeartbeatEnvelopeSigner] = None,
     ):
@@ -1089,7 +1089,7 @@ class ControlPlaneHeartbeatHTTPServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
+        context.load_cert_chain(server_cert, server_key, password=server_key_password)
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
             context.load_verify_locations(cafile=client_crl)
