@@ -28,6 +28,7 @@ from .backup_crypto import (
     BackupEncryptionError, decrypt_file, encrypt_file, encrypted_backup_key_id,
     is_encrypted_backup, validate_keyring,
 )
+from .volume_encryption import VolumeEncryptionError
 
 
 class StorageError(RuntimeError):
@@ -62,6 +63,7 @@ class VolumeRecord:
     attached_generation: Optional[int]
     used_bytes: int
     quota_enforced: bool = False
+    at_rest_encryption_enforced: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,8 @@ class LocalFilesystemVolumeProvider:
         quota_backend: Any = None,
         backup_keyring: Optional[Mapping[str, bytes]] = None,
         active_backup_key_id: Optional[str] = None,
+        require_encrypted_storage: bool = False,
+        encryption_verifier: Any = None,
     ):
         if not isinstance(root_dir, str) or not root_dir.strip():
             raise ValueError("root_dir is required")
@@ -140,6 +144,25 @@ class LocalFilesystemVolumeProvider:
         except OSError:
             pass
         self.root = requested_root.resolve(strict=True)
+        if not isinstance(require_encrypted_storage, bool):
+            raise ValueError("require_encrypted_storage must be a boolean")
+        if encryption_verifier is not None and not callable(
+            getattr(encryption_verifier, "verify", None)
+        ):
+            raise ValueError("encryption_verifier must implement verify(path)")
+        if require_encrypted_storage and encryption_verifier is None:
+            raise ValueError("require_encrypted_storage requires an encryption_verifier")
+        self.require_encrypted_storage = require_encrypted_storage
+        self.encryption_verifier = encryption_verifier
+        self.at_rest_encryption_enforced = False
+        if encryption_verifier is not None:
+            self.at_rest_encryption_enforced = bool(
+                encryption_verifier.verify(str(self.root))
+            )
+        if require_encrypted_storage and not self.at_rest_encryption_enforced:
+            raise VolumeEncryptionError(
+                "storage root is not on a verified encrypted filesystem"
+            )
         if backup_keyring is None:
             if active_backup_key_id is not None:
                 raise ValueError("active_backup_key_id requires a backup_keyring")
@@ -240,6 +263,23 @@ class LocalFilesystemVolumeProvider:
         }
         if "project_id" not in volume_columns:
             self.connection.execute("ALTER TABLE volumes ADD COLUMN project_id INTEGER")
+        if "at_rest_encryption_enforced" not in volume_columns:
+            self.connection.execute(
+                "ALTER TABLE volumes ADD COLUMN at_rest_encryption_enforced "
+                "INTEGER NOT NULL DEFAULT 0"
+            )
+        if self.require_encrypted_storage:
+            self.connection.execute(
+                "UPDATE volumes SET at_rest_encryption_enforced=1"
+            )
+        elif not self.at_rest_encryption_enforced:
+            encrypted_rows = self.connection.execute(
+                "SELECT 1 FROM volumes WHERE at_rest_encryption_enforced=1 LIMIT 1"
+            ).fetchone()
+            if encrypted_rows is not None:
+                raise VolumeEncryptionError(
+                    "this storage database requires an encryption verifier for its existing volumes"
+                )
         self.connection.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
             "ON volumes(project_id) WHERE project_id IS NOT NULL"
@@ -406,12 +446,14 @@ class LocalFilesystemVolumeProvider:
                 self.connection.execute(
                     """
                     INSERT INTO volumes(
-                        scope,volume_id,node_id,path,capacity_bytes,created_at,project_id
-                    ) VALUES(?,?,?,?,?,?,?)
+                        scope,volume_id,node_id,path,capacity_bytes,created_at,project_id,
+                        at_rest_encryption_enforced
+                    ) VALUES(?,?,?,?,?,?,?,?)
                     """,
                     (
                         scope, volume_id, self.node_id, str(path),
                         capacity_bytes, self._now(), project_id,
+                        int(self.at_rest_encryption_enforced),
                     ),
                 )
                 self.connection.execute("COMMIT")
@@ -473,6 +515,7 @@ class LocalFilesystemVolumeProvider:
                 attachment["workload_id"] if attachment else None,
                 int(attachment["generation"]) if attachment and attachment["generation"] is not None else None,
                 used, row["project_id"] is not None,
+                bool(row["at_rest_encryption_enforced"]),
             )
 
     def list_volumes(self, scope: str) -> tuple[VolumeRecord, ...]:
