@@ -185,16 +185,12 @@ class NodeCertificateRenewalHTTPServer:
     def reload_trust_material(self) -> None:
         """Reload the CA certificate and CRL for future renewal handshakes."""
         authority = self.enrollment.authority
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(self._server_cert, self._server_key)
-        context.load_verify_locations(cafile=str(authority.cert_path))
-        context.load_verify_locations(cafile=str(authority.crl_path))
+        # The listening SSLSocket cannot swap contexts before accept; update
+        # its existing OpenSSL trust store so future handshakes see the new CRL.
+        self._tls_context.load_verify_locations(cafile=str(authority.cert_path))
+        self._tls_context.load_verify_locations(cafile=str(authority.crl_path))
         if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
-            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
-        context.verify_mode = ssl.CERT_REQUIRED
-        self.server.socket.context = context
-        self._tls_context = context
+            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
