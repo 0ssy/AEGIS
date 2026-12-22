@@ -7,9 +7,10 @@ node/controller certificates, one-time node enrollment tokens, certificate
 verification, persistent revocation records, and signed CRL generation.
 mTLS servers can enforce both CRL checking and SAN-to-message identity binding.
 
-This is a self-hosted PKI foundation. Production operations still require
-protected CA backup, external secret/passphrase management, rotation automation,
-and coordinated CRL reloads.
+This is a self-hosted PKI foundation. Production operations still require external secret/passphrase management,
+automated rotation, coordinated CRL reloads, and scheduled off-host backup
+replication. Encrypted offline CA backup/restore is implemented; see
+[PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
 
 ## Identity model
 
@@ -93,10 +94,25 @@ firewall access to the intended node network. Do not expose the bootstrap
 endpoint to the public Internet. The gateway uses its configured TLS server
 certificate and key for this listener.
 
-Bootstrap-token issuance remains an operator action through
-`NodeEnrollmentService.issue_bootstrap_token(node_id)`; token distribution
-must use a trusted out-of-band channel. This endpoint does not provide a
-public token-issuing API.
+Bootstrap-token issuance is an operator action. The interactive CLI uses the
+persistent node registry and CA state, prompts for the CA passphrase without
+putting it in process arguments, and emits the token once to stdout:
+
+```powershell
+python -m control_plane.pki_cli issue-token `
+  --node-id worker-a `
+  --fleet-state .\state\nodes.json `
+  --pki-dir .\state\pki `
+  --enrollment-db .\state\enrollment.sqlite `
+  --ttl-seconds 900
+```
+
+The output is a single JSON record containing the one-time token and expiry.
+Deliver it only through a trusted out-of-band channel; do not paste it into
+shared chat, tickets, shell history, CI logs, or source control. The CLI
+refuses to create a new CA when the configured key/certificate pair is absent,
+and revoked nodes cannot receive tokens. The HTTPS enrollment endpoint still
+does not provide a public token-issuing API.
 
 ## Rotation and revocation
 
