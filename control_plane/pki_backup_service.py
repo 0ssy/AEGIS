@@ -114,7 +114,8 @@ class SFTPBackupDestination:
 
     @staticmethod
     def _sftp_quote(value: str) -> str:
-        if any(ch in value for ch in ("\n", "\r", "\x00")):
+        if any(ch in value for ch in ("
+", "\r", "\x00")):
             raise ValueError("SFTP paths cannot contain control characters")
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -145,7 +146,8 @@ class SFTPBackupDestination:
             + self._sftp_quote(backup_path.as_posix())
             + " "
             + self._sftp_quote(remote_path)
-            + "\n"
+            + "
+"
         )
         target = f"{self.username}@{self.host}"
         try:
@@ -370,7 +372,8 @@ class PKIBackupScheduler:
 
     def _write_backup(self, data: bytes, created_at: datetime) -> Path:
         timestamp = created_at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-        prefix = "aegis-recovery-set" if self.controller_state_backup_provider is not None else "aegis-ca"\n        destination = self.backup_directory / f"{prefix}-{timestamp}-{secrets.token_hex(4)}.backup"
+        prefix = "aegis-recovery-set" if self.controller_state_backup_provider is not None else "aegis-ca"
+        destination = self.backup_directory / f"{prefix}-{timestamp}-{secrets.token_hex(4)}.backup"
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".aegis-ca-backup-", suffix=".tmp", dir=self.backup_directory
         )
@@ -400,7 +403,8 @@ class PKIBackupScheduler:
     def _prune(self) -> None:
         backups = sorted(
             (
-                path for pattern in ("aegis-ca-*.backup", "aegis-recovery-set-*.backup")\n                for path in self.backup_directory.glob(pattern)
+                path for pattern in ("aegis-ca-*.backup", "aegis-recovery-set-*.backup")
+                for path in self.backup_directory.glob(pattern)
                 if path.is_file() and not path.is_symlink()
             ),
             key=lambda path: path.stat().st_mtime_ns,
