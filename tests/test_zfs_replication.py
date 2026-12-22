@@ -149,6 +149,17 @@ class TestZFSBlockReplicationProvider(unittest.TestCase):
         self.assertEqual(self.runner.mounted, "yes")
         self.assertEqual(self.runner.readonly, "off")
 
+    def test_refuses_to_replicate_into_writable_or_mounted_destination(self):
+        checkpoint = self.provider.create_checkpoint(self.policy)
+        self.runner.readonly = "off"
+        with self.assertRaisesRegex(VolumeReplicationError, "writable or mounted"):
+            self.provider.replicate_checkpoint(self.policy, checkpoint)
+        self.assertFalse(Path(checkpoint["stream_path"]).exists())
+        self.assertFalse(any(
+            command[0] == "ssh" and command[-1].startswith("zfs receive")
+            for command, _ in self.runner.calls
+        ))
+
     def test_rejects_unencrypted_source_dataset(self):
         class UnencryptedRunner(ZFSRunner):
             def __call__(self, command, **kwargs):
