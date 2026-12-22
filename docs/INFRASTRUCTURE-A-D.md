@@ -110,6 +110,10 @@ not overcommit nodes under concurrent deployment requests.
   identities.
 - OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
   outcomes; unhealthy restart requires explicit policy.
+- Generation-specific container identities keep the previous workload
+  generation intact while a replacement is created. A regression test injects
+  a replacement create failure and verifies that cleanup removes only the
+  failed new generation, leaving the last known-good container running.
 - Remote OCI artifact distribution and remote execution on trusted nodes.
 
 ### Still required
@@ -123,8 +127,11 @@ not overcommit nodes under concurrent deployment requests.
   failover. The D provider implements node-local capacity admission
   reservations, but these are not kernel-enforced write quotas. Ephemeral
   writable-layer quotas do not apply to persistent volumes.
-- Explicit workload lifecycle coordination for stop, replacement, failed
-  rollout, and rollback while preserving the last known-good generation.
+- Full workload lifecycle coordination for health-gated promotion, failed
+  rollout rollback, and operator-visible deployment history. The runtime now
+  preserves the prior generation on replacement-create failure, but AEGIS
+  does not yet provide a complete rollout controller that promotes only after
+  readiness and automatically rolls back an unhealthy replacement.
 - Runtime adapter conformance tests and clearly documented OCI-engine
   compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
   migration are not current capabilities and must not be implied.
