@@ -80,7 +80,8 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, *, build_id="build-001", generation=1, node_id="node-a",
-                config=None, readiness_probe="oci_healthcheck"):
+                config=None, readiness_probe="oci_healthcheck",
+                resource_contract_version="1.0"):
         return DeploymentRequest(
             build=BuildRequest(
                 scope="project-a", context_path=str(self.context),
@@ -91,6 +92,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             generation=generation,
             config=config or {"cpu_millis": 500, "memory_mb": 256},
             readiness_probe=readiness_probe,
+            resource_contract_version=resource_contract_version,
         )
 
     def test_invalid_unhashable_readiness_and_restart_values_are_rejected(self):
