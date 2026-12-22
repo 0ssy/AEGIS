@@ -50,8 +50,9 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- A supported operator-facing enrollment workflow that safely provisions
-  certificates and credentials to a new node without manual file copying.
+- An operator workflow for issuing and distributing one-time bootstrap tokens
+  through a trusted out-of-band channel; the HTTPS CSR exchange is implemented,
+  but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
 - Multi-node lifecycle tests against independently running node processes,
@@ -196,5 +197,6 @@ node-local data without an explicit supported data-movement operation.
 
 - 2026-12-22: Recorded remote gateway, signed OCI artifact distribution,
   capacity-aware placement, project-isolated local networking, encrypted
-  project secrets, and the merged self-hosted PKI foundation. Added an
-  end-to-end mTLS identity-binding regression suite. A–D remain in progress.
+  project secrets, and the merged self-hosted PKI foundation. Added end-to-end
+  mTLS identity-binding tests and an HTTPS node CSR enrollment endpoint
+  supervised by the remote gateway. A–D remain in progress.
