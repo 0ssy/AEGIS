@@ -37,7 +37,18 @@ class NodeFleetTests(unittest.TestCase):
         self.envelope = SignedHeartbeatEnvelope(
             heartbeat=NodeHeartbeat(
                 node_id="node-a", sent_at=datetime.now(timezone.utc).isoformat(),
-                capabilities=("oci",), health={"runtime": "ok", "resource_usage": {\n                    "cpu_count": 4, "cpu_load_1m": 0.5,\n                    "memory_total_mb": 8192, "memory_available_mb": 4096,\n                    "disk_total_gb": 100.0, "disk_available_gb": 60.0,\n                    "observed_at": datetime.now(timezone.utc).isoformat(),\n                }}, actual_states=(),
+                capabilities=("oci",), health={
+                    "runtime": "ok",
+                    "resource_usage": {
+                        "cpu_count": 4,
+                        "cpu_load_1m": 0.5,
+                        "memory_total_mb": 8192,
+                        "memory_available_mb": 4096,
+                        "disk_total_gb": 100.0,
+                        "disk_available_gb": 60.0,
+                        "observed_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                }, actual_states=(),
             ),
             key_id="key-1", nonce="nonce", message_id="message",
             sequence=1, signature="signature",
