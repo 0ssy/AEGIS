@@ -151,5 +151,26 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         self.assertEqual(caught.exception.status_code, 403)
 
 
+    def test_reload_trust_material_replaces_listener_context(self):
+        server_cert, server_key = self._server_identity()
+        server = NodeCertificateRenewalHTTPServer(
+            self.enrollment,
+            host="127.0.0.1",
+            port=0,
+            server_cert=server_cert,
+            server_key=server_key,
+        )
+        try:
+            previous = server._tls_context
+            server.reload_trust_material()
+            self.assertIsNot(server._tls_context, previous)
+            self.assertIs(server.server.socket.context, server._tls_context)
+            self.assertTrue(
+                server._tls_context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF
+            )
+        finally:
+            server.server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
