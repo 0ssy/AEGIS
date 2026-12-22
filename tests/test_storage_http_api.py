@@ -81,6 +81,19 @@ class TestAegisStorageHTTPAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(body["deleted"])
 
+    def test_inode_quota_requires_kernel_enforcing_backend(self):
+        status, body = self.request(
+            "/v1/volumes",
+            method="POST",
+            body={
+                "scope": "project-a", "volume_id": "inode-limited",
+                "capacity_bytes": 8192, "inode_limit": 512,
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("quota backend", body["error"].lower())
+        self.assertEqual(self.provider.list_volumes("project-a"), [])
+
     def test_snapshot_backup_import_and_restore_workflows(self):
         status, created = self.request(
             "/v1/volumes",
