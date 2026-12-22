@@ -60,6 +60,8 @@ class NodeCertificateRenewalHTTPServer:
         port: int,
         server_cert: str,
         server_key: str,
+        server_key_password: Any = None,
+        on_certificate_renewed: Optional[Callable[[str], None]] = None,
         max_body_bytes: int = 128 * 1024,
     ):
         if not isinstance(enrollment, NodeEnrollmentService):
@@ -75,10 +77,18 @@ class NodeCertificateRenewalHTTPServer:
         if not isinstance(max_body_bytes, int) or isinstance(max_body_bytes, bool) or not _MAX_CSR_BYTES < max_body_bytes <= 1024 * 1024:
             raise ValueError("max_body_bytes must be between 64 KiB and 1 MiB")
 
+        if on_certificate_renewed is not None and not callable(on_certificate_renewed):
+            raise ValueError("on_certificate_renewed must be callable")
         self.enrollment = enrollment
+        self.server_cert = server_cert
+        self.server_key = server_key
+        self.server_key_password = server_key_password
+        self.on_certificate_renewed = on_certificate_renewed
+        self.crl_reload_pending = False
+        self.last_crl_reload_error = None
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(server_cert, server_key)
+        context.load_cert_chain(server_cert, server_key, password=server_key_password)
         authority = enrollment.authority
         context.load_verify_locations(cafile=str(authority.cert_path))
         # Require certificate revocation checking at the TLS boundary. The
@@ -131,10 +141,24 @@ class NodeCertificateRenewalHTTPServer:
                         node_id, csr_text.encode("ascii"), peer_pem,
                         valid_days=valid_days,
                     )
+                    if outer.on_certificate_renewed is not None:
+                        try:
+                            outer.on_certificate_renewed(node_id)
+                            outer.crl_reload_pending = False
+                            outer.last_crl_reload_error = None
+                        except Exception as reload_error:
+                            # Renewal is already committed and the old serial
+                            # is revoked. Keep the new certificate response
+                            # successful; the gateway retries CRL reload.
+                            outer.crl_reload_pending = True
+                            outer.last_crl_reload_error = (
+                                f"{type(reload_error).__name__}: {reload_error}"
+                            )[:500]
                     self._json(200, {
                         "node_id": node_id,
                         "certificate_pem": replacement.decode("ascii"),
                         "ca_certificate_pem": outer.enrollment.authority.certificate_pem.decode("ascii"),
+                        "crl_reload_pending": outer.crl_reload_pending,
                     })
                 except PermissionError:
                     self._json(403, {"error": "node certificate renewal was rejected"})
@@ -160,6 +184,33 @@ class NodeCertificateRenewalHTTPServer:
         self.server.daemon_threads = False
         self.server.block_on_close = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self._tls_context = context
+
+    def reload_tls_credentials(
+        self, *, server_cert: Optional[str] = None,
+        server_key: Optional[str] = None, server_key_password: Any = None,
+    ) -> None:
+        if server_cert is not None:
+            self.server_cert = server_cert
+        if server_key is not None:
+            self.server_key = server_key
+        if server_key_password is not None:
+            self.server_key_password = server_key_password
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(
+            self.server_cert, self.server_key, password=self.server_key_password
+        )
+        authority = self.enrollment.authority
+        context.load_verify_locations(cafile=str(authority.cert_path))
+        context.load_verify_locations(cafile=str(authority.crl_path))
+        if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context.verify_mode = ssl.CERT_REQUIRED
+        self.server.socket.context = context
+        self._tls_context = context
+        self.crl_reload_pending = False
+        self.last_crl_reload_error = None
 
     @property
     def address(self):
