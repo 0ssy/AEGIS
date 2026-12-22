@@ -26,8 +26,8 @@ A new placement must satisfy:
 - requested disk quota fits the node's declared disk capacity after existing
   reservations;
 - the latest host disk sample is fresh;
-- available data-filesystem space covers the requested quota plus the
-  configured 1 GiB safety reserve.
+- available space on Docker's storage filesystem covers the requested quota
+  plus the configured 1 GiB safety reserve.
 
 Reservation updates do not double-count their own existing disk reservation.
 Releasing a workload releases its disk reservation.
@@ -38,6 +38,11 @@ Docker's storage driver and backing filesystem must support the requested
 storage option (for example, overlay2 with project quota support). If Docker
 cannot enforce the requested quota, container creation fails. AEGIS does not
 silently ignore the request or claim an unenforced quota.
+
+Docker's actual storage filesystem is discovered from the daemon's cached
+\`DockerRootDir\`; AEGIS does not assume its state directory shares that mount.
+If the Docker storage root cannot be discovered or measured, available disk is
+reported as zero and new placements fail closed.
 
 This quota covers the container writable layer. It does not cover persistent
 volumes, external bind mounts, or the node's build/artifact cache. Persistent
