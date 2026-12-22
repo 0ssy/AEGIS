@@ -62,6 +62,70 @@ class TestDeterministicCapacityScheduler(unittest.TestCase):
         self.scheduler.reserve(second, "node-a")
         self.assertEqual(self.scheduler.assigned_node(second.workload_id), "node-a")
 
+    def test_per_container_pressure_blocks_new_placement_and_recovers(self):
+        base = {
+            "cpu_count": 2,
+            "cpu_load_1m": 0.1,
+            "memory_total_mb": 2048,
+            "memory_available_mb": 2048,
+            "disk_total_gb": 50.0,
+            "disk_available_gb": 50.0,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        pressured = dict(base)
+        pressured["workloads"] = [{
+            "node_id": "node-a",
+            "workload_id": "database",
+            "cpu_percent": 25.0,
+            "memory_used_bytes": 980 * 1024 * 1024,
+            "memory_limit_bytes": 1024 * 1024 * 1024,
+            "pids": 24,
+        }]
+        self.registry.heartbeat(
+            "node-a", identity_fingerprint="fingerprint-a",
+            resource_usage=pressured,
+        )
+        workload = WorkloadSpec(
+            "project-a:web", cpu_cores=1, memory_mb=256, runtimes=("oci",)
+        )
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(workload)
+
+        recovered = dict(base)
+        recovered["workloads"] = [{
+            "node_id": "node-a",
+            "workload_id": "database",
+            "cpu_percent": 25.0,
+            "memory_used_bytes": 128 * 1024 * 1024,
+            "memory_limit_bytes": 1024 * 1024 * 1024,
+            "pids": 24,
+        }]
+        self.registry.heartbeat(
+            "node-a", identity_fingerprint="fingerprint-a",
+            resource_usage=recovered,
+        )
+        self.assertEqual(self.scheduler.placement(workload).node_id, "node-a")
+
+    def test_invalid_per_container_counters_fail_closed(self):
+        usage = {
+            "cpu_count": 2,
+            "cpu_load_1m": 0.1,
+            "memory_total_mb": 2048,
+            "memory_available_mb": 2048,
+            "disk_total_gb": 50.0,
+            "disk_available_gb": 50.0,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "workloads": None,
+        }
+        self.registry.heartbeat(
+            "node-a", identity_fingerprint="fingerprint-a",
+            resource_usage=usage,
+        )
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(
+                WorkloadSpec("project-a:web", cpu_cores=1, memory_mb=256, runtimes=("oci",))
+            )
+
     def test_live_free_disk_must_cover_requested_quota_and_safety_margin(self):
         usage = {
             "cpu_count": 2,
