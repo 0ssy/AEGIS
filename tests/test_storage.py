@@ -307,7 +307,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         class Verifier:
             def verify(self, path):
                 return False
-        with self.assertRaisesRegex(VolumeEncryptionError, "not on a verified encrypted filesystem"):
+        with self.assertRaisesRegex(VolumeEncryptionError, "both be on verified encrypted filesystems"):
             LocalFilesystemVolumeProvider(
                 root_dir=str(Path(self.temp.name) / "plaintext"),
                 node_id="node-a",
