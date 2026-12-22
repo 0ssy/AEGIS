@@ -137,6 +137,61 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         finally:
             other.close()
 
+    def test_key_rotation_reencrypts_all_backups_and_preserves_restore(self):
+        volume = self.provider.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"rotate-me")
+        snapshot = self.provider.create_snapshot("project-a", "database")
+        backup = self.provider.create_backup(snapshot.snapshot_id, "rotate-backup")
+        old_digest = backup.sha256
+
+        rotated = self.provider.rotate_backup_encryption_key("key-b", self.key_b)
+        self.assertEqual(rotated, 1)
+        updated = self.provider.get_backup("rotate-backup")
+        self.assertEqual(updated.encryption_key_id, "key-b")
+        self.assertNotEqual(updated.sha256, old_digest)
+
+        restored = self.provider.restore_backup("rotate-backup", "restored-after-rotation")
+        self.assertEqual(
+            (Path(restored.path) / "data").read_bytes(), b"rotate-me"
+        )
+
+    def test_rotation_recovery_finishes_after_archive_replace_before_metadata_commit(self):
+        volume = self.provider.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"recover-rotation")
+        snapshot = self.provider.create_snapshot("project-a", "database")
+        self.provider.create_backup(snapshot.snapshot_id, "recover-backup")
+        backup = self.provider.get_backup("recover-backup")
+        encrypted_temp = self.provider.backups_dir / ".rotate-recover-backup.tmp"
+        from control_plane.backup_crypto import encrypt_file
+        plaintext = self.root / "rotation-plaintext.tar"
+        plaintext.write_bytes(Path(backup.archive_path).read_bytes())
+        encrypt_file(plaintext, encrypted_temp, key_id="key-b", key=self.key_b)
+        size, digest = self.provider._digest_file(encrypted_temp)
+        self.provider.connection.execute(
+            """
+            INSERT INTO backup_rotation_journal(
+                backup_id,temporary_path,new_key_id,new_size_bytes,new_sha256
+            ) VALUES(?,?,?,?,?)
+            """,
+            ("recover-backup", str(encrypted_temp), "key-b", size, digest),
+        )
+        self.provider.connection.commit()
+        self.provider.close()
+
+        self.provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "node-a"),
+            node_id="node-a",
+            backup_keyring={"key-a": self.key_a, "key-b": self.key_b},
+            active_backup_key_id="key-b",
+        )
+        recovered = self.provider.get_backup("recover-backup")
+        self.assertEqual(recovered.encryption_key_id, "key-b")
+        self.assertFalse(encrypted_temp.exists())
+        restored = self.provider.restore_backup("recover-backup", "recovered-volume")
+        self.assertEqual(
+            (Path(restored.path) / "data").read_bytes(), b"recover-rotation"
+        )
+
     def test_encryption_requires_explicit_active_key(self):
         with self.assertRaisesRegex(ValueError, "active_backup_key_id"):
             LocalFilesystemVolumeProvider(
