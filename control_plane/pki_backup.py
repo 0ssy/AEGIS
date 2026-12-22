@@ -109,6 +109,8 @@ def restore_ca_backup(
     minimum = len(_MAGIC) + _SALT_BYTES + _NONCE_BYTES + 16
     if len(backup) < minimum or not backup.startswith(_MAGIC):
         raise PKIBackupError("CA backup header is invalid")
+    if not isinstance(backup_passphrase, bytes) or len(backup_passphrase) < 16:
+        raise ValueError("backup passphrase must contain at least 16 bytes")
     if not isinstance(ca_passphrase, bytes) or len(ca_passphrase) < 16:
         raise ValueError("CA passphrase must contain at least 16 bytes")
 
@@ -121,7 +123,7 @@ def restore_ca_backup(
         plaintext = AESGCM(_derive_key(backup_passphrase, salt)).decrypt(
             nonce, ciphertext, _MAGIC
         )
-    except (InvalidTag, ValueError) as exc:
+    except InvalidTag as exc:
         raise PKIBackupError("CA backup authentication failed") from exc
 
     target = Path(destination).expanduser().resolve()
