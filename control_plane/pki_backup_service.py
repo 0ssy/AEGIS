@@ -27,94 +27,6 @@ from .recovery_set import build_recovery_set
 class BackupReplicator(Protocol):
     """A destination that durably stores and verifies an encrypted backup."""
 
-    def fetch_latest_recovery_set(self, destination: str | Path) -> tuple[Path, str, str]:
-        """Fetch the newest paired recovery set from this SFTP destination.
-
-        The remote listing, remote digest, and file transfer all use strict
-        host-key verification. The local file is published only after its
-        digest matches the remote sha256sum result.
-        """
-        requested = Path(destination).expanduser()
-        if requested.is_symlink():
-            raise PKIBackupError("recovery drill destination must not be a symbolic link")
-        requested.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if requested.exists():
-            raise PKIBackupError("recovery drill destination already exists")
-        target_dir = requested.parent.resolve(strict=True)
-        final_path = target_dir / requested.name
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,180}\\.backup", requested.name):
-            raise ValueError("recovery drill destination must have a safe backup filename")
-
-        target = f"{self.username}@{self.host}"
-        listing_command = (
-            "find -- " + shlex.quote(self.remote_directory)
-            + " -maxdepth 1 -type f -name 'aegis-recovery-set-*.backup' "
-            + "-printf '%T@ %f\\n' | sort -nr | head -n 1"
-        )
-        try:
-            listing = subprocess.run(
-                [self.ssh_executable, "-p", str(self.port), *self._ssh_options(),
-                 target, listing_command],
-                text=True, capture_output=True, timeout=self.timeout_seconds, check=True,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise PKIBackupError("could not list off-host recovery sets") from exc
-        lines = [line.strip() for line in (listing.stdout or "").splitlines() if line.strip()]
-        if not lines:
-            raise PKIBackupError("off-host destination contains no paired recovery sets")
-        try:
-            _, filename = lines[-1].split(maxsplit=1)
-        except ValueError as exc:
-            raise PKIBackupError("off-host recovery-set listing is malformed") from exc
-        if not re.fullmatch(r"aegis-recovery-set-[A-Za-z0-9._-]+\\.backup", filename):
-            raise PKIBackupError("off-host recovery-set filename is unsafe")
-        remote_path = posixpath.join(self.remote_directory, filename)
-        try:
-            remote_check = subprocess.run(
-                [self.ssh_executable, "-p", str(self.port), *self._ssh_options(),
-                 target, "sha256sum -- " + shlex.quote(remote_path)],
-                text=True, capture_output=True, timeout=self.timeout_seconds, check=True,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise PKIBackupError("could not verify off-host recovery-set digest") from exc
-        digest_fields = (remote_check.stdout or "").strip().split()
-        if not digest_fields or not re.fullmatch(r"[0-9a-f]{64}", digest_fields[0]):
-            raise PKIBackupError("off-host recovery-set digest response is malformed")
-        expected_digest = digest_fields[0]
-
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=".aegis-offhost-drill-", suffix=".tmp", dir=target_dir
-        )
-        os.close(descriptor)
-        temporary = Path(temporary_name)
-        os.chmod(temporary, 0o600)
-        try:
-            batch = (
-                "get " + self._sftp_quote(remote_path) + " "
-                + self._sftp_quote(temporary.as_posix()) + "\\n"
-            )
-            subprocess.run(
-                [self.sftp_executable, "-b", "-", "-P", str(self.port),
-                 *self._ssh_options(), target],
-                input=batch, text=True, capture_output=True,
-                timeout=self.timeout_seconds, check=True,
-            )
-            actual_digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
-            if not hmac.compare_digest(actual_digest, expected_digest):
-                raise PKIBackupError("downloaded off-host recovery set failed SHA-256 verification")
-            os.replace(temporary, final_path)
-            if os.name != "nt":
-                descriptor = os.open(target_dir, os.O_RDONLY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-            return final_path, expected_digest, f"sftp://{target}:{self.port}{remote_path}"
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise PKIBackupError("off-host recovery-set download failed") from exc
-        finally:
-            temporary.unlink(missing_ok=True)
-
     def replicate(self, backup_path: Path, sha256: str) -> str:
         """Copy a backup and return a non-secret destination reference."""
 
@@ -215,6 +127,94 @@ class SFTPBackupDestination:
             f"-oUserKnownHostsFile={self.known_hosts_file}",
             "-oConnectTimeout=10",
         ]
+
+    def fetch_latest_recovery_set(self, destination: str | Path) -> tuple[Path, str, str]:
+        """Fetch the newest paired recovery set from this SFTP destination.
+
+        The remote listing, remote digest, and file transfer all use strict
+        host-key verification. The local file is published only after its
+        digest matches the remote sha256sum result.
+        """
+        requested = Path(destination).expanduser()
+        if requested.is_symlink():
+            raise PKIBackupError("recovery drill destination must not be a symbolic link")
+        requested.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if requested.exists():
+            raise PKIBackupError("recovery drill destination already exists")
+        target_dir = requested.parent.resolve(strict=True)
+        final_path = target_dir / requested.name
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,180}\\.backup", requested.name):
+            raise ValueError("recovery drill destination must have a safe backup filename")
+
+        target = f"{self.username}@{self.host}"
+        listing_command = (
+            "find -- " + shlex.quote(self.remote_directory)
+            + " -maxdepth 1 -type f -name 'aegis-recovery-set-*.backup' "
+            + "-printf '%T@ %f\\n' | sort -nr | head -n 1"
+        )
+        try:
+            listing = subprocess.run(
+                [self.ssh_executable, "-p", str(self.port), *self._ssh_options(),
+                 target, listing_command],
+                text=True, capture_output=True, timeout=self.timeout_seconds, check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PKIBackupError("could not list off-host recovery sets") from exc
+        lines = [line.strip() for line in (listing.stdout or "").splitlines() if line.strip()]
+        if not lines:
+            raise PKIBackupError("off-host destination contains no paired recovery sets")
+        try:
+            _, filename = lines[-1].split(maxsplit=1)
+        except ValueError as exc:
+            raise PKIBackupError("off-host recovery-set listing is malformed") from exc
+        if not re.fullmatch(r"aegis-recovery-set-[A-Za-z0-9._-]+\\.backup", filename):
+            raise PKIBackupError("off-host recovery-set filename is unsafe")
+        remote_path = posixpath.join(self.remote_directory, filename)
+        try:
+            remote_check = subprocess.run(
+                [self.ssh_executable, "-p", str(self.port), *self._ssh_options(),
+                 target, "sha256sum -- " + shlex.quote(remote_path)],
+                text=True, capture_output=True, timeout=self.timeout_seconds, check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PKIBackupError("could not verify off-host recovery-set digest") from exc
+        digest_fields = (remote_check.stdout or "").strip().split()
+        if not digest_fields or not re.fullmatch(r"[0-9a-f]{64}", digest_fields[0]):
+            raise PKIBackupError("off-host recovery-set digest response is malformed")
+        expected_digest = digest_fields[0]
+
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".aegis-offhost-drill-", suffix=".tmp", dir=target_dir
+        )
+        os.close(descriptor)
+        temporary = Path(temporary_name)
+        os.chmod(temporary, 0o600)
+        try:
+            batch = (
+                "get " + self._sftp_quote(remote_path) + " "
+                + self._sftp_quote(temporary.as_posix()) + "\\n"
+            )
+            subprocess.run(
+                [self.sftp_executable, "-b", "-", "-P", str(self.port),
+                 *self._ssh_options(), target],
+                input=batch, text=True, capture_output=True,
+                timeout=self.timeout_seconds, check=True,
+            )
+            actual_digest = hashlib.sha256(temporary.read_bytes()).hexdigest()
+            if not hmac.compare_digest(actual_digest, expected_digest):
+                raise PKIBackupError("downloaded off-host recovery set failed SHA-256 verification")
+            os.replace(temporary, final_path)
+            if os.name != "nt":
+                descriptor = os.open(target_dir, os.O_RDONLY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+            return final_path, expected_digest, f"sftp://{target}:{self.port}{remote_path}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PKIBackupError("off-host recovery-set download failed") from exc
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def replicate(self, backup_path: Path, sha256: str) -> str:
         requested_backup = Path(backup_path)
