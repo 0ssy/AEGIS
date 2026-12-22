@@ -124,9 +124,10 @@ class TestNodePKIEnrollment(unittest.TestCase):
             calls.append(path)
             raise RuntimeError("listener reload failed")
         self.authority.register_crl_listener(failing_listener)
-        with self.assertRaisesRegex(PKIError, "TLS listener"):
-            self.authority.revoke(987654323, reason="listener-failure")
+        self.authority.revoke(987654323, reason="listener-failure")
         self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.authority.crl_reload_errors), 1)
+        self.assertIn("listener reload failed", str(self.authority.crl_reload_errors[0]))
         crl = x509.load_pem_x509_crl(self.authority.crl_path.read_bytes())
         self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(987654323))
 
