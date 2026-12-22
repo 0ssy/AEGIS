@@ -111,6 +111,15 @@ developer workflows are deliberately outside this effort.
   signed OCI artifact transfer imports the image, NodeAgentService executes a
   scoped command, and the terminal acknowledgement is persisted by the
   control-plane SQLite repository.
+- Durable reconciliation and placement recovery are covered across controller
+  restarts. `LocalControlPlaneRuntime` starts remote listeners before its first
+  reconciliation, acquires a persisted controller lease, and runs the fenced
+  reconciliation service in its managed lifecycle. Deployment reconstructs
+  placement reservations from persisted desired-state resources before making
+  new placement decisions. Tests now close and reopen the SQLite stores to
+  verify controller epoch advancement after lease expiry and reconstruct a
+  node's CPU/memory reservation after a controller restart; the placement
+  suite also verifies concurrent reservations cannot overcommit a node.
 - Separate-process remote node lifecycle coverage verifies command
   execution and durable acknowledgement, clean process shutdown, node-offline
   detection, restart from the same data directory, persistence of the last
@@ -159,8 +168,6 @@ developer workflows are deliberately outside this effort.
   [paired recovery sets](PAIRED-RECOVERY-SETS.md),
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
-- Durable reconciliation and placement behavior across control-plane
-  restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
   coordination if multiple control-plane replicas are supported. Lease expiry
   intentionally blocks new commands but does not stop healthy running workloads.
@@ -481,3 +488,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added automated monthly off-host paired-recovery restore drills. The runner discovers the newest remote recovery set, verifies remote and downloaded SHA-256 digests over strict-host-key SSH/SFTP, runs isolated restore checks, and atomically records a secret-free report. Real destination connectivity remains an operator acceptance check.
+
+
+- 2026-12-22: Added restart acceptance for durable controller fencing and desired-state-backed placement reservation recovery. The tests reopen SQLite state as a new process would and verify expired controller leases advance the fencing epoch while persisted workload placement continues to reserve node capacity.
