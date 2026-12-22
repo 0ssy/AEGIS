@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from .agent_commands import AgentCommandInbox
 from .artifact_transfer import NodeArtifactReceiver
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
-from .resource_monitor import HostResourceMonitor
+from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .remote_agent_transport import (
     NodeAcknowledgementHTTPClient,
     NodeCommandHTTPServer,
@@ -208,7 +208,9 @@ class RemoteNodeAgentRuntime:
             health_provider=lambda: {
                 "node_agent": "running",
                 "runtime": "oci",
-                "resource_usage": self.resource_monitor.sample(),
+                "resource_usage": collect_resource_usage(
+                    self.resource_monitor, self.workload_runtime, on_error=on_error
+                ),
             },
             on_error=on_error,
             lease_guard=self.fence_store.current,
