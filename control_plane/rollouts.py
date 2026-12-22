@@ -274,7 +274,6 @@ class RolloutCoordinator:
 
     def __init__(
         self, store: RolloutStore, *,
-        deploy_candidate: Callable[[str], Any],
         readiness: Callable[[RolloutRecord], Optional[bool]],
         switch_traffic: Callable[[RolloutRecord, Optional[str], Optional[int]], None],
         restore_previous: Callable[[RolloutRecord], None],
@@ -284,7 +283,7 @@ class RolloutCoordinator:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
         callbacks = (
-            deploy_candidate, readiness, switch_traffic,
+            readiness, switch_traffic,
             restore_previous, stop_candidate, stop_previous, clock,
         )
         if any(not callable(callback) for callback in callbacks):
@@ -296,7 +295,6 @@ class RolloutCoordinator:
         ):
             raise ValueError("stabilization_seconds must be non-negative")
         self.store = store
-        self.deploy_candidate = deploy_candidate
         self.readiness = readiness
         self.switch_traffic = switch_traffic
         self.restore_previous = restore_previous
