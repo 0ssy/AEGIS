@@ -116,5 +116,5 @@ This provides local same-project connectivity, not a complete ingress or service
 - The deployment service creates only AEGIS-owned workload resources; it never silently adopts an external or adopted resource. Adoption requires a separate explicit ownership workflow.
 - Every mutating reconciliation action remains subject to the controller's explicit authorization policy.
 - The node agent revalidates the controller fence and desired generation immediately before execution.
-- No remote registry, image replication, build provenance/signing, traffic switching, rollout promotion, rollback, or old-generation cleanup is included.
+- Node-side same-node generation promotion waits for an OCI healthcheck before retiring the previous generation; failed candidates are removed while the previous generation stays running. Traffic switching, operator-visible rollout history, post-promotion rollback, and volume-aware cross-node rollout are not included.
 - The API is currently a Python service interface; no public HTTP API, CLI, or dashboard workflow is included.
