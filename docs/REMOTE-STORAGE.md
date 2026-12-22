@@ -23,6 +23,7 @@ Remote storage operations use:
 ```http
 POST /v1/nodes/{node_id}/storage
 Authorization: Bearer <local-control-plane-token>
+Idempotency-Key: <unique-client-operation-key>
 Content-Type: application/json
 ```
 
@@ -42,7 +43,9 @@ Supported action payloads:
 {"action":"delete_backup","scope":"project-a","backup_id":"backup-id"}
 ```
 
-The response includes a `command_id`. Poll:
+The `Idempotency-Key` is required and must be reused for retries of the
+same logical operation. Use a new key for a distinct operation. The response
+includes a `command_id`. Poll:
 
 ```http
 GET /v1/nodes/{node_id}/storage/commands/{command_id}?scope=project-a
