@@ -111,6 +111,22 @@ class TestPKIBackupRestore(unittest.TestCase):
             )
         self.assertEqual(marker.read_text(encoding="utf-8"), "untouched")
 
+    def test_restore_rejects_symbolic_link_destination(self):
+        backup = create_ca_backup(
+            self.authority, passphrase=self.backup_passphrase
+        )
+        destination = self.root / "linked-destination"
+        destination.symlink_to(self.root / "not-created", target_is_directory=True)
+        with self.assertRaisesRegex(PKIBackupError, "symbolic link"):
+            restore_ca_backup(
+                backup,
+                str(destination),
+                backup_passphrase=self.backup_passphrase,
+                ca_passphrase=self.ca_passphrase,
+            )
+        self.assertTrue(destination.is_symlink())
+        self.assertFalse((self.root / "not-created").exists())
+
     def test_invalid_ca_passphrase_does_not_publish_partial_restore(self):
         backup = create_ca_backup(
             self.authority, passphrase=self.backup_passphrase
