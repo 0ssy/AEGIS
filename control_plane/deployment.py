@@ -74,7 +74,7 @@ class DeploymentRequest:
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy",
-            "working_directory", "network_mode", "ports", "secret_refs",
+            "working_directory", "network_mode", "ports", "secret_refs", "ephemeral_storage_mb",
         }
         config = dict(self.config)
         if not set(config).issubset(allowed):
@@ -94,6 +94,12 @@ class DeploymentRequest:
                 or config[key] < 1
             ):
                 raise ValueError(f"config.{key} must be a positive integer")
+        if "ephemeral_storage_mb" in config and (
+            not isinstance(config["ephemeral_storage_mb"], int)
+            or isinstance(config["ephemeral_storage_mb"], bool)
+            or config["ephemeral_storage_mb"] < 0
+        ):
+            raise ValueError("config.ephemeral_storage_mb must be a non-negative integer")
         if "restart_policy" in config and (
             not isinstance(config["restart_policy"], str)
             or config["restart_policy"] not in {"never", "on-failure", "always"}
@@ -180,6 +186,8 @@ class DeploymentRequest:
         }
         if normalized_secret_refs:
             normalized["secret_refs"] = normalized_secret_refs
+        if "ephemeral_storage_mb" in config:
+            normalized["ephemeral_storage_mb"] = config["ephemeral_storage_mb"]
         if "working_directory" in config:
             normalized["working_directory"] = config["working_directory"]
         object.__setattr__(self, "config", normalized)
@@ -371,6 +379,7 @@ class DeploymentService:
                 workload_id=placement_key,
                 cpu_cores=max(1, math.ceil(request.config.get("cpu_millis", 1000) / 1000)),
                 memory_mb=request.config.get("memory_mb", 512),
+                ephemeral_storage_mb=request.config.get("ephemeral_storage_mb", 0),
                 runtimes=("oci",),
             )
             try:
@@ -465,6 +474,7 @@ class DeploymentService:
             workload_id=workload_key,
             cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
             memory_mb=config.get("memory_mb", 512),
+            ephemeral_storage_mb=config.get("ephemeral_storage_mb", 0),
             runtimes=("oci",),
         )
         self._restore_placement_reservations()
