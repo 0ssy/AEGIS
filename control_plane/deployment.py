@@ -209,6 +209,7 @@ class DeploymentService:
         secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
         artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
         artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
+        artifact_distribution_available: Optional[Callable[[], bool]] = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -237,8 +238,11 @@ class DeploymentService:
             raise ValueError("artifact_exporter must be callable")
         if artifact_distributor is not None and not callable(artifact_distributor):
             raise ValueError("artifact_distributor must be callable")
+        if artifact_distribution_available is not None and not callable(artifact_distribution_available):
+            raise ValueError("artifact_distribution_available must be callable")
         self.artifact_exporter = artifact_exporter
         self.artifact_distributor = artifact_distributor
+        self.artifact_distribution_available = artifact_distribution_available
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -246,6 +250,10 @@ class DeploymentService:
         remote_target = request.node_id != self.local_node_id
         if remote_target and (
             self.artifact_exporter is None or self.artifact_distributor is None
+            or (
+                self.artifact_distribution_available is not None
+                and not self.artifact_distribution_available()
+            )
         ):
             raise DeploymentError(
                 "remote deployment requires configured OCI artifact export and trusted-node distribution"
