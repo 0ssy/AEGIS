@@ -25,6 +25,7 @@ class ZFSRunner:
         self.readonly = "on"
         self.mounted = "no"
         self.keystatus = "available"
+        self.fail_mount = False
 
     def __call__(self, command, **kwargs):
         self.calls.append((command, kwargs))
@@ -63,10 +64,18 @@ class ZFSRunner:
             if "keystatus" in remote:
                 return subprocess.CompletedProcess(command, 0, self.keystatus + "\n", "")
             if remote.startswith("zfs mount"):
+                if self.fail_mount:
+                    return subprocess.CompletedProcess(command, 1, "", "mount failed")
                 self.mounted = "yes"
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if remote.startswith("zfs unmount"):
+                self.mounted = "no"
                 return subprocess.CompletedProcess(command, 0, "", "")
             if remote.startswith("zfs set readonly=off"):
                 self.readonly = "off"
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if remote.startswith("zfs set readonly=on"):
+                self.readonly = "on"
                 return subprocess.CompletedProcess(command, 0, "", "")
             if remote.startswith("zfs receive") or remote.startswith("zfs set "):
                 return subprocess.CompletedProcess(command, 0, "", "")
@@ -160,6 +169,26 @@ class TestZFSBlockReplicationProvider(unittest.TestCase):
             for command, _ in self.runner.calls
         ))
 
+    def test_failed_destination_mount_rolls_back_to_read_only_standby(self):
+        checkpoint = self.provider.create_checkpoint(self.policy)
+        receipt = self.provider.replicate_checkpoint(self.policy, checkpoint)
+        stored = SimpleNamespace(
+            backup_id=checkpoint["snapshot_name"],
+            sha256=checkpoint["sha256"],
+            remote_reference=receipt["remote_reference"],
+        )
+        proof = FencingProof(
+            volume_id="volume", source_node_id="node-a", fencing_epoch=5,
+            issued_at=NOW.isoformat(),
+            expires_at=(NOW + timedelta(seconds=60)).isoformat(),
+            authority="test-fencer", signature="verified-by-coordinator",
+        )
+        self.runner.fail_mount = True
+        with self.assertRaisesRegex(VolumeReplicationError, "mount failed"):
+            self.provider.promote_replica(self.policy, stored, proof)
+        self.assertEqual(self.runner.readonly, "on")
+        self.assertEqual(self.runner.mounted, "no")
+
     def test_rejects_unencrypted_source_dataset(self):
         class UnencryptedRunner(ZFSRunner):
             def __call__(self, command, **kwargs):
@@ -235,6 +264,22 @@ class TestIPMIStonithFencer(unittest.TestCase):
         self.runner.allow_power_off = False
         with self.assertRaisesRegex(VolumeReplicationError, "did not confirm"):
             self.fencer(self.policy)
+
+    def test_expired_fencing_proof_is_rejected(self):
+        proof = self.fencer(self.policy)
+        late = IPMIStonithFencer(
+            source_bmc_by_node={
+                "node-a": {
+                    "host": "10.0.0.50",
+                    "username": "admin",
+                    "password_file": str(self.password),
+                }
+            },
+            signing_key_file=str(self.signing_key),
+            runner=self.runner,
+            clock=lambda: NOW + timedelta(seconds=61),
+        )
+        self.assertFalse(late.verify(proof))
 
     def test_rejects_tampered_or_expired_proofs(self):
         proof = self.fencer(self.policy)
