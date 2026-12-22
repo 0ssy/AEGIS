@@ -25,6 +25,7 @@ from .reconciliation_controller import (
 from .state import DesiredState, ResourceState
 from .state_store import SQLiteStateRepository, StateRevisionConflict
 from .placement import WorkloadSpec
+from .egress_proxy import ProjectEgressPolicy
 
 
 class DeploymentError(RuntimeError):
