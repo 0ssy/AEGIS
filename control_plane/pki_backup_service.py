@@ -146,8 +146,7 @@ class SFTPBackupDestination:
             + self._sftp_quote(backup_path.as_posix())
             + " "
             + self._sftp_quote(remote_path)
-            + "
-"
+            + "\\n"
         )
         target = f"{self.username}@{self.host}"
         try:
