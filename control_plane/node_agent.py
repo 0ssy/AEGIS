@@ -1050,6 +1050,8 @@ class DockerCLIAdapter:
                 if not isinstance(values, list) or len(values) != 1:
                     raise ValueError("unexpected image inspect result")
                 image = values[0]
+                if image.get("Id") != image_id:
+                    raise ValueError("inspected image identity differs from requested ID")
                 labels = (image.get("Config") or {}).get("Labels") or {}
                 if labels.get("io.aegis.managed") != "true":
                     continue
