@@ -14,6 +14,9 @@ from .certificate_renewal_transport import (
     CertificateRenewalResult, CertificateRenewalTransportError,
     NodeCertificateRenewalHTTPClient, NodeCertificateRenewalHTTPServer,
 )
+from .certificate_renewal_agent import (
+    NodeCertificateRenewalAgent, RenewalAgentError, RenewalAgentStatus,
+)
 from .local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
 from .secrets import (
     SecretMetadata, SecretNotFoundError, SecretStoreError,
@@ -105,6 +108,7 @@ __all__ = [
     "NodeEnrollmentHTTPServer", "NodeEnrollmentResult",
     "CertificateRenewalResult", "CertificateRenewalTransportError",
     "NodeCertificateRenewalHTTPClient", "NodeCertificateRenewalHTTPServer",
+    "NodeCertificateRenewalAgent", "RenewalAgentError", "RenewalAgentStatus",
     "APIError", "AegisHTTPAPI",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
     "DeploymentResult", "DeploymentService", "DeploymentStatus",

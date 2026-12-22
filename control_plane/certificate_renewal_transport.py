@@ -114,8 +114,11 @@ class NodeCertificateRenewalHTTPServer:
                     return
                 try:
                     body = json.loads(self.rfile.read(length))
-                    if not isinstance(body, dict) or set(body) != {"csr_pem"}:
-                        raise ValueError("request must contain csr_pem only")
+                    if not isinstance(body, dict) or not set(body).issubset({"csr_pem", "valid_days"}) or "csr_pem" not in body:
+                        raise ValueError("request must contain csr_pem and optional valid_days only")
+                    valid_days = body.get("valid_days", 30)
+                    if not isinstance(valid_days, int) or isinstance(valid_days, bool) or not 1 <= valid_days <= 90:
+                        raise ValueError("valid_days must be between 1 and 90")
                     csr_text = body["csr_pem"]
                     if not isinstance(csr_text, str) or not csr_text or len(csr_text.encode("utf-8")) > _MAX_CSR_BYTES:
                         raise ValueError("CSR is invalid")
@@ -125,7 +128,8 @@ class NodeCertificateRenewalHTTPServer:
                     peer_cert = x509.load_der_x509_certificate(peer_der)
                     peer_pem = peer_cert.public_bytes(serialization.Encoding.PEM)
                     replacement = outer.enrollment.renew_authenticated_certificate(
-                        node_id, csr_text.encode("ascii"), peer_pem
+                        node_id, csr_text.encode("ascii"), peer_pem,
+                        valid_days=valid_days,
                     )
                     self._json(200, {
                         "node_id": node_id,
@@ -199,16 +203,18 @@ class NodeCertificateRenewalHTTPClient:
             self.ca_certificate_pem
         )
 
-    def renew(self, node_id: str, csr_pem: bytes) -> CertificateRenewalResult:
+    def renew(self, node_id: str, csr_pem: bytes, *, valid_days: int = 30) -> CertificateRenewalResult:
         if not isinstance(node_id, str) or not _NODE_ID.fullmatch(node_id):
             raise ValueError("node_id is invalid")
         if not isinstance(csr_pem, bytes) or not csr_pem or len(csr_pem) > _MAX_CSR_BYTES:
             raise ValueError("CSR must be non-empty PEM bytes no larger than 64 KiB")
+        if not isinstance(valid_days, int) or isinstance(valid_days, bool) or not 1 <= valid_days <= 90:
+            raise ValueError("valid_days must be between 1 and 90")
         try:
             csr_text = csr_pem.decode("ascii")
         except UnicodeDecodeError as exc:
             raise ValueError("CSR must be ASCII PEM") from exc
-        body = json.dumps({"csr_pem": csr_text}, sort_keys=True).encode("utf-8")
+        body = json.dumps({"csr_pem": csr_text, "valid_days": valid_days}, sort_keys=True).encode("utf-8")
         request = Request(
             self.base_url + "/v1/renewals/" + quote(node_id, safe=""),
             data=body,
