@@ -296,7 +296,7 @@ class ZFSBlockReplicationProvider:
                 "snapshot_guid": checkpoint["snapshot_guid"],
                 "snapshot_name": checkpoint["snapshot_name"],
                 "remote_reference": (
-                    f"zfs://{self.remote_host}/{remote_dataset}@{checkpoint['snapshot_name']}"
+                    f"zfs://{self.remote_host}/{remote_dataset}@{checkpoint['snapshot_name']}?guid={checkpoint['snapshot_guid']}"
                 ),
             }
         finally:
