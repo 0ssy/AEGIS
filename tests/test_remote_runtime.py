@@ -64,6 +64,29 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
     @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
     @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_required_live_volume_encryption_is_wired_into_remote_runtime(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        verifier = type("Verifier", (), {"verify": lambda self, path: True})()
+        runtime = RemoteNodeAgentRuntime(
+            **self.config,
+            workload_runtime=Mock(),
+            require_encrypted_storage=True,
+            encryption_verifier=verifier,
+        )
+        try:
+            volume = runtime.volume_provider.provision(
+                "project-a", "remote-database", 1024 * 1024
+            )
+            self.assertTrue(volume.at_rest_encryption_enforced)
+        finally:
+            runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
     def test_composes_fenced_agent_and_mtls_transports(
         self, server_cls, ack_cls, heartbeat_cls, service_cls,
     ):
