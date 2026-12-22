@@ -386,6 +386,18 @@ The node-local persistent-storage foundation is now part of `main`:
   signed backups between two trusted online nodes. Repeated imports with
   identical content are idempotent, while conflicting content under the same
   backup ID is rejected.
+- An optional encrypted incremental ZFS provider now creates raw
+  `zfs send -w` full/incremental streams, transfers them over strict-host-key
+  SSH, verifies destination snapshot GUIDs, receives replicas read-only and
+  unmounted, and retains a bounded snapshot window while preserving the latest
+  common base. It can be wrapped by the application-quiescence adapter and is
+  wired through the local runtime's native replication-provider contract. See
+  [ZFS block replication](ZFS-BLOCK-REPLICATION.md). This is periodic
+  asynchronous block-level replication, not synchronous mirroring.
+- An optional IPMI STONITH provider now powers off the source through its
+  out-of-band BMC, confirms chassis power-off, and issues short-lived HMAC
+  fencing proofs that are revalidated against BMC state. The default runtime
+  does not configure it. See [IPMI STONITH fencing](IPMI-STONITH-FENCING.md).
 - PR #111 adds a durable volume-checkpoint replication coordinator, a
   `RemoteGatewayBackupReplicator` adapter for the existing signed mTLS archive
   transfer, recovery-point age checks, offline grace tracking, and
@@ -413,12 +425,20 @@ The node-local persistent-storage foundation is now part of `main`:
   verifier or an operator-supplied verifier. Snapshot archives and portable
   backups separately support optional AES-256-GCM encryption with durable
   rotation journals and runtime keyring injection (PR #74).
-- Continuous block-level replication remains unimplemented. PR #111 provides periodic verified checkpoint orchestration; the quiesced-checkpoint adapter coordinates application pause/flush and resume, and refuses to publish a checkpoint if resume fails. The built-in local filesystem provider still snapshots detached volumes only. A storage-native online snapshot provider and host-validated application adapter remain required for non-disruptive application-consistent checkpoints.
-- Production automatic failover remains disabled until a real source-fencing
-  provider (STONITH, storage reservation, or equivalent), cryptographic proof
-  verifier, and destination volume-promotion adapter are installed and
-  validated against split-brain and network-partition scenarios. The
-  coordinator fails closed without all three.
+- Synchronous block mirroring and zero-RPO replication are not implemented.
+  The optional ZFS provider performs periodic asynchronous raw incremental
+  block streams; its RPO is bounded by configured interval plus send/receive
+  time and failures. The built-in local filesystem provider still snapshots
+  detached volumes only. Production use of the ZFS provider requires real
+  encrypted-dataset, key-unlock, application-quiesce, and interrupted-stream
+  acceptance on both participating hosts.
+- Optional IPMI STONITH, HMAC proof verification, and ZFS destination
+  promotion adapters now exist and can be wired into the coordinator. They are
+  not configured by default. Production automatic failover remains disabled
+  until the operator validates out-of-band BMC power control, source boot-time
+  fencing/rejoin, destination key unlock, mount promotion, and split-brain and
+  network-partition scenarios on the actual hardware. The coordinator fails
+  closed unless all three adapters are configured and the proof is valid.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
@@ -509,3 +529,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added a formal Docker Engine runtime lifecycle conformance test and documented the supported engine contract, required inspect fields, optional host capabilities, and explicit non-support for untested OCI engines.
+
+
+- 2026-12-22: Added optional encrypted incremental ZFS raw send/receive replication with snapshot-GUID verification, read-only standby receive, bounded snapshot retention, and fenced promotion; added IPMI STONITH power-off and short-lived HMAC fencing proofs. These host adapters are opt-in and production failover remains gated on real BMC/ZFS/boot-fencing acceptance.
