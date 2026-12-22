@@ -236,8 +236,13 @@ class ZFSBlockReplicationProvider:
         try:
             with os.fdopen(descriptor, "wb") as stream:
                 self._local(send_args, stdout=stream)
-            digest = hashlib.sha256(stream_path.read_bytes()).hexdigest()
-            size = stream_path.stat().st_size
+            digest_state = hashlib.sha256()
+            size = 0
+            with stream_path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest_state.update(chunk)
+                    size += len(chunk)
+            digest = digest_state.hexdigest()
             if size < 1:
                 raise VolumeReplicationError("ZFS send produced an empty replication stream")
             return {
