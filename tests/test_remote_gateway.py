@@ -13,6 +13,7 @@ from control_plane.nodes import NodeCapabilities, NodeTrustState
 from control_plane.remote_gateway import (
     RemoteNodeEndpoint, RemoteTransportGateway,
 )
+from control_plane.pki import NodeCertificateAuthority, NodeEnrollmentService
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider
 
 
@@ -144,6 +145,48 @@ class TestRemoteTransportGateway(unittest.TestCase):
             )
         destination_client.push.assert_called_once()
         gateway.close()
+
+    def test_node_ca_crl_rotation_reloads_gateway_tls_listeners_and_unregisters(self):
+        from unittest.mock import Mock, patch
+
+        authority = NodeCertificateAuthority(
+            str(Path(self.temp.name) / "ca"),
+            passphrase=b"gateway-ca-passphrase-long",
+        )
+        enrollment = NodeEnrollmentService(
+            fleet=self.fleet,
+            authority=authority,
+            database_path=str(Path(self.temp.name) / "enrollment.sqlite"),
+        )
+        try:
+            with (
+                patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer") as ack_cls,
+                patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer") as heartbeat_cls,
+                patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer"),
+                patch("control_plane.remote_gateway.NodeCertificateRenewalHTTPServer") as renewal_cls,
+                patch("control_plane.remote_gateway.NodeCommandHTTPClient"),
+                patch("control_plane.remote_gateway.NodeArtifactHTTPClient"),
+            ):
+                gateway = self._gateway(enrollment_service=enrollment)
+                crl_path = str(authority.crl_path)
+                self.assertEqual(
+                    ack_cls.call_args.kwargs["client_crl"], crl_path
+                )
+                self.assertEqual(
+                    heartbeat_cls.call_args.kwargs["client_crl"], crl_path
+                )
+                authority.revoke(123456789, reason="gateway-reload-test")
+                ack_cls.return_value.reload_client_crl.assert_called_once_with(crl_path)
+                heartbeat_cls.return_value.reload_client_crl.assert_called_once_with(crl_path)
+                renewal_cls.return_value.reload_client_crl.assert_called_once_with(crl_path)
+                gateway.close()
+                authority.revoke(123456790, reason="after-gateway-close")
+                ack_cls.return_value.reload_client_crl.assert_called_once()
+                heartbeat_cls.return_value.reload_client_crl.assert_called_once()
+                renewal_cls.return_value.reload_client_crl.assert_called_once()
+        finally:
+            enrollment.close()
+            authority.close()
 
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
