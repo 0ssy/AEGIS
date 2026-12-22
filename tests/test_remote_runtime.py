@@ -109,7 +109,7 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             on_error=lambda component, exc: errors.append((component, str(exc))),
         )
         try:
-            runtime.agent_service.tick()
+            runtime._send_heartbeat(runtime.agent.build_heartbeat())
             heartbeat_cls.return_value.send.assert_called_once()
             self.assertEqual(errors, [])
             self.assertEqual(runtime.fence_store.current(), ("controller-1", 7))
