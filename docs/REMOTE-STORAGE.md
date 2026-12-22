@@ -52,10 +52,11 @@ GET /v1/nodes/{node_id}/storage/commands/{command_id}?scope=project-a
 Authorization: Bearer <local-control-plane-token>
 ```
 
-Before terminal acknowledgement, the response reports outbox delivery state.
+Before terminal acknowledgement, the response reports outbox delivery state
+and whether an error occurred without returning raw internal error strings.
 After acknowledgement, it returns the terminal node status and structured
-result. Node-local filesystem paths are deliberately omitted from all remote
-responses.
+result. Node-local filesystem paths and provider/subprocess error details are
+deliberately omitted from all remote responses.
 
 ## Safety properties
 
