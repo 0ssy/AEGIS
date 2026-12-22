@@ -30,7 +30,7 @@ from .agent_commands import (
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .artifact_transfer import ArtifactTransferEnvelope, ArtifactTransferError
-from .backup_crypto import BackupEncryptionError
+from .backup_crypto import BackupEncryptionError, encrypted_backup_key_id
 from .backup_transfer import (
     BackupExportRequest, BackupImportRequest, BackupExportSigner, BackupTransferError,
 )
@@ -1675,6 +1675,10 @@ class NodeCommandHTTPServer:
                 os.fsync(output.fileno())
             if not hmac.compare_digest(hasher.hexdigest(), digest):
                 raise BackupTransferError("backup import SHA-256 does not match signed metadata")
+            if encrypted_backup_key_id(temporary) != encryption_key_id:
+                raise BackupTransferError(
+                    "backup import encryption key ID does not match the archive"
+                )
 
             existing = next((
                 item for item in self.backup_provider.list_backups(scope)
