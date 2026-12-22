@@ -8,10 +8,13 @@ import hashlib
 import hmac
 import json
 import math
+import os
+import re
 import secrets
 import socket
 import ssl
 import sqlite3
+import tempfile
 import threading
 import uuid
 from typing import Any, Callable, Mapping, Optional
@@ -27,9 +30,11 @@ from .agent_commands import (
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .artifact_transfer import ArtifactTransferEnvelope, ArtifactTransferError
+from .backup_crypto import BackupEncryptionError
 from .backup_transfer import (
-    BackupExportRequest, BackupExportSigner, BackupTransferError,
+    BackupExportRequest, BackupImportRequest, BackupExportSigner, BackupTransferError,
 )
+from .storage import StorageError, VolumeConflictError
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
 
@@ -1273,6 +1278,9 @@ class NodeCommandHTTPServer:
                 self.send_error(404)
 
             def do_POST(self):
+                if self.path == "/v1/backups/import":
+                    outer._handle_backup_import(self)
+                    return
                 if self.path == "/v1/artifacts":
                     outer._handle_artifact(self)
                     return
@@ -1536,6 +1544,214 @@ class NodeCommandHTTPServer:
             self._json_error(handler, 400, str(exc))
         except Exception:
             self._json_error(handler, 500, "internal backup export error")
+
+    def _handle_backup_import(self, handler: BaseHTTPRequestHandler) -> None:
+        handler.connection.settimeout(self.artifact_timeout_seconds)
+        if self.backup_provider is None or self.node_credential is None:
+            handler.send_error(404)
+            return
+        if handler.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/octet-stream":
+            handler.send_error(415)
+            return
+        try:
+            content_length = int(handler.headers.get("Content-Length", "0"))
+        except ValueError:
+            handler.send_error(400)
+            return
+        if content_length < 1 or content_length > self.max_backup_bytes:
+            handler.send_error(413 if content_length > self.max_backup_bytes else 400)
+            return
+        temporary = None
+        try:
+            values = {
+                "controller_id": handler.headers.get("X-AEGIS-Controller"),
+                "key_id": handler.headers.get("X-AEGIS-Key-ID"),
+                "nonce": handler.headers.get("X-AEGIS-Nonce"),
+                "message_id": handler.headers.get("X-AEGIS-Message-ID"),
+                "sequence": handler.headers.get("X-AEGIS-Sequence"),
+                "issued_at": handler.headers.get("X-AEGIS-Issued-At"),
+                "deadline": handler.headers.get("X-AEGIS-Deadline"),
+                "signature": handler.headers.get("X-AEGIS-Signature"),
+                "backup_id": handler.headers.get("X-AEGIS-Backup-ID"),
+                "scope": handler.headers.get("X-AEGIS-Scope"),
+                "archive_sha256": handler.headers.get("X-AEGIS-SHA256"),
+                "size_bytes": handler.headers.get("X-AEGIS-Size"),
+            }
+            if any(not isinstance(value, str) or not value.strip() for value in values.values()):
+                raise ValueError("backup import authentication and metadata headers are incomplete")
+            backup_id = values["backup_id"]
+            scope = values["scope"]
+            digest = values["archive_sha256"]
+            if (
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", backup_id)
+                or len(scope) > 256
+                or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            ):
+                raise ValueError("backup import ID, scope, or SHA-256 is invalid")
+            try:
+                sequence = int(values["sequence"])
+                size_bytes = int(values["size_bytes"])
+            except ValueError as exc:
+                raise ValueError("backup import sequence and size must be integers") from exc
+            if size_bytes != content_length or size_bytes > self.max_backup_bytes:
+                raise ValueError("backup import size does not match Content-Length")
+            encryption_key_id = handler.headers.get("X-AEGIS-Encryption-Key-ID") or None
+            if encryption_key_id is not None and (
+                not encryption_key_id.strip() or len(encryption_key_id) > 128
+            ):
+                raise ValueError("backup encryption key ID is invalid")
+            request = BackupImportRequest(
+                node_id=self.receiver.node_id,
+                controller_id=values["controller_id"],
+                backup_id=backup_id,
+                scope=scope,
+                archive_sha256=digest,
+                size_bytes=size_bytes,
+                encryption_key_id=encryption_key_id,
+                key_id=values["key_id"],
+                nonce=values["nonce"],
+                message_id=values["message_id"],
+                sequence=sequence,
+                issued_at=values["issued_at"],
+                deadline=values["deadline"],
+                signature=values["signature"],
+            )
+            self._verify_peer_identity(handler, "controller", request.controller_id)
+            now = datetime.now(timezone.utc)
+            try:
+                issued_at = datetime.fromisoformat(request.issued_at)
+                deadline = datetime.fromisoformat(request.deadline)
+            except ValueError as exc:
+                raise ValueError("backup import timestamps are invalid") from exc
+            if (
+                issued_at.tzinfo is None or deadline.tzinfo is None
+                or issued_at.astimezone(timezone.utc) > now + timedelta(seconds=30)
+                or deadline.astimezone(timezone.utc) <= now
+                or deadline.astimezone(timezone.utc) <= issued_at.astimezone(timezone.utc)
+                or (deadline - issued_at).total_seconds() > 60
+            ):
+                raise PermissionError("backup import request is expired or outside its time window")
+            try:
+                credential = self.receiver.credentials.get(
+                    request.controller_id, request.key_id
+                )
+            except KeyError as exc:
+                raise PermissionError("backup import controller credential is unavailable") from exc
+            if (
+                credential.node_id != request.controller_id or credential.revoked
+                or (credential.expires_at and (
+                    datetime.fromisoformat(credential.expires_at).tzinfo is None
+                    or datetime.fromisoformat(credential.expires_at).astimezone(timezone.utc) <= now
+                ))
+            ):
+                raise PermissionError("backup import controller credential is invalid or expired")
+            if not self.backup_signer.verify_import_request(request, credential):
+                raise PermissionError("backup import request signature is invalid")
+            try:
+                self.receiver.replay_guard.accept(
+                    request.controller_id, request.nonce,
+                    expires_at=deadline.astimezone(timezone.utc),
+                    now=now, message_id=request.message_id, sequence=request.sequence,
+                )
+            except ValueError as exc:
+                raise PermissionError("backup import replay was rejected") from exc
+
+            fd, name = tempfile.mkstemp(
+                prefix=".remote-backup-import-", suffix=".tar",
+                dir=self.backup_provider.imports_dir,
+            )
+            temporary = Path(name)
+            hasher = hashlib.sha256()
+            remaining = size_bytes
+            with os.fdopen(fd, "wb") as output:
+                while remaining:
+                    chunk = handler.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise BackupTransferError("backup import stream ended before Content-Length")
+                    output.write(chunk)
+                    hasher.update(chunk)
+                    remaining -= len(chunk)
+                output.flush()
+                os.fsync(output.fileno())
+            if not hmac.compare_digest(hasher.hexdigest(), digest):
+                raise BackupTransferError("backup import SHA-256 does not match signed metadata")
+
+            existing = next((
+                item for item in self.backup_provider.list_backups(scope)
+                if item.backup_id == backup_id
+            ), None)
+            duplicate = existing is not None
+            if existing is not None:
+                if (
+                    existing.sha256 != digest or existing.size_bytes != size_bytes
+                    or existing.encryption_key_id != encryption_key_id
+                ):
+                    raise VolumeConflictError(
+                        "destination backup ID already exists with different archive content"
+                    )
+                imported = existing
+            else:
+                imported = self.backup_provider.import_backup(
+                    str(temporary), backup_id,
+                    expected_sha256=digest, scope=scope,
+                )
+            if (
+                imported.sha256 != digest or imported.size_bytes != size_bytes
+                or imported.encryption_key_id != encryption_key_id
+            ):
+                raise BackupTransferError("imported backup metadata does not match the signed request")
+
+            node_credential = self.node_credential
+            if (
+                node_credential.node_id != self.receiver.node_id or node_credential.revoked
+                or (node_credential.expires_at and (
+                    datetime.fromisoformat(node_credential.expires_at).tzinfo is None
+                    or datetime.fromisoformat(node_credential.expires_at).astimezone(timezone.utc) <= now
+                ))
+            ):
+                raise PermissionError("destination node signing credential is invalid or expired")
+            signature = self.backup_signer.sign_response(
+                node_id=self.receiver.node_id,
+                backup_id=backup_id,
+                scope=scope,
+                archive_sha256=digest,
+                size_bytes=size_bytes,
+                encryption_key_id=encryption_key_id,
+                request_message_id=request.message_id,
+                credential=node_credential,
+            )
+            payload = {
+                "node_id": self.receiver.node_id,
+                "backup_id": backup_id,
+                "scope": scope,
+                "archive_sha256": digest,
+                "size_bytes": size_bytes,
+                "encryption_key_id": encryption_key_id,
+                "key_id": node_credential.key_id,
+                "request_message_id": request.message_id,
+                "signature": signature,
+                "duplicate": duplicate,
+            }
+            encoded = json.dumps(payload, sort_keys=True).encode()
+            handler.send_response(200 if duplicate else 201)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Content-Length", str(len(encoded)))
+            handler.send_header("Cache-Control", "no-store")
+            handler.end_headers()
+            handler.wfile.write(encoded)
+        except PermissionError as exc:
+            self._json_error(handler, 403, str(exc))
+        except VolumeConflictError as exc:
+            self._json_error(handler, 409, str(exc))
+        except (BackupTransferError, BackupEncryptionError, StorageError) as exc:
+            self._json_error(handler, 422, str(exc))
+        except (ValueError, KeyError, TypeError) as exc:
+            self._json_error(handler, 400, str(exc))
+        except Exception:
+            self._json_error(handler, 500, "internal backup import error")
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     @staticmethod
     def _json_error(handler: BaseHTTPRequestHandler, status: int, message: str) -> None:
