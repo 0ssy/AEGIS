@@ -92,6 +92,17 @@ class ControllerSecurityStateBackupTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(PermissionError, "already consumed"):
                 restored_enrollment.enroll("worker-a", token, csr)
+            # The restored enrollment database may live alongside the CA
+            # files; the next scheduled backup must remain possible.
+            restored_scheduler = PKIBackupScheduler(
+                restored_authority,
+                backup_directory=str(self.root / "restored-backups"),
+                ca_passphrase_provider=lambda: self.ca_passphrase,
+                backup_passphrase_provider=lambda: self.backup_passphrase,
+                enrollment_service=restored_enrollment,
+            )
+            second_backup = restored_scheduler.run_once()
+            self.assertTrue(second_backup.backup_path.is_file())
         finally:
             restored_enrollment.close()
             restored_authority.close()
