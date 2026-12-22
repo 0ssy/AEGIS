@@ -119,6 +119,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
 
     def test_runtime_starts_api_and_acquires_controller_lease(self):
         self.runtime.start()
+        self.assertIn("aegis-build-recovery", {thread.name for thread in self.runtime._threads})
         self.assertEqual(self.runtime.address[0],"127.0.0.1")
         lease=self.runtime.reconciliation_service.current_lease()
         self.assertEqual(lease[0],self.runtime.controller_id)
