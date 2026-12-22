@@ -1,4 +1,4 @@
-# Encrypted AEGIS volume backups and key rotation
+# Encrypted AEGIS snapshots, backups, and key rotation
 
 ## Security model
 
@@ -8,8 +8,9 @@ archives are not loaded into memory. The authenticated header includes the
 format version and key identifier. The GCM authentication tag protects both
 header metadata and ciphertext.
 
-The backup record stores the encryption key identifier, ciphertext byte size,
-and ciphertext SHA-256. The checksum detects transfer/storage corruption; GCM
+Snapshot and backup records store the encryption key identifier, ciphertext
+byte size, and ciphertext SHA-256. Snapshot tar archives and portable backup
+archives are encrypted at rest whenever the storage keyring is configured. The checksum detects transfer/storage corruption; GCM
 authentication detects tampering and wrong keys. Neither checksum nor key ID
 is a substitute for the authentication tag.
 
@@ -35,11 +36,35 @@ provider = LocalFilesystemVolumeProvider(
 )
 ```
 
-Supply exactly 32 bytes per key and a safe 1–64 character key ID. New backups
-are encrypted automatically when a keyring is configured. The default
-configuration remains backward-compatible and writes plaintext backups.
-When encryption is enabled, imports of plaintext backups are rejected.
-Encrypted backup import and restore require the matching key in the keyring.
+Supply exactly 32 bytes per key and a safe 1–64 character key ID. New snapshots and backups are encrypted automatically when a keyring is
+configured. The default configuration remains backward-compatible and writes
+plaintext archives. When encryption is enabled, plaintext backup imports and
+plaintext snapshot restores are rejected. Encrypted snapshot restore, backup
+import, and backup restore require the matching key in the keyring.
+
+Both runtime compositions accept the same operator-managed key material:
+`LocalControlPlaneRuntime(..., storage_keyring=..., active_storage_key_id=...)`
+and `RemoteNodeAgentRuntime(..., storage_keyring=...,
+active_storage_key_id=...)`. Do not configure these options together with an
+already-injected `volume_provider`; configure the provider itself instead.
+
+## Rotate snapshot keys
+
+Snapshots use the same keyring but have their own durable rotation journal.
+After adding the new key to the keyring, call:
+
+```python
+rotated_snapshots = provider.rotate_snapshot_encryption_key(
+    "backup-2027-01",
+    bytes.fromhex("REPLACE_WITH_64_HEX_CHARACTERS"),
+)
+```
+
+This encrypts legacy plaintext snapshots and re-encrypts retained encrypted
+snapshots. Recovery completes a journaled replacement before snapshot
+operations are served. Backup and snapshot rotation are separate operations;
+rotate both before retiring an old key. Legacy plaintext snapshots are not
+silently restored by a provider configured for encryption.
 
 ## Rotate a key
 
@@ -53,7 +78,7 @@ rotated_count = provider.rotate_backup_encryption_key(
 ```
 
 The operation re-encrypts all retained backups and makes the new key active
-for future backups. Keep old keys available until every backup encrypted with
+for future backups and snapshots. Keep old keys available until every backup encrypted with
 them has been successfully rotated and independently verified. The provider
 uses a durable per-backup journal: on restart, an interrupted rotation is
 completed before backup operations are served. The journal records only
@@ -88,6 +113,12 @@ python -m unittest discover -v
 ```
 
 The automated tests cover encryption/decryption, authentication failure,
-missing keys, maximum plaintext size, encrypted backup creation, cross-node
-import/restore, plaintext downgrade rejection, key rotation, and journal
-recovery after an interrupted file replacement.
+missing keys, maximum plaintext size, encrypted snapshot and backup creation,
+snapshot and backup restore, cross-node import/restore, plaintext downgrade
+rejection, key rotation, interrupted-rotation recovery, and keyring injection
+into both local and remote runtime compositions.
+
+Live volume files are not transparently encrypted by this feature. They still
+require host-level disk encryption or a separately configured encrypted
+filesystem. Do not describe snapshot/backup encryption as live-volume
+encryption.
