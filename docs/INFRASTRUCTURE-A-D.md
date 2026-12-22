@@ -65,13 +65,21 @@ developer workflows are deliberately outside this effort.
   The gateway registers with the CA and reloads all three listeners after
   every CRL publication, including out-of-band revocation. A live peer
   verifier rejects revoked serials even if a TLS context reload fails.
-- Encrypted CA backup/restore plus scheduled local backup automation
-  (systemd timer and Windows Scheduled Task), process-safe overlap prevention,
-  restore-before-publish verification, local retention, and optional OpenSSH
-  SFTP replication with strict host-key checking and remote SHA-256 verification
-  (PR #91). Failed remote replication preserves the verified local backup and
-  does not prune previous history. The exact-head suite passed 665 tests. See
+- Encrypted CA-only backup format v1 and full controller security-state
+  backup format v2, including the CA key/certificate/CRL/revocations and the
+  separate NodeEnrollmentService bootstrap-token database (PR #95). Version 2
+  takes coordinated enrollment-then-CA locks, uses SQLite online snapshots,
+  verifies both restored databases before publishing, and preserves token
+  consumption/replay state across recovery. The CLI explicitly reports whether
+  enrollment state was included; systemd and Windows scheduling can include the
+  active enrollment database. Exact-head CI passed 673 tests. See
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- Scheduled local backup automation (systemd timer and Windows Scheduled Task),
+  process-safe overlap prevention, restore-before-publish verification, local
+  retention, and optional OpenSSH SFTP replication with strict host-key
+  checking and remote SHA-256 verification (PR #91). Failed remote replication
+  preserves the verified local backup and does not prune previous history.
+  Exact-head CI passed 665 tests.
 - Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
   two-node renewal, durable revocation, CA/enrollment database recovery, and
   controller renewal-listener restart. PR #88 exercises the real supervised
@@ -115,14 +123,14 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Full controller security-state recovery remains open because the
-  `NodeEnrollmentService` bootstrap-token database is not yet included in the
-  scheduled backup bundle. Implement a consistent encrypted backup/restore of
-  that database with the CA state, then test token replay prevention and full
-  controller disaster recovery. Remote-destination retention and periodic
-  off-host restore drills also remain operator-managed; CA key rotation and
-  multi-CA migration are separate release gates. See
-  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- The fleet registry and controller desired-state/scheduler databases
+  are not yet included in the encrypted PKI backup bundle. Full controller
+  disaster recovery must back up and restore those stores with explicit
+  consistency/fencing semantics, then prove recovery of trusted-node state,
+  desired workloads, command outbox/inbox state, and controller epochs.
+  Remote-destination retention and periodic off-host restore drills remain
+  operator-managed; CA key rotation and multi-CA migration are separate release
+  gates. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -339,7 +347,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; exact-head CI passed 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
@@ -355,7 +363,7 @@ Docker-daemon acceptance remains a separate operator validation.
   seven focused backup/recovery tests. Remaining A–D release gates are tracked
   above: automated PKI renewal/reload and controller recovery, complete
   readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, non-XFS/inode quotas, actual LUKS host boot/unlock/
+  managed ingress/policy, non-XFS quotas and live XFS inode acceptance, actual LUKS host boot/unlock/
   recovery acceptance, continuous live-volume replication and automatic
   failover, application-consistent online snapshots, remote mTLS volume
   management, and live Docker storage validation. PR #71 adds optional
