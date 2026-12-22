@@ -786,6 +786,28 @@ class LocalFilesystemVolumeProvider:
                 row["sha256"], row["created_at"],
             )
 
+    def list_backups(
+        self, scope: str, volume_id: Optional[str] = None
+    ) -> tuple[BackupRecord, ...]:
+        scope = self._scope(scope)
+        with self._lock:
+            self._ensure_open()
+            if volume_id is None:
+                rows = self.connection.execute(
+                    "SELECT backup_id FROM backups WHERE scope=? ORDER BY created_at DESC",
+                    (scope,),
+                ).fetchall()
+            else:
+                volume_id = self._component(volume_id, "volume_id")
+                rows = self.connection.execute(
+                    """
+                    SELECT backup_id FROM backups
+                    WHERE scope=? AND volume_id=? ORDER BY created_at DESC
+                    """,
+                    (scope, volume_id),
+                ).fetchall()
+            return tuple(self.get_backup(row["backup_id"]) for row in rows)
+
     def import_backup(
         self,
         source_path: str,
