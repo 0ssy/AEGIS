@@ -216,6 +216,7 @@ class NodeBackupHTTPClient:
         if destination.exists() or destination.is_symlink():
             raise BackupTransferError("backup export destination already exists")
         descriptor = None
+        created_destination = False
         try:
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
@@ -267,6 +268,7 @@ class NodeBackupHTTPClient:
                 raise BackupTransferError("remote backup response signature is invalid")
             destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created_destination = True
             hasher = hashlib.sha256()
             remaining = size
             with os.fdopen(descriptor, "wb") as output:
@@ -286,7 +288,8 @@ class NodeBackupHTTPClient:
                 node_id, backup_id, scope, digest, size, encryption_key_id
             )
         except Exception:
-            destination.unlink(missing_ok=True)
+            if created_destination:
+                destination.unlink(missing_ok=True)
             raise
         finally:
             if descriptor is not None:
