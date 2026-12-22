@@ -50,7 +50,9 @@ class RemoteNodeAgentRuntime:
         controller_secret: bytes,
         node_key_id: str,
         node_secret: bytes,
-        control_plane_url: str,
+        control_plane_url: Optional[str] = None,
+        acknowledgement_url: Optional[str] = None,
+        heartbeat_url: Optional[str] = None,
         control_plane_ca: str,
         node_client_cert: str,
         node_client_key: str,
@@ -71,7 +73,6 @@ class RemoteNodeAgentRuntime:
             "controller_id": controller_id,
             "controller_key_id": controller_key_id,
             "node_key_id": node_key_id,
-            "control_plane_url": control_plane_url,
             "control_plane_ca": control_plane_ca,
             "node_client_cert": node_client_cert,
             "node_client_key": node_client_key,
@@ -82,6 +83,13 @@ class RemoteNodeAgentRuntime:
         }
         if any(not isinstance(value, str) or not value.strip() for value in required.values()):
             raise ValueError("all remote-node identity, endpoint, and certificate fields are required")
+        acknowledgement_url = acknowledgement_url or control_plane_url
+        heartbeat_url = heartbeat_url or control_plane_url
+        if (
+            not isinstance(acknowledgement_url, str) or not acknowledgement_url.startswith("https://")
+            or not isinstance(heartbeat_url, str) or not heartbeat_url.startswith("https://")
+        ):
+            raise ValueError("acknowledgement_url and heartbeat_url must use HTTPS")
         if not isinstance(controller_secret, bytes) or not controller_secret:
             raise ValueError("controller_secret must be non-empty bytes")
         if not isinstance(node_secret, bytes) or not node_secret:
@@ -140,7 +148,7 @@ class RemoteNodeAgentRuntime:
             node_id, node_key_id, node_secret
         )
         self.acknowledgement_client = NodeAcknowledgementHTTPClient(
-            control_plane_url,
+            acknowledgement_url,
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,
@@ -148,7 +156,7 @@ class RemoteNodeAgentRuntime:
             sequence_store=self.sequence_store,
         )
         self.heartbeat_client = NodeHeartbeatHTTPClient(
-            control_plane_url,
+            heartbeat_url,
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,

@@ -29,7 +29,7 @@ RemoteNodeAgentRuntime requires:
 - Stable node ID and data directory.
 - Controller ID, key ID, and HMAC secret for inbound command verification.
 - Node key ID and HMAC secret for outbound heartbeat and acknowledgement signing.
-- Control-plane HTTPS base URL and CA certificate.
+- Control-plane acknowledgement and heartbeat HTTPS URLs and CA certificate. They may be separate listener addresses/ports.
 - Node client certificate/key for outbound mTLS.
 - Node server certificate/key and controller client CA for inbound mTLS.
 - A reachable Docker-compatible OCI daemon.

@@ -1,0 +1,127 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from control_plane.fleet import NodeFleet
+from control_plane.node_store import NodeStateStore
+from control_plane.nodes import NodeCapabilities, NodeTrustState
+from control_plane.remote_gateway import (
+    RemoteNodeEndpoint, RemoteTransportGateway,
+)
+from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider
+
+
+class TestRemoteTransportGateway(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.data_dir = str(Path(self.temp.name) / "gateway")
+        self.node_secret = b"remote-node-secret"
+        self.controller_secret = b"controller-secret"
+        self.credentials = InMemoryCredentialProvider()
+        self.credentials.put(AgentCredential("node-a", "node-key", self.node_secret))
+        self.fleet = NodeFleet(NodeStateStore(Path(self.temp.name) / "nodes.json"))
+        self.fleet.register(
+            node_id="node-a",
+            credential_secret=self.node_secret,
+            capabilities=NodeCapabilities(
+                operating_system="linux", cpu_cores=4, memory_mb=4096,
+                disk_gb=80, runtimes=("oci",),
+            ),
+        )
+        self.controller_credential = AgentCredential(
+            "controller-a", "controller-key", self.controller_secret
+        )
+        self.endpoint = RemoteNodeEndpoint(
+            "node-a", "https://worker-a.example:9443", "/certs/worker-a-ca.pem"
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _gateway(self, local_inbox_for_node=None):
+        return RemoteTransportGateway(
+            repository=object(),
+            fleet=self.fleet,
+            credentials=self.credentials,
+            controller_credential=self.controller_credential,
+            controller_lease=lambda: (
+                "controller-a", 3, "2026-12-22T12:00:00+00:00"
+            ),
+            data_dir=self.data_dir,
+            server_cert="/certs/control-plane.pem",
+            server_key="/certs/control-plane.key",
+            node_client_ca="/certs/node-ca.pem",
+            controller_client_cert="/certs/controller-client.pem",
+            controller_client_key="/certs/controller-client.key",
+            remote_nodes=(self.endpoint,),
+            local_inbox_for_node=local_inbox_for_node,
+            acknowledgement_host="0.0.0.0",
+            acknowledgement_port=9444,
+            heartbeat_host="0.0.0.0",
+            heartbeat_port=9445,
+        )
+
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_routes_only_approved_remote_nodes_and_local_fallback(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+    ):
+        self.fleet.approve("node-a")
+        local = object()
+        gateway = self._gateway(
+            local_inbox_for_node=lambda node_id: local if node_id == "local-a" else None
+        )
+        remote = gateway.inbox_for_node("node-a")
+        self.assertEqual(remote.node_id, "node-a")
+        self.assertIs(gateway.inbox_for_node("local-a"), local)
+        with self.assertRaises(KeyError):
+            gateway.inbox_for_node("unknown")
+        command_client_cls.assert_called_once_with(
+            self.endpoint.base_url,
+            server_ca=self.endpoint.server_ca,
+            client_cert="/certs/controller-client.pem",
+            client_key="/certs/controller-client.key",
+        )
+        gateway.close()
+
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_pending_remote_node_cannot_receive_commands(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+    ):
+        gateway = self._gateway()
+        self.assertEqual(
+            self.fleet.get("node-a").trust_state, NodeTrustState.PENDING
+        )
+        with self.assertRaises(PermissionError):
+            gateway.inbox_for_node("node-a")
+        gateway.close()
+
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_gateway_start_and_close_are_idempotent(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+    ):
+        ack_server = ack_server_cls.return_value
+        heartbeat_server = heartbeat_server_cls.return_value
+        gateway = self._gateway()
+        gateway.start()
+        gateway.start()
+        gateway.close()
+        gateway.close()
+        ack_server.shutdown.assert_called_once()
+        heartbeat_server.shutdown.assert_called_once()
+
+    def test_endpoint_rejects_plaintext_and_missing_identity(self):
+        with self.assertRaises(ValueError):
+            RemoteNodeEndpoint("node-a", "http://worker-a:9443", "/ca.pem")
+        with self.assertRaises(ValueError):
+            RemoteNodeEndpoint("", "https://worker-a:9443", "/ca.pem")
+
+
+if __name__ == "__main__":
+    unittest.main()

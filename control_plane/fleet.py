@@ -15,7 +15,7 @@ from typing import Any
 
 from .node_store import NodeStateStore, PersistentNodeRegistry
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeTrustState
-from .remote_agent_transport import SignedHeartbeatEnvelope
+from .remote_agent_transport import SignedAcknowledgementEnvelope, SignedHeartbeatEnvelope
 from .secure_transport import CredentialProvider
 
 
@@ -95,6 +95,25 @@ class NodeFleet:
             receipt = receiver.receive(envelope)
             self._registry.heartbeat(node_id, identity_fingerprint=fingerprint)
             return receipt
+
+
+    def receive_acknowledgement(
+        self, envelope: SignedAcknowledgementEnvelope, *,
+        credentials: CredentialProvider, receiver: Any,
+    ):
+        """Accept terminal execution evidence only from a trusted live node."""
+        node_id = envelope.acknowledgement.node_id
+        credential = credentials.get(node_id, envelope.key_id)
+        if credential.node_id != node_id:
+            raise PermissionError("acknowledgement credential identity mismatch")
+        fingerprint = self.credential_fingerprint(credential.secret)
+        with self._lock:
+            record = self._registry.get(node_id)
+            if record.trust_state != NodeTrustState.TRUSTED:
+                raise PermissionError("node is not trusted by the AEGIS fleet")
+            if record.identity_fingerprint != fingerprint:
+                raise PermissionError("node credential fingerprint does not match registration")
+            return receiver.receive(envelope)
 
     def mark_stale_offline(
         self, *, timeout_seconds: float, now: datetime | None = None,
@@ -184,3 +203,19 @@ class NodeFleetMonitor:
         while not stop_event.is_set():
             self.run_once()
             stop_event.wait(self.interval_seconds)
+
+
+class FleetAcknowledgementReceiver:
+    """Adapter for mTLS acknowledgement HTTP with fleet trust enforcement."""
+
+    def __init__(
+        self, *, fleet: NodeFleet, credentials: CredentialProvider, receiver: Any,
+    ):
+        self.fleet = fleet
+        self.credentials = credentials
+        self.receiver = receiver
+
+    def receive(self, envelope: SignedAcknowledgementEnvelope):
+        return self.fleet.receive_acknowledgement(
+            envelope, credentials=self.credentials, receiver=self.receiver,
+        )
