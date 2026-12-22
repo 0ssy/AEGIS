@@ -6,6 +6,10 @@ from .deployment import (
     DeploymentResult, DeploymentService, DeploymentStatus,
 )
 from .http_api import APIError, AegisHTTPAPI
+from .enrollment_transport import (
+    NodeEnrollmentError, NodeEnrollmentHTTPClient, NodeEnrollmentHTTPServer,
+    NodeEnrollmentResult,
+)
 from .local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
 from .secrets import (
     SecretMetadata, SecretNotFoundError, SecretStoreError,
@@ -76,6 +80,8 @@ __all__ = [
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
     "LocalControlPlaneRuntime", "LocalRuntimeError",
+    "NodeEnrollmentError", "NodeEnrollmentHTTPClient",
+    "NodeEnrollmentHTTPServer", "NodeEnrollmentResult",
     "APIError", "AegisHTTPAPI",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
     "DeploymentResult", "DeploymentService", "DeploymentStatus",
