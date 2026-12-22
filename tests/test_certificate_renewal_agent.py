@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from cryptography import x509
 from types import SimpleNamespace
 
 from control_plane.certificate_renewal_agent import (
