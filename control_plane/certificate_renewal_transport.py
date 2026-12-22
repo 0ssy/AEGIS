@@ -25,6 +25,25 @@ from cryptography.x509 import SubjectAlternativeName, UniformResourceIdentifier
 from .pki import NodeEnrollmentService, NodeCertificateAuthority, PKIError
 
 
+class ReloadableTLSHTTPServer(ThreadingHTTPServer):
+    """Apply the current TLS context to each newly accepted connection."""
+
+    def __init__(self, server_address, request_handler, *, tls_context):
+        self.tls_context = tls_context
+        super().__init__(server_address, request_handler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        try:
+            request = self.tls_context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+        except Exception:
+            request.close()
+            raise
+        return request, client_address
+
+
 _NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _MAX_CSR_BYTES = 64 * 1024
 
@@ -159,10 +178,10 @@ class NodeCertificateRenewalHTTPServer:
                 return
 
         self.max_body_bytes = max_body_bytes
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = False
         self.server.block_on_close = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
@@ -188,7 +207,7 @@ class NodeCertificateRenewalHTTPServer:
         if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
             context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         context.verify_mode = ssl.CERT_REQUIRED
-        self.server.socket.context = context
+        self.server.tls_context = context
         self._tls_context = context
         self._client_crl = crl_path
 
