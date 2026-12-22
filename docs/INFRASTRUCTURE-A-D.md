@@ -69,6 +69,11 @@ developer workflows are deliberately outside this effort.
   node restarts with its durable inbox/fence state, rejects a replay without a
   second execution, renews to a higher controller epoch, and rejects an old
   controller-epoch command.
+- A live-node heartbeat partition test uses a transparent TCP fault proxy while
+  leaving the isolated node process and command endpoint alive. It verifies
+  offline detection, peer continuity, heartbeat recovery, higher-epoch renewal,
+  stale-epoch rejection at the node receiver, and successful new-epoch work.
+  The exact-head run for commit `b5ffed2` passed all 549 tests.
 
 ### Still required
 
@@ -77,13 +82,9 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- The process integration suite now includes a transparent TCP fault proxy that
-  partitions a live node's heartbeat path without stopping its process or
-  command endpoint. The new test verifies offline detection, peer continuity,
-  restored heartbeat delivery, controller-epoch renewal, stale-epoch rejection
-  at the remote node command receiver, and successful new-epoch execution.
-  Exact-head CI validation for this addition is pending. Automated certificate
-  renewal, coordinated CRL reload, and protected CA recovery remain open.
+- Automated certificate renewal, coordinated certificate/CRL reload,
+  protected CA backup/restore, and explicit CA-key recovery procedures remain
+  open.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -263,9 +264,10 @@ Docker-daemon acceptance remains a separate operator validation.
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), and PR #64 (last-known-good workload
   generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
-  respectively. PR #65 adds two independent node processes and a live-node
-  heartbeat network-partition/recovery regression test. The two-process suite
-  passed 547 tests before the partition addition; the new exact-head CI result
-  is pending. Remaining gates include live two-node Swarm validation, managed
-  ingress and network policy, hard persistent-volume quotas, encryption,
-  remote mTLS storage management, and live Docker storage validation.
+  respectively. PR #66 adds two independent node processes and live heartbeat
+  partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
+  tests. The remaining A–D release gates are still tracked above: automated
+  PKI operations and controller recovery, complete readiness-gated rollout
+  coordination, live two-node Swarm validation and managed ingress/policy,
+  hard persistent-volume quotas, encrypted storage/key rotation, remote mTLS
+  volume management, and live Docker storage validation.
