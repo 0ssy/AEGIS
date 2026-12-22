@@ -112,12 +112,14 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         node_key_path.write_bytes(first_key)
         server_cert, server_key = self._server_identity()
 
+        self.crl_updates = []
         self.server = NodeCertificateRenewalHTTPServer(
             self.enrollment,
             host="127.0.0.1",
             port=0,
             server_cert=server_cert,
             server_key=server_key,
+            on_crl_updated=lambda: self.crl_updates.append(True),
         )
         self.server_thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
@@ -145,6 +147,7 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
             self.authority.verify_identity(first_cert, "node", "worker-a")
         )
         self.assertIn(b"ENCRYPTED", replacement_key)
+        self.assertEqual(self.crl_updates, [True])
 
         with self.assertRaises(CertificateRenewalTransportError) as caught:
             client.renew("worker-a", replacement_csr)
