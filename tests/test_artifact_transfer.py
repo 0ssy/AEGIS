@@ -140,7 +140,7 @@ class TestNodeArtifactTransfer(unittest.TestCase):
         context = context_factory.return_value
         response_body = json.dumps({
             "accepted": True, "node_id": "worker-a", "artifact_id": IMAGE_ID,
-            "archive_sha256": self.digest,
+            "archive_sha256": self.digest, "size_bytes": len(self.archive),
         }).encode()
         connection = connection_factory.return_value
         connection.getresponse.return_value = _Response(response_body)
