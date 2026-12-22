@@ -134,9 +134,10 @@ class IPMIStonithFencer:
     def __call__(self, policy: VolumeReplicationPolicy) -> FencingProof:
         if policy.source_node_id not in self.source_bmc_by_node:
             raise VolumeReplicationError("source node has no configured IPMI STONITH target")
-        self._run(policy.source_node_id, ("chassis", "power", "off"))
         if not self._is_powered_off(policy.source_node_id):
-            raise VolumeReplicationError("BMC did not confirm source chassis power is off")
+            self._run(policy.source_node_id, ("chassis", "power", "off"))
+            if not self._is_powered_off(policy.source_node_id):
+                raise VolumeReplicationError("BMC did not confirm source chassis power is off")
         now = self.clock()
         if not isinstance(now, datetime) or now.tzinfo is None:
             raise ValueError("fencing clock must be timezone-aware")
