@@ -245,6 +245,12 @@ class DeploymentRequest:
             if network_mode != "overlay":
                 raise ValueError("config.egress_policy requires overlay networking")
             policy = ProjectEgressPolicy.from_config(self.build.scope, config["egress_policy"])
+            reserved_proxy_names = {
+                "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+                "NO_PROXY", "no_proxy",
+            }
+            if reserved_proxy_names.intersection(normalized_secret_refs):
+                raise ValueError("egress proxy environment names are reserved by AEGIS")
             normalized["egress_policy"] = policy.to_config()
         if normalized_secret_refs:
             normalized["secret_refs"] = normalized_secret_refs
@@ -353,6 +359,12 @@ class DeploymentService:
                 )
             except Exception as exc:
                 raise DeploymentError("default-deny project egress proxy could not be provisioned") from exc
+            if (
+                not isinstance(egress_proxy_endpoint, str)
+                or not egress_proxy_endpoint.startswith("http://")
+                or any(char in egress_proxy_endpoint for char in ("\\r", "\\n", "\\x00"))
+            ):
+                raise DeploymentError("egress proxy provider returned an invalid endpoint")
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
         if (
