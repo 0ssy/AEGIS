@@ -208,10 +208,7 @@ class TestAgentCommandInbox(unittest.TestCase):
                 "config": {"memory_mb": 256},
             },
         )
-        accepted = self.inbox.accept(
-            command, current_controller_id="controller-a",
-            current_controller_epoch=3, now=NOW,
-        )
+        accepted = self.accept(command)
         self.assertTrue(accepted.accepted)
 
         unsupported = self.command(
@@ -226,10 +223,7 @@ class TestAgentCommandInbox(unittest.TestCase):
             },
         )
         with self.assertRaisesRegex(ValueError, "supported version 1.0"):
-            self.inbox.accept(
-                unsupported, current_controller_id="controller-a",
-                current_controller_epoch=3, now=NOW,
-            )
+            self.accept(unsupported)
 
     def test_start_config_rejects_executable_fields_and_accepts_declarative_limits(self):
         with self.assertRaisesRegex(ValueError, "executable fields"):
