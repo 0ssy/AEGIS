@@ -69,6 +69,7 @@ class RemoteNodeAgentRuntime:
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
+        overlay_network_provider: Any = None,
         resource_monitor: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
@@ -137,6 +138,7 @@ class RemoteNodeAgentRuntime:
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
             secret_tmp_dir=str(self.data_dir / "tmp"),
+            overlay_network_provider=overlay_network_provider,
         )
         self.artifact_replay_guard = SQLiteReplayGuard(
             str(self.data_dir / "artifact-replay.sqlite")
