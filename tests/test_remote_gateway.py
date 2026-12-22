@@ -39,7 +39,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _gateway(self, local_inbox_for_node=None, enrollment_service=None):
+    def _gateway(self, local_inbox_for_node=None, enrollment_service=None, controller_lease_provider=None):
         return RemoteTransportGateway(
             repository=object(),
             fleet=self.fleet,
@@ -61,6 +61,23 @@ class TestRemoteTransportGateway(unittest.TestCase):
             heartbeat_host="0.0.0.0",
             heartbeat_port=9445,
             enrollment_service=enrollment_service,
+            controller_lease_provider=controller_lease_provider,
+        )
+
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_forwards_controller_lease_provider_to_heartbeat_server(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls,
+    ):
+        provider = lambda node_id: None
+        gateway = self._gateway(controller_lease_provider=provider)
+        self.assertIs(gateway.controller_lease_provider, provider)
+        self.assertIs(
+            heartbeat_server_cls.call_args.kwargs["controller_lease_provider"],
+            provider,
         )
 
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")

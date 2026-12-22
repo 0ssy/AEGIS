@@ -171,6 +171,7 @@ class RemoteTransportGateway:
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
             client_crl=node_client_crl,
+            controller_lease_provider=controller_lease_provider,
         )
         self.enrollment_server = (
             NodeEnrollmentHTTPServer(
