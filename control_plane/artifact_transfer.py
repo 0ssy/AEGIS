@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import tempfile
+import threading
 import uuid
 from typing import Any, BinaryIO, Mapping
 from urllib.parse import urlsplit
@@ -113,6 +115,7 @@ class NodeArtifactReceiver:
         max_archive_bytes: int = 10 * 1024 * 1024 * 1024,
         max_age_seconds: int = 900,
         temporary_file_max_age_seconds: int = 3600,
+        minimum_free_bytes: int = 256 * 1024 * 1024,
         clock=lambda: datetime.now(timezone.utc),
         signer: ArtifactTransferSigner | None = None,
     ):
@@ -124,6 +127,8 @@ class NodeArtifactReceiver:
             raise ValueError("max_age_seconds must be positive")
         if not isinstance(temporary_file_max_age_seconds, int) or isinstance(temporary_file_max_age_seconds, bool) or temporary_file_max_age_seconds < 1:
             raise ValueError("temporary_file_max_age_seconds must be a positive integer")
+        if not isinstance(minimum_free_bytes, int) or isinstance(minimum_free_bytes, bool) or minimum_free_bytes < 0:
+            raise ValueError("minimum_free_bytes must be a non-negative integer")
         if not callable(clock):
             raise ValueError("clock must be callable")
         self.local_node_id = local_node_id
@@ -139,6 +144,9 @@ class NodeArtifactReceiver:
         self.max_archive_bytes = max_archive_bytes
         self.max_age_seconds = max_age_seconds
         self.temporary_file_max_age_seconds = temporary_file_max_age_seconds
+        self.minimum_free_bytes = minimum_free_bytes
+        self._reservation_lock = threading.Lock()
+        self._reserved_bytes = 0
         self.clock = clock
         self.signer = signer or ArtifactTransferSigner()
         self.cleanup_stale_temporary_files()
@@ -210,12 +218,21 @@ class NodeArtifactReceiver:
         except ValueError as exc:
             raise PermissionError("artifact transfer replay was rejected") from exc
 
-        descriptor, temporary_path = tempfile.mkstemp(
-            prefix="aegis-artifact-", suffix=".tar", dir=self.storage_dir,
-        )
+        with self._reservation_lock:
+            free_bytes = shutil.disk_usage(self.storage_dir).free
+            required_bytes = content_length + self.minimum_free_bytes + self._reserved_bytes
+            if free_bytes < required_bytes:
+                raise ArtifactTransferError(
+                    "insufficient free disk capacity for artifact transfer"
+                )
+            self._reserved_bytes += content_length
+        temporary_path = None
         digest = hashlib.sha256()
         remaining = content_length
         try:
+            descriptor, temporary_path = tempfile.mkstemp(
+                prefix="aegis-artifact-", suffix=".tar", dir=self.storage_dir,
+            )
             with os.fdopen(descriptor, "wb") as output:
                 while remaining:
                     chunk = stream.read(min(1024 * 1024, remaining))
@@ -226,6 +243,10 @@ class NodeArtifactReceiver:
                     output.write(chunk)
                     digest.update(chunk)
                     remaining -= len(chunk)
+                    if shutil.disk_usage(self.storage_dir).free < self.minimum_free_bytes:
+                        raise ArtifactTransferError(
+                            "artifact transfer reached the configured free-space reserve"
+                        )
                 output.flush()
                 os.fsync(output.fileno())
             if not hmac.compare_digest(digest.hexdigest(), envelope.archive_sha256):
@@ -241,10 +262,13 @@ class NodeArtifactReceiver:
                 envelope.size_bytes, True,
             )
         finally:
-            try:
-                os.unlink(temporary_path)
-            except FileNotFoundError:
-                pass
+            if temporary_path is not None:
+                try:
+                    os.unlink(temporary_path)
+                except FileNotFoundError:
+                    pass
+            with self._reservation_lock:
+                self._reserved_bytes = max(0, self._reserved_bytes - content_length)
 
 
 class NodeArtifactHTTPClient:

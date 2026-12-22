@@ -268,6 +268,8 @@ class LocalControlPlaneRuntime:
             secret_validator=validate_secret_refs if self.secret_store is not None else None,
             artifact_exporter=getattr(self.builder, "export_artifact", None),
             artifact_distributor=self._distribute_remote_artifact,
+            artifact_workspace_dir=str(self.data_dir / "artifact-exports"),
+            artifact_workspace_max_age_seconds=3600,
             overlay_network_provider=self.overlay_network_provider,
             egress_proxy_provider=egress_proxy_provider,
             volume_provider=self.volume_provider,

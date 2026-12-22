@@ -5,6 +5,7 @@ import os
 import time
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -92,7 +93,23 @@ class TestNodeArtifactTransfer(unittest.TestCase):
         self.assertTrue(receipt.imported)
         self.assertEqual(receipt.node_id, "worker-a")
         self.assertEqual(self.runtime.calls[0][0], self.archive)
+        self.assertEqual(self.receiver._reserved_bytes, 0)
         self.assertEqual(list((self.root / "incoming").iterdir()), [])
+
+    def test_receiver_reserves_archive_bytes_and_preserves_free_space_floor(self):
+        envelope = self.envelope()
+        required = self.receiver.minimum_free_bytes + len(self.archive)
+        with patch(
+            "control_plane.artifact_transfer.shutil.disk_usage",
+            return_value=SimpleNamespace(free=required - 1),
+        ):
+            with self.assertRaisesRegex(ArtifactTransferError, "insufficient free disk"):
+                self.receiver.receive_stream(
+                    envelope, io.BytesIO(self.archive), content_length=len(self.archive)
+                )
+        self.assertEqual(self.receiver._reserved_bytes, 0)
+        self.assertEqual(list((self.root / "incoming").iterdir()), [])
+        self.assertEqual(self.runtime.calls, [])
 
     def test_receiver_rejects_checksum_mismatch_before_import(self):
         envelope = self.envelope(archive_sha256="0" * 64)

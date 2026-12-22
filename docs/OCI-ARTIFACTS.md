@@ -70,9 +70,9 @@ leaves desired state unchanged.
   abandoned export cleanup remain open. Rollback and active workload image
   references are protected by durable state plus all-container inspection.
 
-The signed streaming transfer and desired-state gate are implemented, but
-production PKI enrollment, real-cluster rollout validation, and artifact
-retention policy remain outstanding.
+The signed streaming transfer, desired-state gate, disk-capacity preflight,
+and reference-aware local image retention are implemented. Production PKI
+enrollment and real-cluster rollout validation remain outstanding.
 
 
 ## AEGIS build-image garbage collection
@@ -87,3 +87,15 @@ force and is capped at 20 tags per six-hour cycle. It does not run Docker's
 broad `image prune`, does not remove non-AEGIS tags, and does not collect legacy
 images that predate the ownership label. If listing or inspecting container
 references fails, the collection cycle fails closed.
+
+
+## Transfer disk-capacity safeguards
+
+Before creating an incoming archive, the node receiver checks free space for
+the signed archive size plus a configurable reserve (256 MiB by default). It
+tracks concurrent in-process transfer reservations so parallel transfers do
+not all spend the same free capacity. During streaming it checks that the
+free-space floor remains intact; if the floor is crossed, the transfer aborts
+and its partial archive is removed. The check protects the receiver's archive
+filesystem; it does not claim to reserve space in a separate OCI daemon data
+root or across multiple receiver processes.
