@@ -410,9 +410,6 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 
 class _PartitionProxyHandler(socketserver.BaseRequestHandler):
@@ -910,14 +907,15 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             "recovered-workload",
         )
         self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
-        self.assertEqual(self._drain_node_errors("node-b"), [])
+        self._assert_no_unexpected_node_errors("node-b")
+
+
+
+
 
 
 if __name__ == "__main__":
     unittest.main()
-
-
-
 
 
 if __name__ == "__main__":
