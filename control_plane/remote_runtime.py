@@ -125,8 +125,8 @@ class RemoteNodeAgentRuntime:
             if not required_renewal.issubset(certificate_renewal):
                 raise ValueError("certificate_renewal requires identity_dir, renewal_url, and key_passphrase")
             identity_dir = Path(certificate_renewal["identity_dir"]).expanduser().resolve()
-            expected_cert = identity_dir / "current" / "cert.pem"
-            expected_key = identity_dir / "current" / "key.pem"
+            expected_cert = (identity_dir / "current" / "cert.pem").resolve()
+            expected_key = (identity_dir / "current" / "key.pem").resolve()
             if Path(node_client_cert).expanduser().resolve() != expected_cert or Path(node_client_key).expanduser().resolve() != expected_key:
                 raise ValueError("node client certificate/key must use renewal current-generation paths")
             if Path(node_server_cert).expanduser().resolve() != expected_cert or Path(node_server_key).expanduser().resolve() != expected_key:
