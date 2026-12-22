@@ -113,13 +113,16 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         server_cert, server_key = self._server_identity()
 
         reload_events = []
+        def reload_after_renewal(node_id):
+            reload_events.append(node_id)
+            self.server.reload_tls_credentials()
         self.server = NodeCertificateRenewalHTTPServer(
             self.enrollment,
             host="127.0.0.1",
             port=0,
             server_cert=server_cert,
             server_key=server_key,
-            on_certificate_renewed=reload_events.append,
+            on_certificate_renewed=reload_after_renewal,
         )
         self.server_thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
