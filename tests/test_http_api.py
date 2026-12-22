@@ -210,6 +210,37 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(body["command"]["command_id"], "command-remote-1")
         self.assertEqual(calls, [("node-b", payload)])
 
+    def test_remote_storage_command_status_reports_pending_outbox_state(self):
+        self.repository.outbox_records = lambda scope: ({
+            "command_id": "storage-command-1", "target_node_id": "node-b",
+            "status": "DELIVERED", "attempts": 1,
+            "last_error": None, "delivered_at": "2026-12-22T00:00:00+00:00",
+        },)
+        self.repository.agent_acknowledgements = lambda scope: ()
+        status, body = self.request(
+            "/v1/nodes/node-b/storage/commands/storage-command-1?scope=project-a"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["command"]["status"], "DELIVERED")
+
+    def test_remote_storage_command_status_returns_terminal_acknowledgement(self):
+        self.repository.outbox_records = lambda scope: ({
+            "command_id": "storage-command-2", "target_node_id": "node-b",
+            "status": "DELIVERED", "attempts": 1,
+            "last_error": None, "delivered_at": "2026-12-22T00:00:00+00:00",
+        },)
+        self.repository.agent_acknowledgements = lambda scope: ({
+            "command_id": "storage-command-2", "node_id": "node-b",
+            "status": "SUCCEEDED", "acknowledged_at": "2026-12-22T00:00:01+00:00",
+            "detail": '{"volume":{"volume_id":"database"}}',
+        },)
+        status, body = self.request(
+            "/v1/nodes/node-b/storage/commands/storage-command-2?scope=project-a"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["command"]["status"], "SUCCEEDED")
+        self.assertEqual(body["command"]["detail"]["volume"]["volume_id"], "database")
+
     def test_remote_storage_endpoint_requires_bearer_token(self):
         status, body = self.request(
             "/v1/nodes/node-b/storage", method="POST",
