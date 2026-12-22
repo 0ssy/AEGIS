@@ -77,12 +77,13 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Extend failure testing from process loss to a real network partition while
-  the node process remains alive, then verify heartbeat recovery and stale
-  command rejection at the node boundary after reconnect. Current process tests
-  cover two concurrent nodes, peer-offline continuity, process restart,
-  duplicate-command idempotency, controller-epoch renewal, and stale-epoch
-  rejection at the controller gateway.
+- The process integration suite now includes a transparent TCP fault proxy that
+  partitions a live node's heartbeat path without stopping its process or
+  command endpoint. The new test verifies offline detection, peer continuity,
+  restored heartbeat delivery, controller-epoch renewal, stale-epoch rejection
+  at the remote node command receiver, and successful new-epoch execution.
+  Exact-head CI validation for this addition is pending. Automated certificate
+  renewal, coordinated CRL reload, and protected CA recovery remain open.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -262,8 +263,9 @@ Docker-daemon acceptance remains a separate operator validation.
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), and PR #64 (last-known-good workload
   generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
-  respectively. A two-independent-process A integration test now passes 547
-  tests on its exact head and is awaiting merge. Remaining gates are real
-  network-partition recovery, live two-node Swarm validation, managed ingress
-  and network policy, hard persistent-volume quotas, encryption, remote mTLS
-  storage management, and live Docker storage validation.
+  respectively. PR #65 adds two independent node processes and a live-node
+  heartbeat network-partition/recovery regression test. The two-process suite
+  passed 547 tests before the partition addition; the new exact-head CI result
+  is pending. Remaining gates include live two-node Swarm validation, managed
+  ingress and network policy, hard persistent-volume quotas, encryption,
+  remote mTLS storage management, and live Docker storage validation.
