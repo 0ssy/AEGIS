@@ -8,6 +8,7 @@ import uuid
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommand, AgentOperation
+from .outbox import OutboxDispatcher
 
 from .artifact_transfer import NodeArtifactHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
@@ -296,20 +297,41 @@ class RemoteTransportGateway:
             deadline=deadline.isoformat(),
             payload=dict(payload),
         )
-        accepted = self.inbox_for_node(node_id).accept(
-            command,
-            current_controller_id=controller_id,
-            current_controller_epoch=epoch,
+        scope = payload.get("scope")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("remote storage commands require an explicit project scope")
+        revision = self.repository.revisions(scope)
+        command_ids = self.repository.enqueue_commands(
+            scope,
+            expected_desired_revision=revision.desired_revision,
+            expected_actual_revision=revision.actual_revision,
+            commands=(command,),
             now=now,
         )
+        dispatcher = OutboxDispatcher(
+            self.repository,
+            current_controller=lambda: (controller_id, epoch),
+            clock=lambda: now,
+        )
+        deliveries = dispatcher.dispatch_once(
+            f"remote-storage-{node_id}",
+            inbox_for_node=self.inbox_for_node,
+            command_ids=command_ids,
+            limit=1,
+        )
+        if not deliveries or deliveries[0].status != "DELIVERED":
+            detail = deliveries[0].error if deliveries else "remote storage command was not dispatched"
+            raise RemoteGatewayError(detail or "remote storage command delivery failed")
+        acceptance = deliveries[0].acceptance
         return {
             "node_id": node_id,
-            "command_id": accepted.command_id,
-            "accepted": accepted.accepted,
-            "duplicate": accepted.duplicate,
-            "accepted_at": accepted.accepted_at,
-            "status": accepted.acknowledgement.status.value,
-            "correlation_id": accepted.acknowledgement.correlation_id,
+            "command_id": command.command_id,
+            "accepted": bool(acceptance and acceptance.accepted),
+            "duplicate": bool(acceptance and acceptance.duplicate),
+            "accepted_at": acceptance.accepted_at if acceptance else now.isoformat(),
+            "status": deliveries[0].status,
+            "node_status": acceptance.acknowledgement.status.value if acceptance else "UNKNOWN",
+            "correlation_id": command.correlation_id,
         }
 
     def distribute_artifact(
