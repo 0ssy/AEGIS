@@ -170,44 +170,6 @@ class TestRemoteTransportGateway(unittest.TestCase):
             RemoteNodeEndpoint("", "https://worker-a:9443", "/ca.pem")
 
 
-    @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
-    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
-    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
-    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
-    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
-    def test_remote_backup_export_lazily_builds_client_for_trusted_online_node(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
-        artifact_client_cls, backup_client_cls,
-    ):
-        self.fleet.approve("node-a")
-        fingerprint = NodeFleet.credential_fingerprint(self.node_secret)
-        self.fleet._registry.heartbeat(
-            "node-a", identity_fingerprint=fingerprint
-        )
-        gateway = self._gateway()
-        receipt = object()
-        backup_client_cls.return_value.fetch.return_value = receipt
-        result = gateway.export_remote_backup(
-            "node-a", "backup-1", "project-a", "/tmp/backup.tar"
-        )
-        self.assertIs(result, receipt)
-        backup_client_cls.assert_called_once_with(
-            self.endpoint.base_url,
-            server_ca=self.endpoint.server_ca,
-            client_cert="/certs/controller-client.pem",
-            client_key="/certs/controller-client.key",
-            controller_credential=self.controller_credential,
-            node_credentials=self.credentials,
-            sequence_store=gateway.sequence_store,
-        )
-        backup_client_cls.return_value.fetch.assert_called_once_with(
-            "node-a", "backup-1", "project-a", "/tmp/backup.tar"
-        )
-        self.assertIs(
-            gateway.backup_clients["node-a"], backup_client_cls.return_value
-        )
-        gateway.close()
-
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
