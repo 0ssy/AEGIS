@@ -374,6 +374,18 @@ class TestDockerCLIAdapter(unittest.TestCase):
         adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
         self.assertEqual(adapter.resource_usage(), [])
 
+    def test_storage_root_is_discovered_once_and_cached(self):
+        calls = []
+        def runner(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(
+                command, 0, stdout="/var/lib/docker\\n", stderr=""
+            )
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        self.assertEqual(adapter.storage_root(), "/var/lib/docker")
+        self.assertEqual(adapter.storage_root(), "/var/lib/docker")
+        self.assertEqual(len(calls), 1)
+
     def test_resource_size_parser_rejects_unknown_units(self):
         with self.assertRaisesRegex(RuntimeExecutionError, "Unsupported OCI resource size unit"):
             DockerCLIAdapter._parse_size_bytes("10XB")
