@@ -573,7 +573,15 @@ class DockerCLIAdapter:
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             if readiness_probe == "oci_healthcheck":
-                self._wait_until_healthy(name, workload_id, generation, scope)
+                try:
+                    self._wait_until_healthy(name, workload_id, generation, scope)
+                except Exception:
+                    self._run(["rm", "-f", name], check=False)
+                    if volume_mounts:
+                        self.volume_provider.detach_workload(
+                            scope, workload_id, generation=generation
+                        )
+                    raise
                 self._retire_older_generations(node_id, scope, workload_id, generation)
             return
         self._run(["image", "inspect", image])
