@@ -73,7 +73,15 @@ revocation of the previous serial, rejection of a different node identity,
 rejection of an already-revoked peer, failed CSR safety, and concurrent renewal.
 `tests/test_certificate_renewal_transport.py` exercises a real local mTLS
 server/client renewal and proves that replaying the old peer certificate is
-rejected. The repository CI suite must pass on the exact pull-request head.
+rejected. Its two-node recovery test renews two independent identities through
+the same controller, reloads the controller CRL after each revocation, proves
+that each new identity can handshake while its old serial is rejected, then
+reopens the CA and enrollment database and restarts the renewal listener. Both
+nodes retain their new generations across agent restart, while the revoked
+certificates remain rejected after controller restart. Full remote-runtime
+command/heartbeat/acknowledgement traffic during this restart remains a
+separate acceptance test. The repository CI suite must pass on the exact
+pull-request head.
 
 ## Node-side renewal agent
 
