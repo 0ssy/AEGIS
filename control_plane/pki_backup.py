@@ -16,7 +16,7 @@ from typing import Final
 import zipfile
 from io import BytesIO
 
-from cryptography.exceptions import InvalidTag
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
@@ -197,7 +197,7 @@ def restore_ca_backup(
                 )
             finally:
                 restored.close()
-        except (PKIError, ValueError, TypeError, OSError) as exc:
+        except (PKIError, InvalidSignature, ValueError, TypeError, OSError, AttributeError) as exc:
             if isinstance(exc, PKIBackupError):
                 raise
             raise PKIBackupError("restored CA key, certificate, or revocation state is invalid") from exc
