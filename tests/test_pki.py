@@ -174,6 +174,54 @@ class TestNodePKIEnrollment(unittest.TestCase):
             True,
         )
 
+    def test_failed_renewal_does_not_revoke_current_certificate(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        current = self.enrollment.enroll("worker-a", token, csr)
+        _, wrong_csr = generate_identity_csr(
+            "node", "worker-b", passphrase=self.node_passphrase
+        )
+        with self.assertRaisesRegex(PKIError, "does not match"):
+            self.enrollment.renew_authenticated_certificate(
+                "worker-a", wrong_csr, current
+            )
+        self.assertTrue(
+            self.authority.verify_identity(current, "node", "worker-a")
+        )
+
+    def test_concurrent_authenticated_renewal_only_replaces_peer_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        current = self.enrollment.enroll("worker-a", token, csr)
+        _, renewal_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+
+        def attempt():
+            try:
+                return self.enrollment.renew_authenticated_certificate(
+                    "worker-a", renewal_csr, current
+                )
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replacements = list(pool.map(lambda _: attempt(), range(2)))
+        issued = [item for item in replacements if item is not None]
+        self.assertEqual(len(issued), 1)
+        self.assertTrue(
+            self.authority.verify_identity(issued[0], "node", "worker-a")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(current, "node", "worker-a")
+        )
+
     def test_authenticated_certificate_renewal_rejects_wrong_peer_identity(self):
         token = self.enrollment.issue_bootstrap_token("worker-a")
         _, csr = generate_identity_csr(
