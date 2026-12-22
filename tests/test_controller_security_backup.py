@@ -62,7 +62,7 @@ class ControllerSecurityStateBackupTests(unittest.TestCase):
         )
         result = scheduler.run_once()
         encrypted = result.backup_path.read_bytes()
-        self.assertTrue(encrypted.startswith(b"AEGIS-CA-BACKUP\\x02"))
+        self.assertTrue(encrypted.startswith(b"AEGIS-CA-BACKUP\x02"))
         self.assertNotIn(b"worker-a", encrypted)
         self.assertNotIn(token.encode(), encrypted)
 
