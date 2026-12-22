@@ -63,6 +63,7 @@ class LocalControlPlaneRuntime:
         if not callable(clock):
             raise ValueError("clock must be callable")
         self.node_id = node_id
+        self.remote_gateway = None
         controller_name = controller_id or f"aegis-local-{node_id}"
         # Each runtime instance gets a distinct controller identity, even when
         # two processes or test instances target the same local node.
@@ -95,14 +96,28 @@ class LocalControlPlaneRuntime:
         self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
 
         def authorize(resource, operation, drift_kind):
-            return (
-                resource.ownership == Ownership.AEGIS
-                and resource.provider == "local"
-                and resource.resource_type == "workload"
-                and resource.metadata.get("node_id") == self.node_id
-                and getattr(operation, "value", None) in {
+            if (
+                resource.ownership != Ownership.AEGIS
+                or resource.provider != "local"
+                or resource.resource_type != "workload"
+                or getattr(operation, "value", None) not in {
                     "START_WORKLOAD", "STOP_WORKLOAD", "RESTART_WORKLOAD"
                 }
+            ):
+                return False
+            target_node = resource.metadata.get("node_id")
+            if target_node == self.node_id:
+                return True
+            if self.remote_gateway is None or target_node not in self.remote_gateway.remote_inboxes:
+                return False
+            from .nodes import NodeHealth, NodeTrustState
+            try:
+                record = self.remote_gateway.fleet.get(target_node)
+            except (KeyError, TypeError):
+                return False
+            return (
+                record.trust_state == NodeTrustState.TRUSTED
+                and record.health == NodeHealth.ONLINE
             )
 
         self.reconciliation_controller = ReconciliationController(
@@ -208,12 +223,30 @@ class LocalControlPlaneRuntime:
         self._closed = False
         self._lifecycle_lock = threading.Lock()
 
+    def attach_remote_gateway(self, gateway: Any) -> None:
+        """Attach controller-side mTLS transports before runtime startup."""
+        with self._lifecycle_lock:
+            if self._started or self._closed:
+                raise LocalRuntimeError("remote gateway must be attached before runtime startup")
+            if self.remote_gateway is not None:
+                raise LocalRuntimeError("a remote gateway is already attached")
+            if (
+                not callable(getattr(gateway, "inbox_for_node", None))
+                or not callable(getattr(gateway, "start", None))
+                or not callable(getattr(gateway, "close", None))
+                or getattr(gateway, "repository", None) is not self.repository
+            ):
+                raise ValueError("gateway must expose inbox routing/lifecycle and share the runtime repository")
+            self.remote_gateway = gateway
+
     def _inbox_for_node(self, node_id: str):
-        if node_id != self.node_id:
-            raise LocalRuntimeError(
-                "single-node local runtime cannot deliver commands to a remote node"
-            )
-        return self.inbox
+        if node_id == self.node_id:
+            return self.inbox
+        if self.remote_gateway is not None:
+            return self.remote_gateway.inbox_for_node(node_id)
+        raise LocalRuntimeError(
+            "remote command delivery requires an attached RemoteTransportGateway"
+        )
 
     def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:
         if heartbeat.node_id != self.node_id:
@@ -266,8 +299,16 @@ class LocalControlPlaneRuntime:
                 raise LocalRuntimeError("runtime has already been closed")
             if self._started:
                 return
+            # Start remote listeners before the first reconciliation can dispatch.
+            if self.remote_gateway is not None:
+                self.remote_gateway.start()
             # Acquire the controller lease before exposing deployment routes.
-            self.reconciliation_service.run_once()
+            try:
+                self.reconciliation_service.run_once()
+            except Exception:
+                if self.remote_gateway is not None:
+                    self.remote_gateway.close()
+                raise
             self._cleanup_stale_secret_env_files()
             self._threads = [
                 threading.Thread(
@@ -323,6 +364,8 @@ class LocalControlPlaneRuntime:
                     "runtime workers did not stop cleanly: " + ", ".join(still_running)
                 )
             self.api.server_close()
+            if self.remote_gateway is not None:
+                self.remote_gateway.close()
             self.inbox.close()
             if self.secret_store is not None:
                 self.secret_store.close()
