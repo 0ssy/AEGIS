@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import math
 import threading
 from typing import Any
 
@@ -59,19 +60,19 @@ class NodeFleet:
 
     def approve(self, node_id: str) -> NodeRecord:
         with self._lock:
-            return self.registry.approve(node_id)
+            return self._registry.approve(node_id)
 
     def revoke(self, node_id: str) -> NodeRecord:
         with self._lock:
-            return self.registry.revoke(node_id)
+            return self._registry.revoke(node_id)
 
     def get(self, node_id: str) -> NodeRecord:
         with self._lock:
-            return self.registry.get(node_id)
+            return self._registry.get(node_id)
 
     def list(self) -> tuple[NodeRecord, ...]:
         with self._lock:
-            return self.registry.list()
+            return self._registry.list()
 
     def receive_heartbeat(
         self, envelope: SignedHeartbeatEnvelope, *,
@@ -84,7 +85,7 @@ class NodeFleet:
             raise PermissionError("heartbeat credential identity mismatch")
         fingerprint = self.credential_fingerprint(credential.secret)
         with self._lock:
-            record = self.registry.get(node_id)
+            record = self._registry.get(node_id)
             if record.trust_state != NodeTrustState.TRUSTED:
                 raise PermissionError("node is not trusted by the AEGIS fleet")
             if record.identity_fingerprint != fingerprint:
@@ -92,7 +93,7 @@ class NodeFleet:
             # Hold the fleet lock across receiver persistence and membership
             # mutation so a concurrent revoke cannot race an accepted heartbeat.
             receipt = receiver.receive(envelope)
-            self.registry.heartbeat(node_id, identity_fingerprint=fingerprint)
+            self._registry.heartbeat(node_id, identity_fingerprint=fingerprint)
             return receipt
 
     def mark_stale_offline(
@@ -109,7 +110,7 @@ class NodeFleet:
         current = current.astimezone(timezone.utc)
         changed = []
         with self._lock:
-            for record in self.registry.list():
+            for record in self._registry.list():
                 if record.trust_state != NodeTrustState.TRUSTED:
                     continue
                 if record.health != NodeHealth.ONLINE or not record.last_heartbeat:
@@ -118,7 +119,7 @@ class NodeFleet:
                 if sent_at.tzinfo is None:
                     raise NodeFleetError("persisted node heartbeat has no timezone")
                 if (current - sent_at.astimezone(timezone.utc)).total_seconds() > timeout_seconds:
-                    self.registry.mark_offline(record.node_id)
+                    self._registry.mark_offline(record.node_id)
                     changed.append(record.node_id)
         return tuple(changed)
 
@@ -158,7 +159,7 @@ class NodeFleetMonitor:
         ):
             if (
                 not isinstance(value, (int, float)) or isinstance(value, bool)
-                or value <= 0
+                or not math.isfinite(value) or value <= 0
             ):
                 raise ValueError(f"{name} must be finite and positive")
         if on_offline is not None and not callable(on_offline):
