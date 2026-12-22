@@ -98,7 +98,11 @@ class NodeFleet:
             # Hold the fleet lock across receiver persistence and membership
             # mutation so a concurrent revoke cannot race an accepted heartbeat.
             receipt = receiver.receive(envelope)
-            self._registry.heartbeat(node_id, identity_fingerprint=fingerprint)
+            self._registry.heartbeat(
+                node_id,
+                identity_fingerprint=fingerprint,
+                resource_usage=envelope.heartbeat.health.get("resource_usage"),
+            )
             return receipt
 
 
