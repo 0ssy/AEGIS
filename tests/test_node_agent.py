@@ -603,9 +603,9 @@ class TestDockerCLIAdapter(unittest.TestCase):
     def test_fence_all_stops_and_verifies_all_managed_containers(self):
         container_id = "a" * 64
         self.runner.side_effect = [
-            subprocess.CompletedProcess([], 0, stdout=container_id + "\\n", stderr=""),
-            subprocess.CompletedProcess([], 0, stdout=container_id + "\\n", stderr=""),
-            subprocess.CompletedProcess([], 0, stdout=container_id + "\\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout=container_id + "\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout=container_id + "\n", stderr=""),
+            subprocess.CompletedProcess([], 0, stdout=container_id + "\n", stderr=""),
             subprocess.CompletedProcess([], 0, stdout="", stderr=""),
         ]
         stopped = self.adapter.fence_all()
