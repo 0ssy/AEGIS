@@ -185,6 +185,15 @@ class NodeBackupHTTPClient:
                 raise ValueError(f"{label} must be a bounded non-empty string")
         if not _IDENTIFIER.fullmatch(backup_id):
             raise ValueError("backup_id is invalid")
+        now = datetime.now(timezone.utc)
+        if (
+            self.controller_credential.revoked
+            or (self.controller_credential.expires_at and (
+                datetime.fromisoformat(self.controller_credential.expires_at).tzinfo is None
+                or datetime.fromisoformat(self.controller_credential.expires_at).astimezone(timezone.utc) <= now
+            ))
+        ):
+            raise BackupTransferError("controller backup-export credential is invalid or expired")
         request = self.signer.sign_request(
             node_id=node_id, backup_id=backup_id, scope=scope,
             credential=self.controller_credential,
@@ -235,7 +244,10 @@ class NodeBackupHTTPClient:
                 or not key_id or not signature
             ):
                 raise BackupTransferError("remote backup response metadata is invalid")
-            node_credential = self.node_credentials.get(node_id, key_id)
+            try:
+                node_credential = self.node_credentials.get(node_id, key_id)
+            except KeyError as exc:
+                raise BackupTransferError("remote node signing credential is unavailable") from exc
             now = datetime.now(timezone.utc)
             if (
                 node_credential.node_id != node_id or node_credential.revoked
