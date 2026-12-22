@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 
 from control_plane.fleet import NodeFleet
 from control_plane.nodes import NodeCapabilities, NodeTrustState
@@ -122,7 +123,7 @@ class TestNodePKIEnrollment(unittest.TestCase):
         )
         certificate_pem = self.enrollment.enroll("worker-a", token, csr)
         cert = x509.load_pem_x509_certificate(certificate_pem)
-        der = cert.public_bytes(__import__("cryptography").hazmat.primitives.serialization.Encoding.DER)
+        der = cert.public_bytes(serialization.Encoding.DER)
         self.assertTrue(self.authority.verify_peer_identity(der, "node", "worker-a"))
         self.assertFalse(self.authority.verify_peer_identity(der, "controller", "worker-a"))
         self.authority.revoke(cert.serial_number)
