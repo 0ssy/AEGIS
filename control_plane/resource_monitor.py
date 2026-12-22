@@ -54,7 +54,8 @@ class HostResourceMonitor:
             )
         if total_kb is None:
             return None, None
-        return total_kb // 1024, max(0, available_kb // 1024)
+        available_kb = min(total_kb, max(0, available_kb))
+        return total_kb // 1024, available_kb // 1024
 
     def sample(self) -> dict[str, object]:
         cpu_count = os.cpu_count() or 1
