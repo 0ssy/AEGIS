@@ -247,6 +247,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             payload={
                 "artifact_id": "sha256:" + "a" * 64,
                 "runtime": "oci",
+                "scope": "project-a",
             },
             command_id=f"command-{suffix}",
         )
