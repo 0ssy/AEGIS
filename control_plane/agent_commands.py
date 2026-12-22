@@ -703,7 +703,7 @@ class AgentCommandInbox:
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
                 raise ValueError(
-                    "START_WORKLOAD requires artifact_id and runtime and only allow-listed fields"
+                    "START_WORKLOAD requires artifact_id and runtime; only config is optional, with version metadata allow-listed"
                 )
             resource_contract_version = payload.get("resource_contract_version", "1.0")
             if resource_contract_version != "1.0":
