@@ -6,10 +6,12 @@ import tempfile
 from types import SimpleNamespace
 import threading
 import unittest
-from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 
 from control_plane import NodeCommandHTTPServer as PublicNodeCommandHTTPServer
 from control_plane.agent_commands import AgentCommand, AgentCommandAcknowledgement, AgentCommandInbox, AgentOperation, AcknowledgementStatus
@@ -73,6 +75,74 @@ def make_certs(directory):
          "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"client.crt"),
          "-days","2","-extfile",str(path/"client.ext")])
     return path
+
+class TestRemoteServerCRLReload(unittest.TestCase):
+    def test_control_plane_and_node_listeners_replace_tls_context_on_crl_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            certs = make_certs(directory)
+            ca_cert = x509.load_pem_x509_certificate((certs / "ca.crt").read_bytes())
+            ca_key = serialization.load_pem_private_key(
+                (certs / "ca.key").read_bytes(), password=None
+            )
+            def write_crl(path, revoked_serial=None):
+                now = datetime.now(timezone.utc).replace(tzinfo=None)
+                builder = (
+                    x509.CertificateRevocationListBuilder()
+                    .issuer_name(ca_cert.subject)
+                    .last_update(now - timedelta(minutes=1))
+                    .next_update(now + timedelta(days=1))
+                )
+                if revoked_serial is not None:
+                    revoked = (
+                        x509.RevokedCertificateBuilder()
+                        .serial_number(revoked_serial)
+                        .revocation_date(now)
+                        .build()
+                    )
+                    builder = builder.add_revoked_certificate(revoked)
+                crl = builder.sign(ca_key, hashes.SHA256())
+                Path(path).write_bytes(crl.public_bytes(serialization.Encoding.PEM))
+            first_crl = certs / "first.crl.pem"
+            second_crl = certs / "second.crl.pem"
+            write_crl(first_crl)
+            client_cert = x509.load_pem_x509_certificate((certs / "client.crt").read_bytes())
+            write_crl(second_crl, client_cert.serial_number)
+
+            acknowledgement_server = ControlPlaneAcknowledgementHTTPServer(
+                object(), host="127.0.0.1", port=0,
+                server_cert=str(certs / "server.crt"),
+                server_key=str(certs / "server.key"),
+                client_ca=str(certs / "ca.crt"),
+                client_crl=str(first_crl),
+            )
+            node_server = NodeCommandHTTPServer(
+                object(), host="127.0.0.1", port=0,
+                server_cert=str(certs / "server.crt"),
+                server_key=str(certs / "server.key"),
+                client_ca=str(certs / "ca.crt"),
+                client_crl=str(first_crl),
+            )
+            try:
+                old_ack_context = acknowledgement_server.server.tls_context
+                old_node_context = node_server.server.tls_context
+                acknowledgement_server.reload_client_crl(str(second_crl))
+                node_server.reload_client_crl(str(second_crl))
+                self.assertIsNot(
+                    acknowledgement_server.server.tls_context, old_ack_context
+                )
+                self.assertIsNot(node_server.server.tls_context, old_node_context)
+                self.assertTrue(
+                    acknowledgement_server.server.tls_context.verify_flags
+                    & ssl.VERIFY_CRL_CHECK_LEAF
+                )
+                self.assertTrue(
+                    node_server.server.tls_context.verify_flags
+                    & ssl.VERIFY_CRL_CHECK_LEAF
+                )
+            finally:
+                acknowledgement_server.server.server_close()
+                node_server.server.server_close()
+
 
 class TestRemoteCommandTransport(unittest.TestCase):
     def test_remote_transport_is_exported_from_control_plane(self):
@@ -448,33 +518,5 @@ class TestRemoteCommandTransport(unittest.TestCase):
             NodeCommandHTTPClient(
                 "http://127.0.0.1:8080",server_ca="ca",client_cert="cert",client_key="key"
             )
-
-class TestControlPlaneTLSReload(unittest.TestCase):
-    def test_acknowledgement_and_heartbeat_listeners_reload_ca_and_crl(self):
-        for server_type in (
-            ControlPlaneAcknowledgementHTTPServer,
-            ControlPlaneHeartbeatHTTPServer,
-        ):
-            server = object.__new__(server_type)
-            server._tls_config = (
-                "/certs/controller.pem",
-                "/certs/controller.key",
-                "/certs/node-ca.pem",
-                "/certs/node-crl.pem",
-            )
-            server.server = SimpleNamespace(socket=Mock())
-            context = Mock()
-            context.verify_flags = 0
-            server._tls_context = context
-            server.reload_client_trust()
-            self.assertEqual(
-                context.load_verify_locations.call_args_list,
-                [
-                    unittest.mock.call(cafile="/certs/node-ca.pem"),
-                    unittest.mock.call(cafile="/certs/node-crl.pem"),
-                ],
-            )
-            self.assertIs(server._tls_context, context)
-
 
 if __name__=="__main__": unittest.main()
