@@ -21,7 +21,8 @@ from .storage import (
     VolumeNotFoundError, VolumeRecord,
 )
 from .backup_transfer import (
-    BackupExportReceipt, BackupExportSigner, BackupTransferError, NodeBackupHTTPClient,
+    BackupExportReceipt, BackupExportSigner, BackupImportReceipt, BackupImportRequest,
+    BackupTransferError, NodeBackupHTTPClient,
 )
 from .volume_encryption import LinuxLUKSEncryptionVerifier, VolumeEncryptionError
 from .builds import (
@@ -89,6 +90,7 @@ __all__ = [
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
     "BackupRecord", "BackupExportReceipt", "BackupExportSigner",
+    "BackupImportReceipt", "BackupImportRequest",
     "BackupTransferError", "NodeBackupHTTPClient",
     "LinuxLUKSEncryptionVerifier", "VolumeEncryptionError",
     "LocalFilesystemVolumeProvider", "SnapshotIntegrityError",
