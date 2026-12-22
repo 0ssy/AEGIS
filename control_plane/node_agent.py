@@ -1145,14 +1145,18 @@ class NodeAgent:
             )
             return {"snapshot": self._storage_record(record)}
         if action == "restore_snapshot":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise PermissionError("snapshot restore scope does not match the requested scope")
             record = provider.restore_snapshot(
                 payload["snapshot_id"], payload["new_volume_id"],
                 capacity_bytes=payload.get("capacity_bytes"),
             )
-            if record.scope != payload["scope"]:
-                raise PermissionError("snapshot restore scope does not match the requested scope")
             return {"volume": self._storage_record(record)}
         if action == "backup":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise PermissionError("backup snapshot scope does not match the requested scope")
             record = provider.create_backup(
                 payload["snapshot_id"], payload.get("backup_id")
             )
@@ -1167,8 +1171,14 @@ class NodeAgent:
             records = provider.list_backups(payload["scope"], payload.get("volume_id"))
             return {"backups": [self._storage_record(item) for item in records]}
         if action == "delete_snapshot":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise PermissionError("snapshot delete scope does not match the requested scope")
             return {"deleted": bool(provider.delete_snapshot(payload["snapshot_id"]))}
         if action == "delete_backup":
+            source = provider.get_backup(payload["backup_id"])
+            if source.scope != payload["scope"]:
+                raise PermissionError("backup delete scope does not match the requested scope")
             return {"deleted": bool(provider.delete_backup(payload["backup_id"]))}
         raise ValueError("storage action is not allow-listed")
 
