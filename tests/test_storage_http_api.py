@@ -70,6 +70,7 @@ class TestAegisStorageHTTPAPI(unittest.TestCase):
         )
         self.assertEqual(status, 201)
         self.assertEqual(body["volume"]["node_id"], "node-a")
+        self.assertNotIn("path", body["volume"])
         status, body = self.request("/v1/volumes?scope=project-a")
         self.assertEqual(status, 200)
         self.assertEqual([item["volume_id"] for item in body["volumes"]], ["db-data"])
@@ -106,6 +107,7 @@ class TestAegisStorageHTTPAPI(unittest.TestCase):
         )
         self.assertEqual(status, 201)
         snapshot = body["snapshot"]
+        self.assertNotIn("archive_path", snapshot)
         status, body = self.request("/v1/snapshots?scope=project-a&volume_id=db-data")
         self.assertEqual(status, 200)
         self.assertEqual(body["snapshots"][0]["snapshot_id"], "snapshot-1")
@@ -115,8 +117,9 @@ class TestAegisStorageHTTPAPI(unittest.TestCase):
         )
         self.assertEqual(status, 201)
         backup = body["backup"]
+        self.assertNotIn("archive_path", backup)
         copied = self.provider.imports_dir / "backup-copy.tar"
-        shutil.copyfile(backup["archive_path"], copied)
+        shutil.copyfile(self.provider.get_backup("backup-1").archive_path, copied)
         status, body = self.request(
             "/v1/backups/import",
             method="POST",
