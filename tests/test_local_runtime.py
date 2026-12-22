@@ -77,6 +77,27 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         finally:
             runtime.close()
 
+    def test_required_live_volume_encryption_is_wired_into_local_runtime(self):
+        verifier = SimpleNamespace(verify=lambda path: True)
+        runtime = LocalControlPlaneRuntime(
+            data_dir=str(self.root / "luks-enforced-state"),
+            node_id="node-luks",
+            build_roots=(str(self.root),),
+            api_token="test-token-" + "l" * 40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+            require_encrypted_storage=True,
+            encryption_verifier=verifier,
+        )
+        try:
+            volume = runtime.volume_provider.provision(
+                "project-a", "database", 1024 * 1024
+            )
+            self.assertTrue(volume.at_rest_encryption_enforced)
+        finally:
+            runtime.close()
+
     def test_overlay_provider_is_wired_from_runtime_into_deployment_service(self):
         workload_runtime = FakeRuntime()
         provider = Mock()

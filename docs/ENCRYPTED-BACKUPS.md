@@ -124,7 +124,9 @@ snapshot and backup restore, cross-node import/restore, plaintext downgrade
 rejection, key rotation, interrupted-rotation recovery, and keyring injection
 into both local and remote runtime compositions.
 
-Live volume files are not transparently encrypted by this feature. They still
-require host-level disk encryption or a separately configured encrypted
-filesystem. Do not describe snapshot/backup encryption as live-volume
-encryption.
+Live volume files are not transparently encrypted by the archive
+encryption layer. They require host-level disk encryption or a separately
+configured encrypted filesystem. AEGIS can enforce a verified direct-LUKS
+storage root with `require_encrypted_storage=True`; see
+[Live volume encryption enforcement](LIVE-VOLUME-ENCRYPTION.md). Do not
+describe snapshot/backup encryption as live-volume encryption.

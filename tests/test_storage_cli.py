@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from control_plane.storage import LocalFilesystemVolumeProvider
 from control_plane.storage_cli import main
@@ -106,6 +107,19 @@ class StorageCLITests(unittest.TestCase):
             )
         finally:
             other.close()
+
+    @patch("control_plane.storage_cli.LinuxLUKSEncryptionVerifier")
+    def test_cli_can_require_verified_luks_storage(self, verifier_cls):
+        verifier_cls.return_value.verify.return_value = True
+        status, output, errors = self.run_cli(
+            self.root_a, "node-a",
+            "--require-encrypted-storage",
+            "volume", "create", "--scope", "project-a",
+            "--volume-id", "encrypted-database", "--capacity-bytes", "1048576",
+        )
+        self.assertEqual(status, 0, errors)
+        self.assertTrue(json.loads(output)["at_rest_encryption_enforced"])
+        self.assertEqual(verifier_cls.return_value.verify.call_count, 2)
 
     def test_cli_returns_nonzero_for_invalid_storage_request(self):
         status, output, errors = self.run_cli(

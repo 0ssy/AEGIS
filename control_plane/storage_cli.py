@@ -8,6 +8,7 @@ import sys
 from typing import Optional, Sequence
 
 from .storage import LocalFilesystemVolumeProvider, StorageError
+from .volume_encryption import LinuxLUKSEncryptionVerifier, VolumeEncryptionError
 
 
 def _record(value):
@@ -30,6 +31,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--root-dir", required=True, help="Node-local AEGIS storage root")
     parser.add_argument("--node-id", required=True, help="Stable AEGIS node identity")
+    parser.add_argument(
+        "--require-encrypted-storage",
+        action="store_true",
+        help="Fail unless the storage root is backed by an active LUKS mapper",
+    )
     groups = parser.add_subparsers(dest="group", required=True)
 
     volume = groups.add_parser("volume")
@@ -89,6 +95,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         provider = LocalFilesystemVolumeProvider(
             root_dir=args.root_dir,
             node_id=args.node_id,
+            require_encrypted_storage=args.require_encrypted_storage,
+            encryption_verifier=(
+                LinuxLUKSEncryptionVerifier()
+                if args.require_encrypted_storage else None
+            ),
         )
         if args.group == "volume" and args.action == "create":
             result = provider.provision(args.scope, args.volume_id, args.capacity_bytes)
@@ -125,7 +136,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise ValueError("unsupported storage command")
         print(json.dumps(_record(result), sort_keys=True))
         return 0
-    except (StorageError, ValueError, OSError) as exc:
+    except (StorageError, VolumeEncryptionError, ValueError, OSError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
     finally:

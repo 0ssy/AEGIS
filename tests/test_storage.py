@@ -20,6 +20,7 @@ from control_plane.storage import (
     VolumeConflictError,
     VolumeNotFoundError,
 )
+from control_plane.volume_encryption import VolumeEncryptionError
 
 
 class Clock:
@@ -256,6 +257,79 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         self.assertTrue(self.provider.delete_snapshot(snapshot.snapshot_id))
         self.assertFalse(self.provider.delete_snapshot(snapshot.snapshot_id))
         self.assertEqual(self.provider.get_volume("project-a", "data").volume_id, "data")
+
+    def test_live_volume_storage_encryption_is_required_and_persisted(self):
+        class Verifier:
+            def __init__(self, result):
+                self.result = result
+            def verify(self, path):
+                return self.result
+
+        encrypted_root = Path(self.temp.name) / "encrypted-root"
+        provider = LocalFilesystemVolumeProvider(
+            root_dir=str(encrypted_root),
+            node_id="node-encrypted",
+            require_encrypted_storage=True,
+            encryption_verifier=Verifier(True),
+        )
+        volume = provider.provision("project-a", "database", 1024 * 1024)
+        self.assertTrue(volume.at_rest_encryption_enforced)
+        provider.close()
+
+        with self.assertRaisesRegex(VolumeEncryptionError, "requires an encryption verifier"):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(encrypted_root), node_id="node-encrypted"
+            )
+        with self.assertRaisesRegex(VolumeEncryptionError, "requires an encryption verifier"):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(encrypted_root), node_id="node-encrypted",
+                encryption_verifier=Verifier(False),
+            )
+
+        reopened = LocalFilesystemVolumeProvider(
+            root_dir=str(encrypted_root), node_id="node-encrypted",
+            encryption_verifier=Verifier(True),
+        )
+        try:
+            self.assertTrue(
+                reopened.get_volume("project-a", "database").at_rest_encryption_enforced
+            )
+        finally:
+            reopened.close()
+
+    def test_required_encryption_rejects_plaintext_nested_volumes_mount(self):
+        class Verifier:
+            def __init__(self):
+                self.results = iter((True, False))
+            def verify(self, path):
+                return next(self.results)
+        with self.assertRaisesRegex(
+            VolumeEncryptionError, "storage root and volumes directory"
+        ):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(Path(self.temp.name) / "nested-plaintext"),
+                node_id="node-a",
+                require_encrypted_storage=True,
+                encryption_verifier=Verifier(),
+            )
+
+    def test_required_encryption_fails_closed_without_verifier_or_luks(self):
+        with self.assertRaisesRegex(ValueError, "requires an encryption_verifier"):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(Path(self.temp.name) / "missing-verifier"),
+                node_id="node-a",
+                require_encrypted_storage=True,
+            )
+        class Verifier:
+            def verify(self, path):
+                return False
+        with self.assertRaisesRegex(VolumeEncryptionError, "both be on verified encrypted filesystems"):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(Path(self.temp.name) / "plaintext"),
+                node_id="node-a",
+                require_encrypted_storage=True,
+                encryption_verifier=Verifier(),
+            )
 
     def test_snapshot_checksum_detects_corruption_before_restore(self):
         volume = self.create_volume()
