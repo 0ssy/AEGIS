@@ -312,9 +312,9 @@ class TestDockerCLIAdapter(unittest.TestCase):
         def runner(command, **kwargs):
             args = command[1:]
             if args[:3] == ["ps", "--quiet", "--filter"]:
-                return subprocess.CompletedProcess(command, 0, stdout=full_id + "\\n", stderr="")
+                return subprocess.CompletedProcess(command, 0, stdout=full_id + "\n", stderr="")
             if args and args[0] == "stats":
-                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(stats) + "\\n", stderr="")
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(stats) + "\n", stderr="")
             if args[:2] == ["container", "inspect"]:
                 return subprocess.CompletedProcess(command, 0, stdout=json.dumps([inspected]), stderr="")
             raise AssertionError(f"unexpected Docker command: {args!r}")
