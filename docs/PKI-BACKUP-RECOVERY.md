@@ -44,13 +44,13 @@ try:
         passphrase=bytes.fromhex("<BACKUP_PASSPHRASE_HEX>"),
         enrollment_service=enrollment,
     )
-    Path("./protected-backups/aegis-ca.backup").write_bytes(encrypted_backup)
+    Path("./protected-backups/aegis-controller.backup").write_bytes(encrypted_backup)
 finally:
     enrollment.close()
     authority.close()
 ```
 
-The helper takes the CA lock and uses SQLite's online backup API to capture a consistent revocation database snapshot. It packages the four CA files and, when configured, the enrollment database as a version 2 archive. Both formats are encrypted with AES-256-GCM. The encryption key is derived with PBKDF2-HMAC-SHA256 (600,000 iterations), a random 16-byte salt, and a random 12-byte nonce. The authenticated header is included as associated data.
+The helper takes the enrollment lock (when configured) and then the CA lock, matching the lock order used by enrollment and rotation. It uses SQLite's online backup API to capture consistent revocation and enrollment-token database snapshots. It packages the four CA files and, when configured, the enrollment database as a version 2 archive. Both formats are encrypted with AES-256-GCM. The encryption key is derived with PBKDF2-HMAC-SHA256 (600,000 iterations), a random 16-byte salt, and a random 12-byte nonce. The authenticated header is included as associated data.
 
 Store the resulting backup off-host. The backup file contains no plaintext PEM or SQLite records.
 
