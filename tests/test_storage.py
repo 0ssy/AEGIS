@@ -6,6 +6,7 @@ import shutil
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -246,7 +247,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "simulated storage write failure"):
                 self.provider.create_snapshot("project-a", "data", "interrupted")
         self.assertEqual(self.provider.list_snapshots("project-a", "data"), ())
-        self.assertEqual(list(self.provider.snapshots_dir.glob("*.tar")), ())
+        self.assertEqual(list(self.provider.snapshots_dir.glob("*.tar")), [])
         self.assertEqual(list(self.provider.snapshots_dir.glob(".snapshot-*.tmp")), ())
 
     def test_snapshot_can_be_deleted_without_deleting_volume(self):
@@ -359,7 +360,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "simulated backup copy failure"):
                 self.provider.create_backup(snapshot.snapshot_id, "interrupted-backup")
         self.assertEqual(self.provider.list_backups("project-a", "data"), ())
-        self.assertEqual(list(self.provider.backups_dir.glob("*.tar")), ())
+        self.assertEqual(list(self.provider.backups_dir.glob("*.tar")), [])
         self.assertEqual(list(self.provider.backups_dir.glob(".backup-*.tmp")), ())
 
     def test_backup_retention_keeps_only_configured_count(self):
