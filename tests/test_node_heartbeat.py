@@ -55,7 +55,18 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         signer=HeartbeatEnvelopeSigner()
         heartbeat=NodeHeartbeat(
             node_id="node-a",sent_at=NOW.isoformat(),
-            capabilities=("oci","python"),health={"cpu_percent":12.5},
+            capabilities=("oci","python"),health={
+                "cpu_percent":12.5,
+                "resource_usage": {
+                    "cpu_count": 4,
+                    "cpu_load_1m": 0.25,
+                    "memory_total_mb": 8192,
+                    "memory_available_mb": 4096,
+                    "disk_total_gb": 100.0,
+                    "disk_available_gb": 60.0,
+                    "observed_at": NOW.isoformat(),
+                },
+            },
             actual_states=(ActualState((actual("web-a","node-a"),),
                 scope="project-a",observed_at=NOW.isoformat()),),
         )
@@ -70,6 +81,34 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         record=self.repository.node_heartbeats()[0]
         self.assertEqual(record["sequence"],1)
         self.assertEqual(record["health"]["cpu_percent"],12.5)
+        self.assertEqual(record["health"]["resource_usage"]["memory_available_mb"],4096)
+
+    def test_malformed_resource_usage_is_rejected(self):
+        credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(credential)
+        receiver=NodeHeartbeatReceiver(
+            repository=self.repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        heartbeat=NodeHeartbeat(
+            node_id="node-a",
+            sent_at=NOW.isoformat(),
+            health={"resource_usage": {
+                "cpu_count": 0,
+                "cpu_load_1m": 0.1,
+                "memory_total_mb": 4096,
+                "memory_available_mb": 1024,
+                "disk_total_gb": 100.0,
+                "disk_available_gb": 50.0,
+                "observed_at": NOW.isoformat(),
+            }},
+        )
+        envelope=HeartbeatEnvelopeSigner().sign(
+            heartbeat,credential,nonce="bad-resource",message_id="bad-resource",sequence=1
+        )
+        with self.assertRaisesRegex(ValueError,"cpu_count"):
+            receiver.receive(envelope)
 
     def test_next_heartbeat_removes_node_workload_missing_from_observation(self):
         credential=AgentCredential("node-a","node-key",b"node-secret")

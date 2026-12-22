@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import unittest
 
 from control_plane.nodes import NodeCapabilities, NodeRegistry
@@ -78,6 +79,61 @@ class TestDeterministicCapacityScheduler(unittest.TestCase):
             self.scheduler.placement(
                 WorkloadSpec("project-a:web", cpu_cores=1, memory_mb=512, runtimes=("oci",))
             )
+
+
+    def _set_resource_usage(self, **overrides):
+        usage = {
+            "cpu_count": 2,
+            "cpu_load_1m": 0.1,
+            "memory_total_mb": 2048,
+            "memory_available_mb": 1536,
+            "disk_total_gb": 50.0,
+            "disk_available_gb": 20.0,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        usage.update(overrides)
+        self.registry.heartbeat(
+            "node-a",
+            identity_fingerprint="fingerprint-a",
+            resource_usage=usage,
+        )
+
+    def test_live_cpu_pressure_blocks_new_placement(self):
+        self._set_resource_usage(cpu_load_1m=4.5)
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(
+                WorkloadSpec("busy-host:web", cpu_cores=1, memory_mb=256, runtimes=("oci",))
+            )
+
+    def test_low_available_memory_blocks_new_placement(self):
+        self._set_resource_usage(memory_available_mb=512)
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(
+                WorkloadSpec("low-memory:web", cpu_cores=1, memory_mb=512, runtimes=("oci",))
+            )
+
+    def test_low_available_disk_blocks_new_placement(self):
+        self._set_resource_usage(disk_available_gb=0.5)
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(
+                WorkloadSpec("low-disk:web", cpu_cores=1, memory_mb=256, runtimes=("oci",))
+            )
+
+    def test_stale_resource_sample_blocks_new_placement(self):
+        self._set_resource_usage(
+            observed_at=(datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        )
+        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+            self.scheduler.placement(
+                WorkloadSpec("stale-host:web", cpu_cores=1, memory_mb=256, runtimes=("oci",))
+            )
+
+    def test_existing_reservation_update_does_not_double_count_its_own_usage(self):
+        workload = WorkloadSpec("existing:web", cpu_cores=1, memory_mb=512, runtimes=("oci",))
+        self.scheduler.reserve(workload, "node-a")
+        self._set_resource_usage(memory_available_mb=1, disk_available_gb=0.1)
+        self.scheduler.reserve(workload, "node-a")
+        self.assertEqual(self.scheduler.assigned_node("existing:web"), "node-a")
 
 
 if __name__ == "__main__":

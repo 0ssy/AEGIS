@@ -37,7 +37,18 @@ class NodeFleetTests(unittest.TestCase):
         self.envelope = SignedHeartbeatEnvelope(
             heartbeat=NodeHeartbeat(
                 node_id="node-a", sent_at=datetime.now(timezone.utc).isoformat(),
-                capabilities=("oci",), health={"runtime": "ok"}, actual_states=(),
+                capabilities=("oci",), health={
+                    "runtime": "ok",
+                    "resource_usage": {
+                        "cpu_count": 4,
+                        "cpu_load_1m": 0.5,
+                        "memory_total_mb": 8192,
+                        "memory_available_mb": 4096,
+                        "disk_total_gb": 100.0,
+                        "disk_available_gb": 60.0,
+                        "observed_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                }, actual_states=(),
             ),
             key_id="key-1", nonce="nonce", message_id="message",
             sequence=1, signature="signature",
@@ -87,6 +98,9 @@ class NodeFleetTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
         self.assertEqual(self.fleet.get("node-a").health, NodeHealth.ONLINE)
         self.assertEqual(self.receiver.calls, 1)
+        usage = self.fleet.get("node-a").metadata["resource_usage"]
+        self.assertEqual(usage["cpu_count"], 4)
+        self.assertEqual(usage["memory_available_mb"], 4096)
 
     def test_revoked_node_cannot_publish_heartbeat(self):
         self._register_and_approve()
@@ -96,6 +110,16 @@ class NodeFleetTests(unittest.TestCase):
                 self.envelope, credentials=self.credentials, receiver=self.receiver,
             )
         self.assertEqual(self.receiver.calls, 0)
+
+    def test_resource_usage_metadata_survives_fleet_restart(self):
+        self._register_and_approve()
+        self.fleet.receive_heartbeat(
+            self.envelope, credentials=self.credentials, receiver=self.receiver,
+        )
+        reopened = NodeFleet(self.store)
+        usage = reopened.get("node-a").metadata["resource_usage"]
+        self.assertEqual(usage["cpu_count"], 4)
+        self.assertEqual(usage["disk_available_gb"], 60.0)
 
     def test_stale_trusted_nodes_are_marked_offline(self):
         self._register_and_approve()

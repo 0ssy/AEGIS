@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import socket
 import ssl
@@ -702,6 +703,54 @@ class HeartbeatReceipt:
     controller_lease_until: Optional[str] = None
 
 
+def _validate_resource_usage(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError("resource_usage must be an object")
+    allowed = {
+        "cpu_count", "cpu_load_1m", "memory_total_mb",
+        "memory_available_mb", "disk_total_gb", "disk_available_gb",
+        "observed_at",
+    }
+    if set(value) - allowed:
+        raise ValueError("resource_usage contains unsupported fields")
+    cpu_count = value.get("cpu_count")
+    if not isinstance(cpu_count, int) or isinstance(cpu_count, bool) or cpu_count < 1:
+        raise ValueError("resource_usage cpu_count must be a positive integer")
+    cpu_load = value.get("cpu_load_1m")
+    if cpu_load is not None and (
+        isinstance(cpu_load, bool) or not isinstance(cpu_load, (int, float))
+        or not math.isfinite(cpu_load) or cpu_load < 0
+    ):
+        raise ValueError("resource_usage cpu_load_1m must be a finite non-negative number")
+    for key in ("memory_total_mb", "memory_available_mb"):
+        item = value.get(key)
+        if item is not None and (
+            not isinstance(item, int) or isinstance(item, bool) or item < 0
+        ):
+            raise ValueError(f"resource_usage {key} must be a non-negative integer")
+    for key in ("disk_total_gb", "disk_available_gb"):
+        item = value.get(key)
+        if item is not None and (
+            isinstance(item, bool) or not isinstance(item, (int, float))
+            or not math.isfinite(item) or item < 0
+        ):
+            raise ValueError(f"resource_usage {key} must be a finite non-negative number")
+    total_memory = value.get("memory_total_mb")
+    available_memory = value.get("memory_available_mb")
+    if total_memory is not None and available_memory is not None and available_memory > total_memory:
+        raise ValueError("resource_usage available memory exceeds total memory")
+    total_disk = value.get("disk_total_gb")
+    available_disk = value.get("disk_available_gb")
+    if total_disk is not None and available_disk is not None and available_disk > total_disk:
+        raise ValueError("resource_usage available disk exceeds total disk")
+    observed_at = value.get("observed_at")
+    if not isinstance(observed_at, str) or not observed_at.strip():
+        raise ValueError("resource_usage observed_at is required")
+    timestamp = datetime.fromisoformat(observed_at)
+    if timestamp.tzinfo is None:
+        raise ValueError("resource_usage observed_at must include timezone")
+
+
 class HeartbeatEnvelopeSigner:
     @staticmethod
     def _state_body(state: ActualState) -> dict[str, Any]:
@@ -823,6 +872,9 @@ class NodeHeartbeatReceiver:
             raise ValueError("heartbeat capabilities must be non-empty strings")
         if not isinstance(heartbeat.health or {}, Mapping):
             raise ValueError("heartbeat health must be an object")
+        resource_usage = (heartbeat.health or {}).get("resource_usage")
+        if resource_usage is not None:
+            _validate_resource_usage(resource_usage)
         if not isinstance(heartbeat.actual_states, tuple):
             raise ValueError("heartbeat actual_states must be a tuple")
         if not self.signer.verify(envelope, credential):

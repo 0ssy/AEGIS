@@ -109,10 +109,11 @@ not overcommit nodes under concurrent deployment requests.
 
 - A versioned workload resource contract that includes disk, ephemeral
   storage, and runtime-specific constraints as well as CPU and memory.
-- Continuous observed resource usage and pressure reporting; placement currently
-  uses declared node capacity and reservations rather than live utilization.
-- Disk capacity reservation and bounded cleanup of abandoned build/artifact
-  data.
+- Per-container CPU/memory/block-I/O attribution and workload-level resource
+  usage reporting.
+- Disk capacity reservation, ephemeral storage quotas, and bounded cleanup of
+  abandoned build/artifact data. Current disk admission uses a host free-space
+  safety threshold, not a per-workload quota.
 - Explicit workload lifecycle coordination for stop, replacement, failed
   rollout, and rollback while preserving the last known-good generation.
 - Runtime adapter conformance tests and clearly documented OCI-engine
@@ -210,7 +211,8 @@ node-local data without an explicit supported data-movement operation.
 
 - 2026-12-22: Recorded remote gateway, signed OCI artifact distribution,
   capacity-aware placement, project-isolated local networking, encrypted
-  project secrets, and the merged self-hosted PKI foundation. Added end-to-end
+  project secrets, live host resource telemetry and admission control, and the
+  merged self-hosted PKI foundation. Added end-to-end
   mTLS identity-binding tests, an HTTPS node CSR enrollment endpoint supervised
   by the remote gateway, and two-node command/artifact/NodeAgent execution
   integration evidence. Full process-level reconnect/failure validation and

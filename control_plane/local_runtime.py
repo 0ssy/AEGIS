@@ -25,6 +25,7 @@ from .placement import DeterministicScheduler
 from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
+from .resource_monitor import HostResourceMonitor
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 
@@ -48,6 +49,7 @@ class LocalControlPlaneRuntime:
         oci_executable: str = "docker",
         builder: Any = None,
         workload_runtime: Any = None,
+        resource_monitor: Any = None,
         controller_id: Optional[str] = None,
         reconciliation_interval_seconds: float = 5.0,
         poll_interval_seconds: float = 2.0,
@@ -71,6 +73,9 @@ class LocalControlPlaneRuntime:
         self.controller_id = f"{controller_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.resource_monitor = resource_monitor or HostResourceMonitor(
+            disk_path=str(self.data_dir)
+        )
         try:
             os.chmod(self.data_dir, 0o700)
         except OSError:
@@ -193,7 +198,11 @@ class LocalControlPlaneRuntime:
             poll_interval_seconds=poll_interval_seconds,
             heartbeat_interval_seconds=heartbeat_interval_seconds,
             capabilities=("oci", "local-build", "desired-state-reconciliation"),
-            health_provider=lambda: {"runtime": "oci", "node_agent": "running"},
+            health_provider=lambda: {
+                "runtime": "oci",
+                "node_agent": "running",
+                "resource_usage": self.resource_monitor.sample(),
+            },
             on_error=(
                 (lambda component, exc: on_error(component, exc))
                 if on_error is not None else None
