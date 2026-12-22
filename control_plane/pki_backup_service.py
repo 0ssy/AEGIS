@@ -88,6 +88,8 @@ class SFTPBackupDestination:
 
         self.identity_file = self._secure_file(identity_file, "SSH identity file")
         self.known_hosts_file = self._secure_file(known_hosts_file, "known_hosts file")
+        if os.name != "nt" and (self.identity_file.stat().st_mode & 0o077):
+            raise ValueError("SSH identity file permissions must be owner-only (0600)")
         self.host = host
         self.username = username
         self.remote_directory = normalized
