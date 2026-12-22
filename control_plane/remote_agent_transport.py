@@ -23,6 +23,7 @@ from .agent_commands import (
 )
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
+from .artifact_transfer import ArtifactTransferEnvelope, ArtifactTransferError
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
 
