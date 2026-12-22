@@ -43,6 +43,7 @@ _FILES: Final[tuple[str, ...]] = (
     "ca-crl.pem",
     "revocations.sqlite",
 )
+_FILES_V2: Final[tuple[str, ...]] = _FILES + ("enrollment.sqlite",)
 
 
 def _derive_key(passphrase: bytes, salt: bytes) -> bytes:
