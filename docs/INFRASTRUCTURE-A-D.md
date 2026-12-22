@@ -225,6 +225,12 @@ The node-local persistent-storage foundation is now part of `main`:
 - Portable backup import and restore onto a second provider with a different
   node identity.
 - Remote node runtime composition includes its own node-local volume provider.
+- Signed, replay-protected mTLS streaming exports node-local backup archives to
+  the controller. The controller verifies the node-signed metadata, scope,
+  credential identity, byte count, and SHA-256 before importing the archive;
+  encrypted backups retain their key ID and require the matching receiving
+  keyring for restore. Repeated imports with identical content are idempotent,
+  while conflicting content under the same backup ID is rejected.
 - Tests cover persistence across provider restart, generation-fenced attach and
   detach, container mount arguments, deployment node affinity, authenticated
   API and node-local CLI workflows, interrupted writes, corruption/path
@@ -239,14 +245,12 @@ The node-local persistent-storage foundation is now part of `main`:
   backups now support optional AES-256-GCM encryption and journaled key
   rotation (PR #71); the live volume and snapshot data paths still rely on
   host-level disk encryption and private filesystem permissions.
-- Replication and automatic failover of live volumes, plus
-  application-consistent online snapshots. Remote provision, inspect, delete,
-  snapshot, restore, backup creation, listing, deletion, and signed
-  node-to-controller backup export/import now run over the durable outbox or
-  replay-protected mTLS streaming channel. Backups can be imported to another
-  node through the controller, but this is not live volume replication.
-- Online/application-consistent snapshots, replication, automatic failover,
-  and policy-driven recovery-point retention.
+- Live-volume replication and automatic failover, application-consistent
+  online snapshots, and policy-driven recovery-point retention. Remote volume,
+  snapshot, and backup management uses the durable command outbox and signed
+  mTLS node-agent transport; backup archives can now be exported to the
+  controller and imported onto another node. This is an explicit backup/restore
+  path, not live volume replication.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
@@ -284,8 +288,8 @@ Docker-daemon acceptance remains a separate operator validation.
   499, 544, 546, 549, 575, and 587 tests respectively; PR #72 adds durable
   outbox-dispatched remote volume/snapshot/backup management over signed mTLS
   with node acknowledgements and status polling; PR #73 adds signed streaming
-  remote backup export/import with integrity verification. 548 tests
-  respectively. PR #66 adds two independent node processes and live heartbeat
+  remote backup export/import with integrity verification and a lazy gateway
+  client. Exact-head PR #73 CI passed all 608 tests. PR #66 adds two independent node processes and live heartbeat
   partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
   tests. PR #67 adds encrypted offline CA backup and staged non-destructive
   recovery; its exact-head commit `9c77ebc` passed all 556 tests, including
