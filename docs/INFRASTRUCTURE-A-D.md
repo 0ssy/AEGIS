@@ -49,7 +49,22 @@ developer workflows are deliberately outside this effort.
 - Project-scoped workload identity and generation fencing.
 - Self-hosted ECDSA CA, identity-bound node/controller certificates, hashed
   one-time bootstrap tokens, certificate issuance, revocation records, signed
-  CRLs, certificate rotation, and optional mTLS peer identity/CRL enforcement.
+  CRLs, bootstrap-token certificate rotation, and optional mTLS peer
+  identity/CRL enforcement.
+- An authenticated renewal primitive issues a replacement node certificate
+  only when the caller supplies the certificate actually authenticated by the
+  mTLS transport, validates its CA signature, identity URI, validity, and
+  revocation status, and proves the replacement CSR's private-key possession.
+  It revokes the prior serial only after successful replacement issuance.
+  This removes the need to issue a second bootstrap token for an already
+  authenticated node; automatic node-side renewal scheduling and coordinated
+  live TLS/CRL context reload remain open.
+- Authenticated node certificate renewal without a second bootstrap token;
+  the renewal service verifies the current mTLS peer identity, validates the
+  replacement CSR, then revokes the previous serial. This is a PKI primitive;
+  automated expiry scheduling, transport endpoint wiring, and coordinated
+  TLS/CRL reload remain release gates. See [authenticated certificate
+  renewal](PKI-CERTIFICATE-RENEWAL.md).
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
@@ -82,7 +97,9 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Automated certificate renewal and coordinated certificate/CRL reload.
+- Automatic node-side certificate renewal scheduling and transport integration
+  for the authenticated renewal primitive; coordinated certificate/CRL reload
+  across live TLS listeners and node agents.
 - Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.

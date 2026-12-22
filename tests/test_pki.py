@@ -148,6 +148,112 @@ class TestNodePKIEnrollment(unittest.TestCase):
         self.assertEqual(sum(result is not None for result in results), 1)
 
 
+    def test_authenticated_certificate_renewal_replaces_peer_certificate_without_token(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, first_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        old_certificate = self.enrollment.enroll("worker-a", token, first_csr)
+        old_serial = x509.load_pem_x509_certificate(old_certificate).serial_number
+        _, renewal_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a-renewed.internal",),
+        )
+        replacement = self.enrollment.renew_authenticated_certificate(
+            "worker-a", renewal_csr, old_certificate
+        )
+        self.assertTrue(
+            self.authority.verify_identity(replacement, "node", "worker-a")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(old_certificate, "node", "worker-a")
+        )
+        self.assertTrue(self.authority.is_revoked(old_serial))
+        self.assertEqual(
+            self.authority.verify_identity(replacement, "node", "worker-a"),
+            True,
+        )
+
+    def test_failed_renewal_does_not_revoke_current_certificate(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        current = self.enrollment.enroll("worker-a", token, csr)
+        _, wrong_csr = generate_identity_csr(
+            "node", "worker-b", passphrase=self.node_passphrase
+        )
+        with self.assertRaisesRegex(PKIError, "does not match"):
+            self.enrollment.renew_authenticated_certificate(
+                "worker-a", wrong_csr, current
+            )
+        self.assertTrue(
+            self.authority.verify_identity(current, "node", "worker-a")
+        )
+
+    def test_concurrent_authenticated_renewal_only_replaces_peer_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        current = self.enrollment.enroll("worker-a", token, csr)
+        _, renewal_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+
+        def attempt():
+            try:
+                return self.enrollment.renew_authenticated_certificate(
+                    "worker-a", renewal_csr, current
+                )
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replacements = list(pool.map(lambda _: attempt(), range(2)))
+        issued = [item for item in replacements if item is not None]
+        self.assertEqual(len(issued), 1)
+        self.assertTrue(
+            self.authority.verify_identity(issued[0], "node", "worker-a")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(current, "node", "worker-a")
+        )
+
+    def test_authenticated_certificate_renewal_rejects_wrong_peer_identity(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        certificate = self.enrollment.enroll("worker-a", token, csr)
+        _, renewal_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        with self.assertRaisesRegex(PermissionError, "currently valid authenticated"):
+            self.enrollment.renew_authenticated_certificate(
+                "worker-b", renewal_csr, certificate
+            )
+
+    def test_authenticated_certificate_renewal_rejects_revoked_peer(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        certificate = self.enrollment.enroll("worker-a", token, csr)
+        self.authority.revoke(
+            x509.load_pem_x509_certificate(certificate).serial_number,
+            reason="compromised",
+        )
+        _, renewal_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        with self.assertRaisesRegex(PermissionError, "currently valid authenticated"):
+            self.enrollment.renew_authenticated_certificate(
+                "worker-a", renewal_csr, certificate
+            )
+
     def test_certificate_rotation_revokes_old_serial_after_issuing_replacement(self):
         first_token = self.enrollment.issue_bootstrap_token("worker-a")
         _, first_csr = generate_identity_csr(

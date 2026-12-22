@@ -424,6 +424,47 @@ class NodeEnrollmentService:
                 self._db.rollback()
                 raise
 
+    def renew_authenticated_certificate(
+        self, node_id: str, csr_pem: bytes,
+        authenticated_peer_certificate_pem: bytes, *, valid_days: int = 30,
+    ) -> bytes:
+        """Renew the mTLS-authenticated node certificate without a bootstrap token.
+
+        The peer certificate MUST come from the TLS transport's verified peer
+        identity, never from an untrusted request field. The new CSR proves
+        possession of the replacement private key; its identity URI is checked
+        by the CA. Issuance succeeds before the authenticated old serial is
+        revoked, so a failed issuance never strands the node without a valid
+        certificate.
+        """
+        if not self.authority.verify_identity(
+            authenticated_peer_certificate_pem, "node", node_id
+        ):
+            raise PermissionError(
+                "certificate renewal requires a currently valid authenticated node certificate"
+            )
+        record = self.fleet.get(node_id)
+        if record.trust_state == NodeTrustState.REVOKED:
+            raise PermissionError("revoked nodes cannot renew certificates")
+        try:
+            old_certificate = x509.load_pem_x509_certificate(
+                authenticated_peer_certificate_pem
+            )
+        except ValueError as exc:
+            raise PermissionError("authenticated peer certificate is invalid") from exc
+        with self._lock:
+            # Re-check inside the lock so concurrent renewals cannot both
+            # replace the same certificate and leave multiple active serials.
+            if not self.authority.verify_identity(
+                authenticated_peer_certificate_pem, "node", node_id
+            ):
+                raise PermissionError("authenticated node certificate is no longer valid")
+            replacement = self.authority.issue_from_csr(
+                "node", node_id, csr_pem, valid_days=valid_days,
+            )
+            self.authority.revoke(old_certificate.serial_number, reason="renewed")
+            return replacement
+
     def rotate_certificate(
         self, node_id: str, token: str, csr_pem: bytes,
         old_certificate_pem: bytes, *, valid_days: int = 30,
