@@ -337,6 +337,36 @@ class TestDockerCLIAdapter(unittest.TestCase):
         self.assertEqual(sample["block_read_bytes"], 1_500_000)
         self.assertEqual(sample["block_write_bytes"], 2 * 1024**2)
 
+    def test_resource_usage_rejects_container_with_forged_ownership_labels(self):
+        full_id = "abcdef1234567890"
+        labels = {
+            "io.aegis.managed": "true",
+            "io.aegis.node": "node-a",
+            "io.aegis.scope": "project-a",
+            "io.aegis.workload": "web",
+            "io.aegis.generation": "3",
+        }
+        stats = {
+            "ID": full_id[:12], "CPUPerc": "1%", "MemUsage": "1MiB / 512MiB",
+            "BlockIO": "0B / 0B", "PIDs": "1",
+        }
+        def runner(command, **kwargs):
+            args = command[1:]
+            if args[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, stdout=full_id + "\n", stderr="")
+            if args[0] == "stats":
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(stats) + "\n", stderr="")
+            if args[:2] == ["container", "inspect"]:
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps([{"Name": "/foreign-container", "Config": {"Labels": labels}}]),
+                    stderr="",
+                )
+            raise AssertionError(args)
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        with self.assertRaisesRegex(RuntimeExecutionError, "deterministic identity"):
+            adapter.resource_usage()
+
     def test_resource_usage_returns_empty_when_no_managed_containers_exist(self):
         def runner(command, **kwargs):
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
