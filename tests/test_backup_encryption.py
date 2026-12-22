@@ -247,6 +247,23 @@ class EncryptedBackupProviderTests(unittest.TestCase):
             (Path(restored.path) / "data").read_bytes(), b"legacy-plaintext-backup"
         )
 
+    def test_encrypted_snapshot_tampering_is_rejected_before_restore(self):
+        volume = self.provider.provision("project-a", "tampered-snapshot", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"tamper-detection")
+        snapshot = self.provider.create_snapshot(
+            "project-a", "tampered-snapshot", "tampered-encrypted-snapshot"
+        )
+        archive = Path(snapshot.archive_path)
+        payload = bytearray(archive.read_bytes())
+        payload[-1] ^= 0x01
+        archive.write_bytes(payload)
+        with self.assertRaisesRegex(SnapshotIntegrityError, "checksum"):
+            self.provider.restore_snapshot(
+                snapshot.snapshot_id, "must-not-exist"
+            )
+        with self.assertRaises(Exception):
+            self.provider.get_volume("project-a", "must-not-exist")
+
     def test_snapshot_key_rotation_reencrypts_and_preserves_restore(self):
         volume = self.provider.provision("project-a", "snapshot-rotation", 1024 * 1024)
         (Path(volume.path) / "data").write_bytes(b"snapshot-rotate-me")
