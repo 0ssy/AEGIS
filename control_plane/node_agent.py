@@ -358,6 +358,45 @@ class DockerCLIAdapter:
                     pass
         self._run(["start", name])
 
+
+    def load_artifact(
+        self, archive_path: str, expected_artifact_id: str, *,
+        max_archive_bytes: int = 10 * 1024 * 1024 * 1024,
+    ) -> str:
+        """Import a transferred OCI archive and verify the immutable image ID."""
+        if not isinstance(expected_artifact_id, str) or not self.DIGEST.fullmatch(
+            expected_artifact_id
+        ):
+            raise ValueError("expected_artifact_id must be a sha256 image ID")
+        if (
+            not isinstance(max_archive_bytes, int) or isinstance(max_archive_bytes, bool)
+            or max_archive_bytes < 1
+        ):
+            raise ValueError("max_archive_bytes must be a positive integer")
+        if not isinstance(archive_path, str) or not archive_path.strip():
+            raise ValueError("archive_path is required")
+        path = Path(archive_path).expanduser()
+        if path.is_symlink():
+            raise RuntimeExecutionError("OCI artifact archive cannot be a symlink")
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError as exc:
+            raise RuntimeExecutionError("OCI artifact archive does not exist") from exc
+        if not resolved.is_file():
+            raise RuntimeExecutionError("OCI artifact archive must be a regular file")
+        if resolved.stat().st_size < 1 or resolved.stat().st_size > max_archive_bytes:
+            raise RuntimeExecutionError("OCI artifact archive size is outside configured limits")
+        self._run(["load", "--input", str(resolved)])
+        inspected = self._run([
+            "image", "inspect", "--format", "{{.Id}}", expected_artifact_id,
+        ])
+        actual_artifact_id = inspected.stdout.strip()
+        if actual_artifact_id != expected_artifact_id:
+            raise RuntimeExecutionError(
+                "imported OCI artifact ID does not match the signed expected image ID"
+            )
+        return actual_artifact_id
+
     def _owned(
         self, node_id: str, workload_id: str, generation: int,
         scope: Optional[str] = None,
