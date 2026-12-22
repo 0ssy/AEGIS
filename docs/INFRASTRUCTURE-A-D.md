@@ -73,7 +73,7 @@ developer workflows are deliberately outside this effort.
   leaving the isolated node process and command endpoint alive. It verifies
   offline detection, peer continuity, heartbeat recovery, higher-epoch renewal,
   stale-epoch rejection at the node receiver, and successful new-epoch work.
-  The exact-head run for commit `b5ffed2` passed all 549 tests.
+  The exact-head run for commit `b5ffed2` passed all 549 tests. PR #67 adds encrypted, authenticated offline CA backup and staged non-destructive restore, with seven focused recovery tests covering revocation preservation, wrong passphrases, ciphertext tampering, overwrite and symlink refusal, and invalid CA credentials. Exact-head commit `9c77ebc` passed all 556 repository tests.
 
 ### Still required
 
