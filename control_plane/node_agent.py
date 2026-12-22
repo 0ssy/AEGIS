@@ -200,6 +200,7 @@ class DockerCLIAdapter:
             raise ValueError("volumes must be a list of at most 16 mounts")
         normalized = []
         seen_paths = []
+        volume_ids = set()
         for item in mounts:
             if (
                 not isinstance(item, Mapping)
@@ -215,6 +216,9 @@ class DockerCLIAdapter:
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
             ):
                 raise ValueError("volume_id is invalid")
+            if volume_id in volume_ids:
+                raise ValueError("config.volumes volume IDs must be unique")
+            volume_ids.add(volume_id)
             if (
                 not isinstance(mount_path, str) or not mount_path.startswith("/")
                 or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
