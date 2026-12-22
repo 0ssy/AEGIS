@@ -1,5 +1,5 @@
 [Unit]
-Description=Create and verify an encrypted AEGIS CA backup
+Description=Create and verify an encrypted AEGIS controller security-state backup
 Documentation=man:aegis-pki-backup(1)
 After=local-fs.target network-online.target
 Wants=network-online.target
