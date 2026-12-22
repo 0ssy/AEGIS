@@ -75,15 +75,39 @@ rejection of an already-revoked peer, failed CSR safety, and concurrent renewal.
 server/client renewal and proves that replaying the old peer certificate is
 rejected. The repository CI suite must pass on the exact pull-request head.
 
+## Node-side renewal agent
+
+`NodeCertificateRenewalAgent` checks the current certificate expiry and
+starts renewal when the remaining lifetime falls within
+`renew_before_days`. It uses the mTLS client above, creates the replacement
+key locally, and stores immutable identity generations under an identity
+directory. The active key/certificate pair is published by atomically replacing
+one `current` symlink, avoiding a mixed pair during rotation. Files are
+restricted to owner-only permissions and the new private key must match the
+returned certificate before the generation is published.
+
+The agent can run as a supervised loop with `run_forever(stop_event, ...)`.
+It uses bounded exponential retry backoff with injectable jitter. The
+`on_identity_rotated(cert_path, key_path)` callback runs only after the new
+generation is durable. If the callback fails, the new generation remains
+active because the old certificate has already been revoked; the supervisor
+must restart/reload using the new paths rather than rolling back to the old
+identity.
+
+Initial enrollment material must be installed into the generation layout with
+`NodeCertificateRenewalAgent.install_initial_identity(...)`. Existing
+deployments using flat certificate/key paths must migrate those files into
+this layout before enabling the agent.
+
 ## Remaining integration work
 
-This transport is not yet an automatic renewal agent. A production rollout
-still needs node-side expiry monitoring and renewal scheduling, automated
-atomic credential installation, coordinated TLS context/CRL reload across
-running listeners and agents, retry/backoff, and multi-node recovery tests.
-The server loads the CRL into its TLS context at startup; application-level
-verification checks the live revocation database for every renewal request,
-but other long-lived TLS listeners still need coordinated reload. Until those
-pieces are implemented and validated, this is an authenticated renewal
-transport, not a claim of fully automated fleet-wide certificate lifecycle
-management.
+The agent and transport are available but are not yet supervised by the
+standard node runtime. A production rollout still needs lifecycle wiring into
+the remote node service, a concrete callback that reloads each live TLS
+client/listener, coordinated CRL reload across all control-plane and node
+TLS contexts, and multi-node recovery tests. The renewal listener loads the
+CRL into its TLS context at startup; application-level verification checks the
+live revocation database for every renewal request, but other long-lived TLS
+listeners still need coordinated reload. Until those pieces are integrated,
+the agent must be started by an external supervisor and the process may need
+restart after a successful rotation.
