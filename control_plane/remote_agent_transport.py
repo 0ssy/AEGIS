@@ -1041,16 +1041,20 @@ class NodeCommandHTTPServer:
         server_key: str,
         client_ca: str,
         max_body_bytes: int = 1024 * 1024,
+        artifact_receiver: Any = None,
+        max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
     ):
-        if max_body_bytes < 1:
-            raise ValueError("max_body_bytes must be positive")
+        if max_body_bytes < 1 or max_artifact_bytes < 1:
+            raise ValueError("HTTP body limits must be positive")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
         context.load_verify_locations(cafile=client_ca)
         self.max_body_bytes = max_body_bytes
+        self.max_artifact_bytes = max_artifact_bytes
         self.receiver = receiver
+        self.artifact_receiver = artifact_receiver
 
         outer = self
 
@@ -1060,6 +1064,9 @@ class NodeCommandHTTPServer:
                 self.connection.settimeout(5.0)
 
             def do_POST(self):
+                if self.path == "/v1/artifacts":
+                    outer._handle_artifact(self)
+                    return
                 if self.path != "/v1/commands":
                     self.send_error(404)
                     return
@@ -1124,6 +1131,67 @@ class NodeCommandHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+    def _handle_artifact(self, handler: BaseHTTPRequestHandler) -> None:
+        if self.artifact_receiver is None:
+            handler.send_error(404)
+            return
+        if handler.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/octet-stream":
+            handler.send_error(415)
+            return
+        try:
+            length = int(handler.headers.get("Content-Length", "0"))
+        except ValueError:
+            handler.send_error(400)
+            return
+        if length < 1 or length > self.max_artifact_bytes:
+            handler.send_error(413 if length > self.max_artifact_bytes else 400)
+            return
+        try:
+            envelope = self._artifact_envelope_from_headers(handler.headers)
+            receipt = self.artifact_receiver.receive_stream(
+                envelope, handler.rfile, content_length=length,
+            )
+            handler._json(200, {
+                "accepted": True,
+                "node_id": receipt.node_id,
+                "artifact_id": receipt.artifact_id,
+                "archive_sha256": receipt.archive_sha256,
+                "size_bytes": receipt.size_bytes,
+            })
+        except PermissionError as exc:
+            handler._json(403, {"error": str(exc)[:1000]})
+        except ArtifactTransferError as exc:
+            handler._json(422, {"error": str(exc)[:1000]})
+        except (ValueError, KeyError, TypeError) as exc:
+            handler._json(400, {"error": str(exc)[:1000]})
+        except Exception:
+            handler._json(500, {"error": "internal artifact receiver error"})
+
+    @staticmethod
+    def _artifact_envelope_from_headers(headers) -> ArtifactTransferEnvelope:
+        required = {
+            "target_node_id": "X-AEGIS-Target-Node",
+            "controller_id": "X-AEGIS-Controller",
+            "artifact_id": "X-AEGIS-Artifact-ID",
+            "archive_sha256": "X-AEGIS-Archive-SHA256",
+            "size_bytes": "X-AEGIS-Size",
+            "key_id": "X-AEGIS-Key-ID",
+            "nonce": "X-AEGIS-Nonce",
+            "message_id": "X-AEGIS-Message-ID",
+            "sequence": "X-AEGIS-Sequence",
+            "signature": "X-AEGIS-Signature",
+        }
+        values = {name: headers.get(header) for name, header in required.items()}
+        if any(value is None or not value.strip() for value in values.values()):
+            raise ValueError("artifact transfer metadata headers are incomplete")
+        try:
+            values["size_bytes"] = int(values["size_bytes"])
+            values["sequence"] = int(values["sequence"])
+        except ValueError as exc:
+            raise ValueError("artifact transfer size and sequence must be integers") from exc
+        return ArtifactTransferEnvelope(**values)
 
     @staticmethod
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedCommandEnvelope:
