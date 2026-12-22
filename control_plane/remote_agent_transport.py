@@ -763,12 +763,18 @@ def _validate_resource_usage(value: Any) -> None:
             }
             if set(item) != required:
                 raise ValueError("workload resource sample has unsupported fields")
-            for key in ("container_id", "node_id", "workload_id"):
-                if not isinstance(item.get(key), str) or not item[key].strip():
-                    raise ValueError(f"workload resource {key} must be non-empty")
+            limits = {"container_id": 128, "node_id": 256, "workload_id": 256}
+            for key, maximum in limits.items():
+                if (
+                    not isinstance(item.get(key), str) or not item[key].strip()
+                    or len(item[key]) > maximum
+                ):
+                    raise ValueError(f"workload resource {key} must be a bounded non-empty string")
             scope = item.get("scope")
-            if scope is not None and (not isinstance(scope, str) or not scope.strip()):
-                raise ValueError("workload resource scope must be a non-empty string or null")
+            if scope is not None and (
+                not isinstance(scope, str) or not scope.strip() or len(scope) > 256
+            ):
+                raise ValueError("workload resource scope must be a bounded non-empty string or null")
             generation = item.get("generation")
             if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
                 raise ValueError("workload resource generation must be a positive integer")
