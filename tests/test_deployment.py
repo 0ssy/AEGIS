@@ -2,7 +2,6 @@ import subprocess
 import hashlib
 from types import SimpleNamespace
 import tempfile
-from types import SimpleNamespace
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
