@@ -43,7 +43,7 @@ A supervised worker can periodically call:
 service.recover_pending(worker_id="build-worker-01", limit=4)
 ```
 
-The maximum attempt count is configurable. Expired work that exhausts its attempts is marked FAILED. Completion and failure writes require the current worker ID and an unexpired lease, fencing stale workers after a takeover. Recovery claims one build at a time so later builds do not lose their leases while waiting behind a long-running build. A schema migration also makes legacy RUNNING records without lease metadata eligible for recovery. The caller must still supervise the worker process and schedule recovery; the repository does not start background threads itself.
+The maximum attempt count is configurable. Expired work that exhausts its attempts is marked FAILED. Completion and failure writes require the current worker ID and an unexpired lease, fencing stale workers after a takeover. Recovery claims one build at a time so later builds do not lose their leases while waiting behind a long-running build. A schema migration also makes legacy RUNNING records without lease metadata eligible for recovery. The local runtime now supervises recovery of expired RUNNING build leases at startup and on a periodic loop. This recovery worker deliberately does not claim QUEUED builds, because normal deployment builds are synchronous and claiming them in the background would race the request handler. A stale worker is fenced by its replaced lease; a recovered build can commit only under the new worker identity. Standalone users can continue to call `recover_pending()` when they explicitly own queue processing.
 
 ## Safety boundaries
 
