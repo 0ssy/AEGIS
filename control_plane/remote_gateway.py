@@ -260,6 +260,7 @@ class RemoteTransportGateway:
 
     def manage_remote_storage(
         self, node_id: str, payload: Mapping[str, Any],
+        *, idempotency_key: Optional[str] = None,
     ):
         """Submit an allow-listed storage operation to a trusted online node."""
         from .nodes import NodeHealth, NodeTrustState
@@ -284,6 +285,14 @@ class RemoteTransportGateway:
             payload.get("volume_id") or payload.get("snapshot_id")
             or payload.get("backup_id") or payload.get("new_volume_id") or "storage"
         )
+        if idempotency_key is None:
+            idempotency_key = f"storage-{uuid.uuid4()}"
+        if (
+            not isinstance(idempotency_key, str) or not idempotency_key.strip()
+            or len(idempotency_key) > 128
+            or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-" for char in idempotency_key)
+        ):
+            raise ValueError("idempotency_key must be a safe 1-128 character identifier")
         command = AgentCommand(
             target_node_id=node_id,
             workload_id=str(resource_id),
@@ -291,7 +300,7 @@ class RemoteTransportGateway:
             operation=AgentOperation.MANAGE_STORAGE,
             controller_id=controller_id,
             controller_epoch=epoch,
-            idempotency_key=f"storage-{uuid.uuid4()}",
+            idempotency_key=idempotency_key,
             correlation_id=str(uuid.uuid4()),
             issued_at=now.isoformat(),
             deadline=deadline.isoformat(),
