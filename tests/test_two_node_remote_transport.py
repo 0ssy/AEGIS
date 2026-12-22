@@ -223,7 +223,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.assertFalse(result.duplicate)
             pending = self.node_inboxes[node_id].pending()
             self.assertEqual(len(pending), 1)
-            self.assertEqual(pending[0].target_node_id, node_id)
+            self.assertEqual(pending[0]["node_id"], node_id)
 
         self.assertEqual(len(self.node_inboxes["node-a"].pending()), 1)
         self.assertEqual(len(self.node_inboxes["node-b"].pending()), 1)
