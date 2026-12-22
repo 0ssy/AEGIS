@@ -260,11 +260,15 @@ class ReconciliationController:
             return None, {}, "desired workload is missing immutable artifact or runtime"
         if runtime != "oci" or not isinstance(config, Mapping):
             return None, {}, "desired workload runtime or config is unsupported"
+        resource_contract_version = spec.get("resource_contract_version", "1.0")
+        if resource_contract_version != "1.0":
+            return None, {}, "desired workload resource contract version is unsupported"
         readiness_probe = spec.get("readiness_probe")
         if readiness_probe is not None and readiness_probe != "oci_healthcheck":
             return None, {}, "desired workload readiness_probe is unsupported"
         payload = {
             "artifact_id": artifact_id, "runtime": runtime,
+            "resource_contract_version": resource_contract_version,
             "config": dict(config), "scope": scope,
         }
         if readiness_probe is not None:
