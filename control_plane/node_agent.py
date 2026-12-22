@@ -176,7 +176,7 @@ class DockerCLIAdapter:
             if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
                 raise ValueError("port protocol must be tcp or udp")
             host_ip = item.get("host_ip", "127.0.0.1")
-            if host_ip not in {"127.0.0.1", "0.0.0.0"}:
+            if not isinstance(host_ip, str) or host_ip not in {"127.0.0.1", "0.0.0.0"}:
                 raise ValueError("port host_ip must be 127.0.0.1 or 0.0.0.0")
             identity = (item["host_port"], protocol)
             if identity in used:
