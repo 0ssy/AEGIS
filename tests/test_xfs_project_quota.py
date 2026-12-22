@@ -18,6 +18,7 @@ class FakeXFSRunner:
         self.options = options
         self.calls = []
         self.hard_limits = {}
+        self.hard_inode_limits = {}
 
     def __call__(self, command, **kwargs):
         self.calls.append(list(command))
@@ -51,6 +52,19 @@ class FakeXFSRunner:
                 else:
                     raise AssertionError(f"unexpected quota limit {value!r}")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if operation.startswith("limit -p ihard="):
+                parts = operation.split()
+                limit = parts[2]
+                project_id = int(parts[3])
+                self.hard_inode_limits[project_id] = int(limit.split("=", 1)[1])
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+            if operation == "report -p -i -n":
+                lines = ["Project ID Used Soft Hard Warn/Grace"]
+                for project_id, hard in sorted(self.hard_inode_limits.items()):
+                    lines.append(f"{project_id} 0 0 {hard} 00 [------]")
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="\\n".join(lines), stderr=""
+                )
             if operation == "report -p -n":
                 lines = ["Project ID Used Soft Hard Warn/Grace"]
                 for project_id, hard in sorted(self.hard_limits.items()):
@@ -72,15 +86,15 @@ class FakeQuotaBackend:
     def preflight(self, root):
         self.preflight_root = root
 
-    def apply(self, path, project_id, capacity_bytes):
+    def apply(self, path, project_id, capacity_bytes, *, inode_limit=None):
         if self.fail_apply:
             raise XFSQuotaError("simulated quota application failure")
-        self.applied[project_id] = (str(path), capacity_bytes)
+        self.applied[project_id] = (str(path), capacity_bytes, inode_limit)
 
-    def verify(self, path, project_id, capacity_bytes):
+    def verify(self, path, project_id, capacity_bytes, *, inode_limit=None):
         if self.invalid_after_apply:
             return False
-        return self.applied.get(project_id) == (str(path), capacity_bytes)
+        return self.applied.get(project_id) == (str(path), capacity_bytes, inode_limit)
 
     def remove(self, path, project_id):
         self.removed.append(project_id)
@@ -110,10 +124,30 @@ class XFSProjectQuotaBackendTests(unittest.TestCase):
         commands = [call[3] for call in self.runner.calls if call[0] == "xfs_quota" and len(call) > 3]
         self.assertIn("limit -p bhard=2k 10001", commands)
 
+    def test_applies_and_verifies_hard_inode_limit(self):
+        self.backend.apply(
+            self.volume_path, 10006, 8192, inode_limit=4096
+        )
+        self.assertEqual(self.runner.hard_limits[10006], 8)
+        self.assertEqual(self.runner.hard_inode_limits[10006], 4096)
+        commands = [
+            call[3] for call in self.runner.calls
+            if call[0] == "xfs_quota" and len(call) > 3
+        ]
+        self.assertIn("limit -p ihard=4096 10006", commands)
+
+    def test_inode_limit_rejects_zero_boolean_and_out_of_range_values(self):
+        for value in (0, True, 2_147_483_648, 1.5):
+            with self.assertRaises(ValueError):
+                self.backend.apply(
+                    self.volume_path, 10007, 8192, inode_limit=value
+                )
+
     def test_remove_clears_project_assignment_and_hard_limit(self):
         self.backend.apply(self.volume_path, 10002, 4096)
         self.backend.remove(self.volume_path, 10002)
         self.assertEqual(self.runner.hard_limits[10002], 0)
+        self.assertEqual(self.runner.hard_inode_limits[10002], 0)
         commands = [call[3] for call in self.runner.calls if call[0] == "xfs_quota" and len(call) > 3]
         self.assertTrue(any(command.startswith("project -C") for command in commands))
 
@@ -172,8 +206,12 @@ class VolumeProviderHardQuotaIntegrationTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_provision_attach_and_delete_use_kernel_quota_backend(self):
-        record = self.provider.provision("project-a", "database", 8192)
+        record = self.provider.provision(
+            "project-a", "database", 8192, inode_limit=2048
+        )
         self.assertTrue(record.quota_enforced)
+        self.assertTrue(record.inode_quota_enforced)
+        self.assertEqual(record.inode_limit, 2048)
         self.assertEqual(self.backend.preflight_root, str(self.provider.root))
         self.assertEqual(record.capacity_bytes, 8192)
         self.assertEqual(self.provider.attach(
@@ -182,6 +220,19 @@ class VolumeProviderHardQuotaIntegrationTests(unittest.TestCase):
         self.provider.detach("project-a", "database", "postgres", generation=1)
         self.assertTrue(self.provider.delete("project-a", "database"))
         self.assertEqual(self.backend.removed, [10000])
+
+    def test_inode_limit_requires_a_kernel_quota_backend(self):
+        provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "admission-only"),
+            node_id="node-b",
+        )
+        try:
+            with self.assertRaisesRegex(ValueError, "quota backend"):
+                provider.provision(
+                    "project-a", "no-inodes", 8192, inode_limit=1024
+                )
+        finally:
+            provider.close()
 
     def test_backend_apply_failure_leaves_no_volume_or_directory(self):
         self.backend.fail_apply = True
