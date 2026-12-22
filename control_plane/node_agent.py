@@ -433,6 +433,9 @@ class DockerCLIAdapter:
         config = payload.get("config", {})
         if not isinstance(config, Mapping):
             raise ValueError("config must be an object")
+        resource_contract_version = payload.get("resource_contract_version", "1.0")
+        if resource_contract_version != "1.0":
+            raise ValueError("unsupported workload resource contract version")
         if scope is not None:
             self._validate_scope(scope)
         network_mode = config.get("network_mode", "isolated")
@@ -492,6 +495,7 @@ class DockerCLIAdapter:
         labels = {
             "io.aegis.managed": "true", "io.aegis.node": node_id,
             "io.aegis.workload": workload_id, "io.aegis.generation": str(generation),
+            "io.aegis.resource-contract": resource_contract_version,
         }
         if scope is not None:
             labels["io.aegis.scope"] = scope
