@@ -247,6 +247,9 @@ class LocalControlPlaneRuntime:
             self.deployment_service.placement_scheduler = DeterministicScheduler(
                 gateway.fleet.placement_registry
             )
+            lease_provider = lambda _node_id: self.scheduler.current_controller_lease()
+            gateway.controller_lease_provider = lease_provider
+            gateway.heartbeat_server.controller_lease_provider = lease_provider
 
     def _inbox_for_node(self, node_id: str):
         if node_id == self.node_id:

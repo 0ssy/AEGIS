@@ -88,3 +88,29 @@ and removes the archive after processing.
 The node must have sufficient free disk space for the temporary archive and
 the imported image. Resumable uploads and crash-orphan cleanup are not yet
 implemented.
+
+
+## Controller lease renewal and command fencing
+
+The controller heartbeat endpoint may return the current elected controller
+identity, epoch, and lease expiry. LocalControlPlaneRuntime attaches its
+durable scheduler lease provider to RemoteTransportGateway automatically.
+A standalone gateway must be configured with a controller_lease_provider.
+
+RemoteNodeAgentRuntime stores each authenticated lease renewal in its durable
+SQLiteControllerFenceStore. New command execution is permitted only while
+that controller lease remains live. If heartbeat renewal fails and the lease
+expires, NodeAgentService:
+
+1. Continues attempting authenticated heartbeats with bounded backoff.
+2. Blocks new command polling and execution.
+3. Leaves already-running workloads and their restart policies unchanged.
+4. Reports command-processing-fenced state in its next successful heartbeat.
+5. Resumes command processing only after a fresh authenticated controller
+   lease is received.
+
+This is command-plane fencing, not workload shutdown or automatic failover.
+AEGIS must preserve already-running workload continuity during a control-plane
+outage. A node that is unreachable or cannot be proven stopped is not
+considered safe to reschedule elsewhere. Automatic node-loss migration remains
+disabled until storage ownership, fencing, and recovery semantics are proven.
