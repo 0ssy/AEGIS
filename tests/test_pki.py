@@ -68,7 +68,8 @@ class TestNodePKIEnrollment(unittest.TestCase):
     def test_revocation_invalidates_certificate_and_updates_crl(self):
         token = self.enrollment.issue_bootstrap_token("worker-a")
         _, csr = generate_identity_csr(
-            "node", "worker-a", passphrase=self.node_passphrase
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
         )
         certificate_pem = self.enrollment.enroll("worker-a", token, csr)
         cert = x509.load_pem_x509_certificate(certificate_pem)
@@ -111,6 +112,39 @@ class TestNodePKIEnrollment(unittest.TestCase):
         )
         self.assertEqual(reloaded.certificate_pem, self.authority.certificate_pem)
         reloaded.close()
+
+
+    def test_peer_identity_verification_checks_uri_san_and_der_certificate(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
+        )
+        certificate_pem = self.enrollment.enroll("worker-a", token, csr)
+        cert = x509.load_pem_x509_certificate(certificate_pem)
+        der = cert.public_bytes(__import__("cryptography").hazmat.primitives.serialization.Encoding.DER)
+        self.assertTrue(self.authority.verify_peer_identity(der, "node", "worker-a"))
+        self.assertFalse(self.authority.verify_peer_identity(der, "controller", "worker-a"))
+        self.authority.revoke(cert.serial_number)
+        self.assertFalse(self.authority.verify_peer_identity(der, "node", "worker-a"))
+
+    def test_one_time_token_cannot_be_consumed_concurrently(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+
+        def attempt():
+            try:
+                return self.enrollment.enroll("worker-a", token, csr)
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sum(result is not None for result in results), 1)
 
 
 if __name__ == "__main__":
