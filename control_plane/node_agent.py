@@ -1205,8 +1205,18 @@ class NodeAgent:
                 generation = self.desired_generation(row["workload_id"])
             command_generation = int(row["workload_generation"])
             if op == AgentOperation.MANAGE_STORAGE:
+                try:
+                    result = self._manage_storage(payload)
+                except PermissionError:
+                    raise
+                except Exception as exc:
+                    # Provider errors can contain host paths or subprocess
+                    # details; only the exception type crosses the mTLS link.
+                    raise RuntimeExecutionError(
+                        f"remote storage operation failed: {type(exc).__name__}"
+                    ) from exc
                 detail = json.dumps(
-                    self._manage_storage(payload), sort_keys=True, separators=(",", ":")
+                    result, sort_keys=True, separators=(",", ":")
                 )[:2000]
                 raise _StorageCommandCompleted(detail)
             if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
