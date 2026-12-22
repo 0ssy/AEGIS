@@ -1,0 +1,209 @@
+"""Encrypted, integrity-checked backup and restore for the local AEGIS CA.
+
+Backups contain the CA key, certificate, revocation database, and signed CRL.
+The archive is encrypted with AES-256-GCM using a passphrase-derived key.
+Restore is deliberately non-destructive: the destination must not exist.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import tempfile
+from typing import Final
+import zipfile
+from io import BytesIO
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+
+from .pki import NodeCertificateAuthority, PKIError
+
+
+class PKIBackupError(RuntimeError):
+    """A CA backup is invalid, cannot be decrypted, or cannot be restored."""
+
+
+_MAGIC: Final[bytes] = b"AEGIS-CA-BACKUP\x01"
+_SALT_BYTES: Final[int] = 16
+_NONCE_BYTES: Final[int] = 12
+_KEY_BYTES: Final[int] = 32
+_ITERATIONS: Final[int] = 600_000
+_MAX_BACKUP_BYTES: Final[int] = 64 * 1024 * 1024
+_FILES: Final[tuple[str, ...]] = (
+    "ca-key.pem",
+    "ca-cert.pem",
+    "ca-crl.pem",
+    "revocations.sqlite",
+)
+
+
+def _derive_key(passphrase: bytes, salt: bytes) -> bytes:
+    if not isinstance(passphrase, bytes) or len(passphrase) < 16:
+        raise ValueError("backup passphrase must contain at least 16 bytes")
+    return PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=_KEY_BYTES,
+        salt=salt,
+        iterations=_ITERATIONS,
+    ).derive(passphrase)
+
+
+def create_ca_backup(authority: NodeCertificateAuthority, *, passphrase: bytes) -> bytes:
+    """Return an authenticated encrypted snapshot of the CA and revocation state."""
+    if not isinstance(authority, NodeCertificateAuthority):
+        raise TypeError("authority must be a NodeCertificateAuthority")
+    if not isinstance(passphrase, bytes) or len(passphrase) < 16:
+        raise ValueError("backup passphrase must contain at least 16 bytes")
+
+    with authority._lock:
+        with tempfile.TemporaryDirectory(prefix="aegis-ca-backup-") as temporary:
+            root = Path(temporary)
+            database_path = root / "revocations.sqlite"
+            destination = sqlite3.connect(str(database_path))
+            try:
+                authority._db.backup(destination)
+                destination.commit()
+            finally:
+                destination.close()
+
+            payload = BytesIO()
+            with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in _FILES:
+                    source = authority.storage_dir / name
+                    if source.is_symlink() or not source.is_file():
+                        raise PKIBackupError(f"CA backup source is missing or unsafe: {name}")
+                    data = database_path.read_bytes() if name == "revocations.sqlite" else source.read_bytes()
+                    archive.writestr(name, data)
+
+    plaintext = payload.getvalue()
+    if len(plaintext) > _MAX_BACKUP_BYTES:
+        raise PKIBackupError("CA backup exceeds the maximum supported size")
+    salt = os.urandom(_SALT_BYTES)
+    nonce = os.urandom(_NONCE_BYTES)
+    key = _derive_key(passphrase, salt)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, _MAGIC)
+    return _MAGIC + salt + nonce + ciphertext
+
+
+def restore_ca_backup(
+    backup: bytes,
+    destination: str,
+    *,
+    backup_passphrase: bytes,
+    ca_passphrase: bytes,
+) -> Path:
+    """Restore a CA backup into a new directory without overwriting existing data.
+
+    The CA's own passphrase is used to validate the encrypted private key before
+    the staged directory is atomically published at the requested destination.
+    """
+    if not isinstance(backup, bytes) or len(backup) > _MAX_BACKUP_BYTES:
+        raise PKIBackupError("CA backup is missing or exceeds the maximum supported size")
+    minimum = len(_MAGIC) + _SALT_BYTES + _NONCE_BYTES + 16
+    if len(backup) < minimum or not backup.startswith(_MAGIC):
+        raise PKIBackupError("CA backup header is invalid")
+    if not isinstance(ca_passphrase, bytes) or len(ca_passphrase) < 16:
+        raise ValueError("CA passphrase must contain at least 16 bytes")
+
+    offset = len(_MAGIC)
+    salt = backup[offset:offset + _SALT_BYTES]
+    offset += _SALT_BYTES
+    nonce = backup[offset:offset + _NONCE_BYTES]
+    ciphertext = backup[offset + _NONCE_BYTES:]
+    try:
+        plaintext = AESGCM(_derive_key(backup_passphrase, salt)).decrypt(
+            nonce, ciphertext, _MAGIC
+        )
+    except (InvalidTag, ValueError) as exc:
+        raise PKIBackupError("CA backup authentication failed") from exc
+
+    target = Path(destination).expanduser().resolve()
+    if target.exists():
+        raise PKIBackupError("CA restore destination already exists; refusing to overwrite")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent))
+    published = False
+    try:
+        try:
+            with zipfile.ZipFile(BytesIO(plaintext), "r") as archive:
+                infos = archive.infolist()
+                names = [info.filename for info in infos]
+                if len(names) != len(_FILES) or set(names) != set(_FILES):
+                    raise PKIBackupError("CA backup must contain exactly the four required files")
+                total = 0
+                for info in infos:
+                    mode = (info.external_attr >> 16) & 0xFFFF
+                    if stat.S_ISLNK(mode) or (mode and not (stat.S_ISREG(mode) or info.is_dir())):
+                        raise PKIBackupError("CA backup contains an unsupported filesystem entry")
+                    if info.is_dir():
+                        raise PKIBackupError("CA backup must not contain directory entries")
+                    total += info.file_size
+                    if info.file_size < 0 or total > _MAX_BACKUP_BYTES:
+                        raise PKIBackupError("CA backup expands beyond the maximum supported size")
+                    data = archive.read(info)
+                    if len(data) != info.file_size:
+                        raise PKIBackupError("CA backup entry length is inconsistent")
+                    output = stage / info.filename
+                    with output.open("xb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+        except (zipfile.BadZipFile, OSError, KeyError) as exc:
+            if isinstance(exc, PKIBackupError):
+                raise
+            raise PKIBackupError("CA backup archive is malformed") from exc
+
+        os.chmod(stage / "ca-key.pem", 0o600)
+        os.chmod(stage / "ca-cert.pem", 0o644)
+        os.chmod(stage / "ca-crl.pem", 0o644)
+        os.chmod(stage / "revocations.sqlite", 0o600)
+        os.chmod(stage, 0o700)
+
+        database = sqlite3.connect(str(stage / "revocations.sqlite"))
+        try:
+            integrity = database.execute("PRAGMA integrity_check").fetchone()
+            if integrity is None or integrity[0] != "ok":
+                raise PKIBackupError("CA revocation database failed its integrity check")
+            columns = {
+                row[1] for row in database.execute("PRAGMA table_info(revoked_certificate)")
+            }
+            if columns != {"serial_number", "revoked_at", "reason"}:
+                raise PKIBackupError("CA revocation database schema is invalid")
+        except sqlite3.DatabaseError as exc:
+            raise PKIBackupError("CA revocation database is malformed") from exc
+        finally:
+            database.close()
+
+        try:
+            restored = NodeCertificateAuthority(str(stage), passphrase=ca_passphrase)
+            try:
+                certificate = restored._certificate
+                if certificate.subject != certificate.issuer:
+                    raise PKIBackupError("restored CA certificate is not self-signed")
+                crl = __import__("cryptography").x509.load_pem_x509_crl(restored.crl_pem)
+                certificate.public_key().verify(
+                    crl.signature,
+                    crl.tbs_certlist_bytes,
+                    __import__("cryptography").hazmat.primitives.asymmetric.ec.ECDSA(
+                        crl.signature_hash_algorithm
+                    ),
+                )
+            finally:
+                restored.close()
+        except (PKIError, ValueError, TypeError, OSError) as exc:
+            if isinstance(exc, PKIBackupError):
+                raise
+            raise PKIBackupError("restored CA key, certificate, or revocation state is invalid") from exc
+
+        os.replace(stage, target)
+        published = True
+        return target
+    finally:
+        if not published and stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
