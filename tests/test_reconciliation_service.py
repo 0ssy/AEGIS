@@ -102,4 +102,54 @@ class TestReconciliationService(unittest.TestCase):
                 scheduler.close()
                 repo.close()
 
+    def test_controller_epoch_survives_database_close_and_process_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "durable-controller.sqlite"
+            repository = SQLiteStateRepository(str(path))
+            scheduler = DurableSchedulerStore(str(path))
+            inbox = AgentCommandInbox(local_node_id="node-a")
+            first = ReconciliationService(
+                controller_id="controller-before-restart",
+                repository=repository,
+                scheduler=scheduler,
+                reconciler=ReconciliationController(repository, clock=lambda: NOW),
+                inbox_for_node=lambda node: inbox,
+                lease_seconds=5,
+                clock=lambda: NOW,
+            )
+            try:
+                first.run_once()
+                lease = scheduler.current_controller_lease()
+                self.assertEqual(lease.epoch, 1)
+            finally:
+                inbox.close()
+                scheduler.close()
+                repository.close()
+
+            # Reopen both SQLite stores as a new process would. The new leader
+            # can acquire only after expiry and must advance the fencing epoch.
+            repository = SQLiteStateRepository(str(path))
+            scheduler = DurableSchedulerStore(str(path))
+            inbox = AgentCommandInbox(local_node_id="node-a")
+            try:
+                restarted = ReconciliationService(
+                    controller_id="controller-after-restart",
+                    repository=repository,
+                    scheduler=scheduler,
+                    reconciler=ReconciliationController(
+                        repository, clock=lambda: NOW + timedelta(seconds=6)
+                    ),
+                    inbox_for_node=lambda node: inbox,
+                    lease_seconds=5,
+                    clock=lambda: NOW + timedelta(seconds=6),
+                )
+                restarted.run_once()
+                lease = scheduler.current_controller_lease()
+                self.assertEqual(lease.controller_id, "controller-after-restart")
+                self.assertEqual(lease.epoch, 2)
+            finally:
+                inbox.close()
+                scheduler.close()
+                repository.close()
+
 if __name__=="__main__": unittest.main()
