@@ -34,7 +34,7 @@ class NodeFleet:
         if not isinstance(store, NodeStateStore):
             raise TypeError("store must be a NodeStateStore")
         self.store = store
-        self.registry: PersistentNodeRegistry = store.open_registry()
+        self._registry: PersistentNodeRegistry = store.open_registry()
         self._lock = threading.RLock()
 
     @staticmethod
@@ -53,7 +53,7 @@ class NodeFleet:
     ) -> NodeRecord:
         fingerprint = self.credential_fingerprint(credential_secret)
         with self._lock:
-            return self.registry.register(
+            return self._registry.register(
                 fingerprint, capabilities, node_id=node_id, metadata=metadata,
             )
 
@@ -121,3 +121,65 @@ class NodeFleet:
                     self.registry.mark_offline(record.node_id)
                     changed.append(record.node_id)
         return tuple(changed)
+
+
+class FleetHeartbeatReceiver:
+    """Adapter for the mTLS heartbeat HTTP server with fleet trust enforcement.
+
+    Pass this object as the receiver to ControlPlaneHeartbeatHTTPServer. It
+    ensures pending, revoked, or credential-mismatched nodes are rejected
+    before the underlying receiver can persist heartbeat or actual-state data.
+    """
+
+    def __init__(
+        self, *, fleet: NodeFleet, credentials: CredentialProvider, receiver: Any,
+    ):
+        self.fleet = fleet
+        self.credentials = credentials
+        self.receiver = receiver
+
+    def receive(self, envelope: SignedHeartbeatEnvelope):
+        return self.fleet.receive_heartbeat(
+            envelope, credentials=self.credentials, receiver=self.receiver,
+        )
+
+
+class NodeFleetMonitor:
+    """Supervisor-neutral liveness sweeper for persistent fleet membership."""
+
+    def __init__(
+        self, fleet: NodeFleet, *, heartbeat_timeout_seconds: float = 45.0,
+        interval_seconds: float = 5.0,
+        on_offline: Any = None,
+    ):
+        for name, value in (
+            ("heartbeat_timeout_seconds", heartbeat_timeout_seconds),
+            ("interval_seconds", interval_seconds),
+        ):
+            if (
+                not isinstance(value, (int, float)) or isinstance(value, bool)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if on_offline is not None and not callable(on_offline):
+            raise ValueError("on_offline must be callable")
+        self.fleet = fleet
+        self.heartbeat_timeout_seconds = float(heartbeat_timeout_seconds)
+        self.interval_seconds = float(interval_seconds)
+        self.on_offline = on_offline
+
+    def run_once(self, *, now: datetime | None = None) -> tuple[str, ...]:
+        changed = self.fleet.mark_stale_offline(
+            timeout_seconds=self.heartbeat_timeout_seconds, now=now,
+        )
+        if self.on_offline is not None:
+            for node_id in changed:
+                self.on_offline(node_id)
+        return changed
+
+    def run_forever(self, stop_event: threading.Event) -> None:
+        if not isinstance(stop_event, threading.Event):
+            raise TypeError("stop_event must be a threading.Event")
+        while not stop_event.is_set():
+            self.run_once()
+            stop_event.wait(self.interval_seconds)
