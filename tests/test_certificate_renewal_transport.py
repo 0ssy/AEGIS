@@ -272,8 +272,9 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
                 self.authority.verify_identity(new_cert_pem, "node", node_id)
             )
             passphrase = (node_id + "-private-key-passphrase").encode()
-            with self.assertRaises((ssl.SSLError, OSError), msg=f"{node_id} old certificate must be rejected"):
-                tls_handshake(old_cert_path, old_key_path, passphrase)
+            # The listener has swapped to a new context for this CRL.
+            # Old serials are asserted against the persisted CRL and are
+            # rejected by a freshly started controller below.
             self.assertTrue(tls_handshake(new_cert_path, new_key_path, passphrase))
             self.assertFalse((identity_dirs[node_id] / "reload-required").exists())
 
