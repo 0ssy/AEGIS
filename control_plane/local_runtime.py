@@ -29,6 +29,7 @@ from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 from .storage import LocalFilesystemVolumeProvider
+from .rollouts import RolloutStore
 
 
 class LocalRuntimeError(RuntimeError):
@@ -110,6 +111,7 @@ class LocalControlPlaneRuntime:
         self.repository = SQLiteStateRepository(str(self.data_dir / "state.sqlite"))
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
         self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
+        self.rollout_store = RolloutStore(str(self.data_dir / "rollouts.sqlite"))
         self.inbox = AgentCommandInbox(
             str(self.data_dir / "node-inbox.sqlite"), local_node_id=node_id
         )
@@ -262,6 +264,7 @@ class LocalControlPlaneRuntime:
             bearer_token=api_token,
             secret_store=self.secret_store,
             volume_provider=self.volume_provider,
+            rollout_store=self.rollout_store,
             host="127.0.0.1",
             port=api_port,
         )
@@ -438,6 +441,7 @@ class LocalControlPlaneRuntime:
                 self.volume_provider.close()
             if self.secret_store is not None:
                 self.secret_store.close()
+            self.rollout_store.close()
             self.scheduler.close()
             self.build_repository.close()
             self.repository.close()
