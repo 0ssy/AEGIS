@@ -208,6 +208,7 @@ class TestIPMIStonithFencer(unittest.TestCase):
         self.temp.cleanup()
 
     def test_powers_off_source_and_returns_short_lived_verifiable_proof(self):
+        self.runner.powered_off = False
         proof = self.fencer(self.policy)
         self.assertEqual(proof.fencing_epoch, 5)
         self.assertTrue(self.fencer.verify(proof))
