@@ -225,6 +225,12 @@ The node-local persistent-storage foundation is now part of `main`:
 - Portable backup import and restore onto a second provider with a different
   node identity.
 - Remote node runtime composition includes its own node-local volume provider.
+- Optional fail-closed live-volume encryption enforcement verifies that the
+  storage root is backed by an active LUKS1/LUKS2 mapper. Local and remote
+  runtime constructors can require this check; encrypted-volume metadata is
+  persisted and the provider refuses to reopen such a database without a
+  successful verifier. The operator retains responsibility for device setup,
+  unlock, recovery keys, and boot-time availability.
 - Signed, replay-protected mTLS streaming exports node-local backup archives to
   the controller. The controller verifies the node-signed metadata, scope,
   credential identity, byte count, and SHA-256 before importing the archive;
@@ -241,10 +247,13 @@ The node-local persistent-storage foundation is now part of `main`:
 - Hard quotas on non-XFS filesystems, inode-count quotas, and live acceptance
   on a participating XFS host. The XFS backend enforces hard block limits only
   when explicitly configured; the default provider remains admission-only.
-- Encryption of live volume contents at rest. Snapshot archives and portable
-  backups now support optional AES-256-GCM encryption with separate durable
-  rotation journals and runtime keyring injection. Live volume files still
-  rely on host-level disk encryption and private filesystem permissions.
+- Live acceptance of the host-encryption gate on a participating LUKS host,
+  including boot-time unlock, reboot recovery, and workload I/O while the
+  encrypted mapper is mounted. The provider now supports fail-closed
+  `require_encrypted_storage` enforcement with the built-in direct-LUKS
+  verifier or an operator-supplied verifier. Snapshot archives and portable
+  backups separately support optional AES-256-GCM encryption with durable
+  rotation journals and runtime keyring injection.
 - Live-volume replication and automatic failover, application-consistent
   online snapshots, and policy-driven recovery-point retention. Remote volume,
   snapshot, and backup management uses the durable command outbox and signed
@@ -254,9 +263,9 @@ The node-local persistent-storage foundation is now part of `main`:
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
-  attach/delete races. Snapshot and backup rotation now recover interrupted
-  per-file replacements; live-volume encryption and its mount/recovery
-  lifecycle remain separate work.
+  attach/delete races. Snapshot and backup rotation recover interrupted
+  per-file replacements; host-level LUKS device provisioning and key recovery
+  remain operator responsibilities.
 
 ### Acceptance gate
 
