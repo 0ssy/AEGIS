@@ -21,8 +21,8 @@ class LinuxLUKSEncryptionVerifier:
     to /dev/mapper/<name> and cryptsetup confirms that mapper is active LUKS.
     """
 
-    _MAPPER = re.compile(r"^/dev/mapper/([A-Za-z0-9_.+-]+)(?:\\[.*\\])?$")
-    _LUKS_TYPE = re.compile(r"^\\s*type:\\s*LUKS[12]\\s*$", re.IGNORECASE | re.MULTILINE)
+    _MAPPER = re.compile(r"^/dev/mapper/([A-Za-z0-9_.+-]+)(?:\[.*\])?$")
+    _LUKS_TYPE = re.compile(r"^\s*type:\s*LUKS[12]\s*$", re.IGNORECASE | re.MULTILINE)
 
     def __init__(
         self,
