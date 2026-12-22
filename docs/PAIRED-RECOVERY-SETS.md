@@ -41,9 +41,16 @@ mutations are paused. Their underlying stores do not share one cross-database
 transaction. Pairing the files and recording a common timestamp does not itself
 make independently captured stores transactionally consistent.
 
-A scheduler integration must hold the deployment's global quiescence barrier
-across creation and verification of both components, then replicate the
-completed recovery-set file and verify its remote SHA-256 before pruning local
-history. Until the runtime provides that barrier, use the paired API only while
-the operator has paused the listed mutators. A periodic isolated restore drill
-is still required.
+The scheduled PKI backup service accepts a controller-state provider and a
+quiescence context manager. The operator CLI wires these together when all
+three controller store paths are supplied with `--controller-runtime-stopped`.
+Stop the controller process and all remote listeners before invoking it; the
+CLI also refuses to proceed while the persisted controller lease remains live.
+After both archives have been created and restore-verified, the scheduler
+replicates the complete recovery-set file through the configured strict-host-key
+SFTP destination and prunes local history only after remote SHA-256 verification.
+
+The stop flag is an operator assertion, not a service supervisor. Do not run the
+CLI against a live controller or while remote enrollment, heartbeat, or
+acknowledgement listeners are accepting writes. A periodic isolated restore
+drill is still required.

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,10 @@ import sys
 from typing import Optional, Sequence
 
 from .pki import NodeCertificateAuthority, NodeEnrollmentService, PKIError
+from .controller_state_backup import create_controller_state_backup
+from .durable_scheduler import DurableSchedulerStore
+from .node_store import NodeStateStore
+from .state_store import SQLiteStateRepository
 from .pki_backup import PKIBackupError
 from .pki_backup_service import (
     PKIBackupReplicationError,
@@ -33,6 +39,13 @@ def _parser() -> argparse.ArgumentParser:
     backup.add_argument("--ca-passphrase-file", required=True)
     backup.add_argument("--backup-passphrase-file", required=True)
     backup.add_argument("--enrollment-db")
+    backup.add_argument("--node-registry")
+    backup.add_argument("--desired-state-db")
+    backup.add_argument("--scheduler-db")
+    backup.add_argument(
+        "--controller-runtime-stopped", action="store_true",
+        help="confirm the AEGIS controller service and remote listeners are stopped for a consistent paired recovery point",
+    )
     backup.add_argument("--retention-count", type=int, default=30)
     backup.add_argument("--sftp-host")
     backup.add_argument("--sftp-user")
@@ -71,6 +84,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     authority = None
     enrollment_service = None
+    node_registry = None
+    state_repository = None
+    scheduler_store = None
     try:
         pki_dir = Path(args.pki_dir).expanduser().resolve()
         backup_dir_requested = Path(args.backup_dir).expanduser()
@@ -115,6 +131,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 timeout_seconds=args.sftp_timeout_seconds,
             )
 
+        controller_paths = (
+            args.node_registry, args.desired_state_db, args.scheduler_db,
+        )
+        controller_state_enabled = any(value is not None for value in controller_paths)
+        if controller_state_enabled and not all(value is not None for value in controller_paths):
+            raise ValueError(
+                "paired controller recovery requires --node-registry, --desired-state-db, and --scheduler-db together"
+            )
+        if controller_state_enabled and not args.controller_runtime_stopped:
+            raise ValueError(
+                "paired controller recovery requires --controller-runtime-stopped; stop the AEGIS service and remote listeners first"
+            )
+
         authority = NodeCertificateAuthority(
             str(pki_dir), passphrase=ca_passphrase
         )
@@ -129,6 +158,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 authority=authority,
                 database_path=str(enrollment_path),
             )
+        controller_state_backup_provider = None
+        recovery_set_quiesce = None
+        if controller_state_enabled:
+            node_path = Path(args.node_registry).expanduser()
+            state_path = Path(args.desired_state_db).expanduser()
+            scheduler_path = Path(args.scheduler_db).expanduser()
+            for path, label in (
+                (node_path, "node registry"),
+                (state_path, "desired-state database"),
+                (scheduler_path, "scheduler database"),
+            ):
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(f"{label} must be an existing regular file, not a symlink")
+            resolved_paths = (node_path.resolve(), state_path.resolve(), scheduler_path.resolve())
+            if len(set(resolved_paths)) != 3:
+                raise ValueError("node registry, desired-state, and scheduler stores must be separate files")
+            if any(
+                _inside(path, backup_dir) or _inside(path, pki_dir)
+                for path in resolved_paths
+            ):
+                raise ValueError("controller-state stores must be outside CA and backup directories")
+
+            node_registry = NodeStateStore(str(resolved_paths[0])).open_registry()
+            state_repository = SQLiteStateRepository(str(resolved_paths[1]))
+            scheduler_store = DurableSchedulerStore(str(resolved_paths[2]))
+
+            def assert_controller_stopped():
+                lease = scheduler_store.current_controller_lease()
+                if lease is None:
+                    return
+                lease_until = datetime.fromisoformat(lease.lease_until)
+                if lease_until.tzinfo is None or lease_until.astimezone(timezone.utc) > datetime.now(timezone.utc):
+                    raise ValueError(
+                        "controller lease is still active; stop the controller and wait for its lease to expire before backing up"
+                    )
+
+            @contextmanager
+            def recovery_quiescence():
+                # The operator stops the whole service (including mTLS
+                # listeners) before invoking this offline CLI. The persisted
+                # lease check fails closed if a controller still owns a live
+                # lease, and is repeated after both archives are captured.
+                if not args.controller_runtime_stopped:
+                    raise ValueError("controller runtime stop confirmation is required")
+                assert_controller_stopped()
+                yield
+                assert_controller_stopped()
+
+            controller_state_backup_provider = lambda passphrase: create_controller_state_backup(
+                node_registry, state_repository, scheduler_store,
+                passphrase=passphrase,
+            )
+            recovery_set_quiesce = recovery_quiescence
+
         scheduler = PKIBackupScheduler(
             authority,
             backup_directory=str(backup_dir),
@@ -137,6 +220,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             retention_count=args.retention_count,
             replicator=replicator,
             enrollment_service=enrollment_service,
+            controller_state_backup_provider=controller_state_backup_provider,
+            recovery_set_quiesce=recovery_set_quiesce,
         )
         result = scheduler.run_once()
         print(json.dumps({
@@ -146,6 +231,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "created_at": result.created_at.isoformat(),
             "replicated": result.replicated,
             "enrollment_database_included": enrollment_service is not None,
+            "controller_state_included": result.controller_state_included,
             "remote_reference": result.remote_reference,
         }, sort_keys=True))
         return 0
@@ -163,6 +249,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     finally:
         if enrollment_service is not None:
             enrollment_service.close()
+        if scheduler_store is not None:
+            scheduler_store.close()
+        if state_repository is not None:
+            state_repository.close()
         if authority is not None:
             authority.close()
 
