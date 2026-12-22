@@ -300,7 +300,10 @@ class TestDockerCLIAdapter(unittest.TestCase):
             "io.aegis.workload": "web",
             "io.aegis.generation": "3",
         }
-        inspected = {"Config": {"Labels": labels}}
+        inspected = {
+            "Name": "/" + DockerCLIAdapter._name("node-a", "web", 3, "project-a"),
+            "Config": {"Labels": labels},
+        }
         stats = {
             "ID": full_id[:12],
             "Container": "aegis-web",
