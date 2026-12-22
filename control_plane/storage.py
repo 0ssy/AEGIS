@@ -73,6 +73,7 @@ class SnapshotRecord:
     size_bytes: int
     sha256: str
     created_at: str
+    encryption_key_id: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -215,7 +216,8 @@ class LocalFilesystemVolumeProvider:
                 archive_path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                encryption_key_id TEXT
             );
             CREATE INDEX IF NOT EXISTS snapshots_volume_idx
                 ON snapshots(scope, volume_id, created_at);
@@ -241,6 +243,11 @@ class LocalFilesystemVolumeProvider:
             "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
             "ON volumes(project_id) WHERE project_id IS NOT NULL"
         )
+        snapshot_columns = {
+            row["name"] for row in self.connection.execute("PRAGMA table_info(snapshots)")
+        }
+        if "encryption_key_id" not in snapshot_columns:
+            self.connection.execute("ALTER TABLE snapshots ADD COLUMN encryption_key_id TEXT")
         backup_columns = {
             row["name"] for row in self.connection.execute("PRAGMA table_info(backups)")
         }
@@ -257,7 +264,19 @@ class LocalFilesystemVolumeProvider:
             )
             """
         )
+        self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS snapshot_rotation_journal(
+                snapshot_id TEXT PRIMARY KEY,
+                temporary_path TEXT NOT NULL,
+                new_key_id TEXT NOT NULL,
+                new_size_bytes INTEGER NOT NULL,
+                new_sha256 TEXT NOT NULL
+            )
+            """
+        )
         self._recover_backup_rotations()
+        self._recover_snapshot_rotations()
 
     @staticmethod
     def _component(value: str, label: str) -> str:
