@@ -88,11 +88,13 @@ returned certificate before the generation is published.
 
 The agent can run as a supervised loop with `run_forever(stop_event, ...)`.
 It uses bounded exponential retry backoff with injectable jitter. The
-`on_identity_rotated(cert_path, key_path)` callback runs only after the new
-generation is durable. If the callback fails, the new generation remains
-active because the old certificate has already been revoked; the supervisor
-must restart/reload using the new paths rather than rolling back to the old
-identity.
+`on_identity_rotated(cert_path, key_path)` callback runs after the new
+generation is durable. A durable `reload-required` marker is written before
+the active symlink is switched. If the callback fails, the new generation
+remains active because the old certificate has already been revoked; the
+agent retries the callback on the next loop/call without attempting another
+renewal. The marker is cleared only after the callback succeeds. If no callback
+is configured, the marker remains as an operator-visible restart requirement.
 
 Initial enrollment material must be installed into the generation layout with
 `NodeCertificateRenewalAgent.install_initial_identity(...)`. Existing
