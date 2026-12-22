@@ -1141,7 +1141,7 @@ class NodeCommandHTTPServer:
                     raw = self.rfile.read(length)
                     body = json.loads(raw)
                     envelope = outer._envelope_from_body(body)
-                    outer._verify_peer_identity(self, "controller", envelope.controller_id)
+                    outer._verify_peer_identity(self, "controller", envelope.command.controller_id)
                     result = outer.receiver.receive(envelope)
                     response = {
                         "command_id": result.command_id,
