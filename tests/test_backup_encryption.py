@@ -11,6 +11,7 @@ from control_plane.backup_crypto import (
 )
 from control_plane.storage import (
     LocalFilesystemVolumeProvider,
+    SnapshotIntegrityError,
 )
 
 
