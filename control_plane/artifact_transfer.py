@@ -112,6 +112,7 @@ class NodeArtifactReceiver:
         replay_guard: ReplayGuard, runtime: Any, storage_dir: str,
         max_archive_bytes: int = 10 * 1024 * 1024 * 1024,
         max_age_seconds: int = 900,
+        temporary_file_max_age_seconds: int = 3600,
         clock=lambda: datetime.now(timezone.utc),
         signer: ArtifactTransferSigner | None = None,
     ):
@@ -121,6 +122,8 @@ class NodeArtifactReceiver:
             raise ValueError("max_archive_bytes must be positive")
         if not isinstance(max_age_seconds, int) or isinstance(max_age_seconds, bool) or max_age_seconds < 1:
             raise ValueError("max_age_seconds must be positive")
+        if not isinstance(temporary_file_max_age_seconds, int) or isinstance(temporary_file_max_age_seconds, bool) or temporary_file_max_age_seconds < 1:
+            raise ValueError("temporary_file_max_age_seconds must be a positive integer")
         if not callable(clock):
             raise ValueError("clock must be callable")
         self.local_node_id = local_node_id
@@ -135,8 +138,30 @@ class NodeArtifactReceiver:
             pass
         self.max_archive_bytes = max_archive_bytes
         self.max_age_seconds = max_age_seconds
+        self.temporary_file_max_age_seconds = temporary_file_max_age_seconds
         self.clock = clock
         self.signer = signer or ArtifactTransferSigner()
+        self.cleanup_stale_temporary_files()
+
+    def cleanup_stale_temporary_files(self) -> tuple[str, ...]:
+        """Remove only old receiver-owned archive temps after a process restart."""
+        now = self.clock()
+        if not isinstance(now, datetime) or now.tzinfo is None:
+            raise ValueError("artifact receiver clock must return a timezone-aware datetime")
+        cutoff = now.timestamp() - self.temporary_file_max_age_seconds
+        removed = []
+        for candidate in self.storage_dir.glob("aegis-artifact-*.tar"):
+            try:
+                if candidate.is_symlink() or not candidate.is_file():
+                    continue
+                metadata = candidate.stat(follow_symlinks=False)
+                if metadata.st_mtime > cutoff:
+                    continue
+                candidate.unlink()
+                removed.append(candidate.name)
+            except FileNotFoundError:
+                continue
+        return tuple(removed)
 
     def receive_stream(
         self, envelope: ArtifactTransferEnvelope, stream: BinaryIO,
