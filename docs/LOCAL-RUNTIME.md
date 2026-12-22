@@ -83,3 +83,73 @@ Press Ctrl+C or send SIGTERM for graceful shutdown. The runtime stops background
 - No secret-reference backend. The HTTP deployment API rejects plaintext environment variables; a production secret store and runtime injection path are still required.
 - No remote artifact registry/distribution, multi-node scheduling, rolling deployments, rollback, or managed hosting.
 - The local API is not a remote operator gateway and must not be exposed beyond loopback.
+
+
+## Optional remote-node transport attachment
+
+The local control-plane runtime can attach a RemoteTransportGateway before
+startup. The gateway shares the runtime's SQLiteStateRepository and uses the
+runtime's live reconciliation lease callback. It provides mTLS command
+delivery, terminal acknowledgement ingestion, heartbeat/actual-state ingestion,
+fleet trust enforcement, and node liveness monitoring.
+
+The required composition order is:
+
+1. Construct LocalControlPlaneRuntime.
+2. Create or load a persistent NodeFleet and register each remote node with
+   the same HMAC credential secret provisioned on that node.
+3. Explicitly approve the node. It remains ineligible for execution until its
+   first accepted heartbeat establishes ONLINE health.
+4. Construct a CredentialProvider for node heartbeat/acknowledgement
+   credentials and a controller AgentCredential whose identity matches
+   runtime.controller_id.
+5. Construct RemoteTransportGateway using runtime.repository and
+   runtime.reconciliation_service.current_lease as controller_lease.
+6. Call runtime.attach_remote_gateway(gateway) before runtime.start().
+
+Example wiring (certificate paths and credentials must come from the operator's
+secure provisioning process):
+
+```python
+runtime = LocalControlPlaneRuntime(...)
+
+fleet = NodeFleet(NodeStateStore(data_dir / "nodes.json"))
+fleet.register(
+    node_id="worker-a",
+    credential_secret=node_hmac_secret,
+    capabilities=worker_capabilities,
+)
+fleet.approve("worker-a")
+
+gateway = RemoteTransportGateway(
+    repository=runtime.repository,
+    fleet=fleet,
+    credentials=node_credential_provider,
+    controller_credential=AgentCredential(
+        runtime.controller_id, controller_key_id, controller_hmac_secret
+    ),
+    controller_lease=runtime.reconciliation_service.current_lease,
+    data_dir=str(data_dir / "remote-transport"),
+    server_cert=control_plane_server_cert,
+    server_key=control_plane_server_key,
+    node_client_ca=node_client_ca,
+    controller_client_cert=controller_client_cert,
+    controller_client_key=controller_client_key,
+    remote_nodes=(
+        RemoteNodeEndpoint("worker-a", "https://worker-a.example:9443", worker_server_ca),
+    ),
+)
+runtime.attach_remote_gateway(gateway)
+runtime.start()
+```
+
+The remote node's RemoteNodeAgentRuntime must use the matching controller
+identity/secret, node identity/secret, certificates, and separate
+acknowledgement_url and heartbeat_url values matching the gateway listeners.
+
+The gateway can route authorized reconciliation commands to trusted, ONLINE
+remote nodes. The application deployment API remains local-build-only until
+remote OCI artifact distribution is implemented. Remote workloads therefore
+must already have their immutable OCI image available on the target node.
+This attachment does not yet provide cluster overlay networking, persistent
+volumes, multi-node placement/failover, or production PKI enrollment.

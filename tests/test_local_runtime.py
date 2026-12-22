@@ -4,12 +4,16 @@ import tempfile
 import time
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from cryptography.fernet import Fernet
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from control_plane.agent_commands import AgentOperation
 from control_plane.contracts import Ownership, ResourceRef
+from control_plane.nodes import NodeHealth, NodeTrustState
 from control_plane.local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
 from control_plane.state import DesiredState, ResourceState
 
@@ -184,6 +188,71 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             read_future = pool.submit(read)
             renew_future.result(timeout=10)
             read_future.result(timeout=10)
+
+
+    def test_remote_gateway_routes_only_trusted_online_nodes(self):
+        remote_inbox = object()
+        record = SimpleNamespace(
+            trust_state=NodeTrustState.TRUSTED,
+            health=NodeHealth.ONLINE,
+        )
+        gateway = SimpleNamespace(
+            repository=self.runtime.repository,
+            remote_inboxes={"node-remote": remote_inbox},
+            fleet=SimpleNamespace(get=lambda node_id: record),
+            inbox_for_node=lambda node_id: remote_inbox,
+            start=Mock(),
+            close=Mock(),
+        )
+        self.runtime.attach_remote_gateway(gateway)
+        self.assertIs(self.runtime._inbox_for_node("node-remote"), remote_inbox)
+        resource = ResourceRef(
+            "remote-web", "workload", "local", Ownership.AEGIS,
+            {"node_id": "node-remote"},
+        )
+        self.assertTrue(self.runtime.reconciliation_controller.authorize(
+            resource, AgentOperation.START_WORKLOAD, "MISSING"
+        ))
+        record.health = NodeHealth.OFFLINE
+        self.assertFalse(self.runtime.reconciliation_controller.authorize(
+            resource, AgentOperation.START_WORKLOAD, "MISSING"
+        ))
+        record.trust_state = NodeTrustState.PENDING
+        record.health = NodeHealth.ONLINE
+        self.assertFalse(self.runtime.reconciliation_controller.authorize(
+            resource, AgentOperation.START_WORKLOAD, "MISSING"
+        ))
+
+    def test_remote_gateway_starts_before_first_reconciliation(self):
+        gateway = SimpleNamespace(
+            repository=self.runtime.repository,
+            remote_inboxes={},
+            fleet=SimpleNamespace(get=lambda node_id: None),
+            inbox_for_node=Mock(),
+            start=Mock(),
+            close=Mock(),
+        )
+        self.runtime.attach_remote_gateway(gateway)
+        self.runtime.reconciliation_service.run_once = Mock(
+            side_effect=lambda: self.assertTrue(gateway.start.called)
+        )
+        self.runtime.start()
+        self.assertTrue(gateway.start.called)
+        gateway.close.assert_not_called()
+
+    def test_remote_gateway_must_be_attached_before_runtime_start(self):
+        self.runtime.start()
+        gateway = SimpleNamespace(
+            repository=self.runtime.repository,
+            remote_inboxes={},
+            fleet=SimpleNamespace(),
+            inbox_for_node=Mock(),
+            start=Mock(),
+            close=Mock(),
+        )
+        with self.assertRaises(LocalRuntimeError):
+            self.runtime.attach_remote_gateway(gateway)
+
 
 if __name__ == "__main__":
     unittest.main()
