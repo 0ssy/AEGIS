@@ -245,7 +245,7 @@ class LocalControlPlaneRuntime:
         if self.remote_gateway is not None:
             return self.remote_gateway.inbox_for_node(node_id)
         raise LocalRuntimeError(
-            "remote command delivery requires an attached RemoteTransportGateway"
+            "remote node command delivery requires an attached RemoteTransportGateway"
         )
 
     def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:
