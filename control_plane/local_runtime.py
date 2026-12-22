@@ -99,6 +99,10 @@ class LocalControlPlaneRuntime:
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
             secret_tmp_dir=self.secret_tmp_dir,
+            overlay_network_provider=overlay_network_provider,
+        )
+        self.overlay_network_provider = overlay_network_provider or getattr(
+            self.workload_runtime, "overlay_network_provider", None
         )
         self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
 
