@@ -128,6 +128,16 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(config["env"]["HTTPS_PROXY"], "http://aegis-egress-proxy:3128")
         self.assertNotIn("egress_policy", config)
 
+    def test_egress_policy_reserves_proxy_environment_variables(self):
+        with self.assertRaisesRegex(ValueError, "proxy environment names are reserved"):
+            self.request(config={
+                "network_mode": "overlay",
+                "egress_policy": {
+                    "allow": [{"host": "api.example.com", "ports": [443]}],
+                },
+                "env": {"HTTP_PROXY": "http://attacker.invalid:3128"},
+            })
+
     def test_egress_policy_requires_overlay_networking(self):
         with self.assertRaisesRegex(ValueError, "requires overlay networking"):
             self.request(config={
