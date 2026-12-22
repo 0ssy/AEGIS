@@ -241,7 +241,7 @@ class DockerCLIAdapter:
                 stats = json.loads(line)
             except (TypeError, ValueError) as exc:
                 raise RuntimeExecutionError("Malformed OCI resource statistics") from exc
-            short_id = str(stats.get("Container") or stats.get("ID") or "")[:12]
+            short_id = str(stats.get("ID") or stats.get("Container") or "")[:12]
             container_id = by_prefix.get(short_id)
             if container_id is None:
                 raise RuntimeExecutionError("OCI resource sample references an unknown container")
