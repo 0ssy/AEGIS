@@ -126,7 +126,7 @@ class RolloutStore:
             self.connection.execute("ALTER TABLE rollout ADD COLUMN target_instance_id TEXT")
         self.connection.execute(
             "UPDATE rollout SET target_instance_id=workload_id "
-            "WHERE target_instance_id IS NULL OR target_instance_id=''
+            "WHERE target_instance_id IS NULL OR target_instance_id=''"
         )
         self.connection.execute(
             "UPDATE rollout SET previous_instance_id=workload_id "
