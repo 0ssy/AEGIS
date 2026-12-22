@@ -33,10 +33,19 @@ the deployment's secret manager or protected operator environment. The archive
 uses PBKDF2-HMAC-SHA256 key derivation and AES-256-GCM authenticated encryption.
 The archive is bounded to 256 MiB.
 
-The snapshot acquires locks in the fixed order fleet registry, desired-state
-repository, then durable scheduler. SQLite online backups are used for both
-databases. The fleet registry is serialized from its locked in-memory snapshot,
-which is published only after its atomic file write succeeds.
+The snapshot acquires locks in the fixed order fleet registry,
+desired-state repository, then durable scheduler. SQLite online backups are
+used for both databases. The fleet registry is serialized from its locked
+in-memory snapshot, which is published only after its atomic file write
+succeeds.
+
+These stores do not participate in one cross-database transaction. The locks
+make each individual snapshot coherent and prevent lock inversion; they do not
+by themselves align writes that span stores. **Before calling the backup API,
+the operator must pause new deployments, reconciliation cycles, and fleet
+mutations**, then resume them after the archive is written. Without that
+quiescence, the archive is structurally valid but may capture adjacent
+cross-store operations at different points in time.
 
 ## Restore
 
