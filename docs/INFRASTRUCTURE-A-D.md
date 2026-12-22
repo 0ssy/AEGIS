@@ -248,10 +248,11 @@ destination in an isolated environment and retain the drill report and digest.
 - Per-container pressure-aware placement is implemented as a conservative
   admission gate, not dynamic throttling or autoscaling. The local runtime now
   supervises expired build-lease recovery without racing synchronous queued
-  builds, and node artifact receivers remove only stale AEGIS-owned transfer
-  archives on startup. Disk-capacity reservation, controller-side abandoned
-  export cleanup, imported OCI image garbage collection, and storage-provider
-  failover remain open. Persistent-volume hard block and inode quotas are
+  builds, node artifact receivers remove only stale AEGIS-owned transfer
+  archives on startup, and a reference-aware image collector removes only
+  30-day-old AEGIS build tags absent from durable state and all containers.
+  Disk-capacity reservation, controller-side abandoned export cleanup, and
+  storage-provider failover remain open. Persistent-volume hard block and inode quotas are
   available through the opt-in XFS project-quota backend (PR #93); non-XFS
   enforcement and live host acceptance remain D release gates.
 - Managed stateless blue/green deployment and rollback are implemented,
@@ -499,3 +500,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added supervised recovery for expired RUNNING build leases and safe startup cleanup of stale node artifact-transfer archives. Recovery never claims QUEUED builds, avoiding a race with synchronous deployment requests; cleanup ignores symlinks, fresh transfers, and unrelated files.
+
+
+- 2026-12-22: Added reference-aware OCI image retention. New builds carry explicit AEGIS ownership labels; the local runtime removes at most 20 old build tags per six-hour cycle only after checking durable desired/actual state and every container, including stopped containers. No force removal or broad image-prune command is used.
