@@ -819,8 +819,10 @@ class NodeAgentService:
 
     The service is intentionally independent of a particular init system. A systemd,
     Windows Service, container supervisor, or test harness can own its lifecycle.
-    Workloads continue running when the control plane is unreachable; only control
-    traffic retries with bounded exponential backoff.
+    Without a lease guard, workloads continue running while control traffic retries.
+    Remote runtimes configure a controller lease guard and verified fence action:
+    on lease expiry they stop all AEGIS-managed containers and block commands until
+    a fresh authenticated controller lease is received.
     """
 
     def __init__(
