@@ -516,6 +516,8 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             current_controller=lambda: ("controller-a", 3),
             inbox_for_node=lambda node_id: self.inbox,
             clock=lambda: NOW,
+            artifact_exporter=lambda artifact_id, destination: {},
+            artifact_distributor=lambda node_id, artifact_id, path: None,
             placement_scheduler=DeterministicScheduler(registry),
         )
         with self.assertRaisesRegex(DeploymentError, "no trusted ONLINE node"):
