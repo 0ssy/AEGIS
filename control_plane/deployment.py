@@ -516,9 +516,14 @@ class DeploymentService:
                 raise DeploymentError(
                     f"persistent volume {mount['volume_id']!r} is unavailable in this project"
                 ) from exc
-            if getattr(volume, "attached_to", None) not in (None, request.workload_id):
+            attached_to = getattr(volume, "attached_to", None)
+            attached_generation = getattr(volume, "attached_generation", None)
+            if attached_to not in (None, request.workload_id) or (
+                attached_to == request.workload_id
+                and attached_generation not in (None, request.generation)
+            ):
                 raise DeploymentError(
-                    f"persistent volume {mount['volume_id']!r} is attached to another workload"
+                    f"persistent volume {mount['volume_id']!r} is attached to another workload generation"
                 )
             nodes.add(getattr(volume, "node_id", None))
         if len(nodes) != 1 or not isinstance(next(iter(nodes)), str):
