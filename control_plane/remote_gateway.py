@@ -1,0 +1,296 @@
+"""Control-plane gateway composition for authenticated remote AEGIS nodes."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import threading
+from typing import Any, Callable, Optional
+
+from .fleet import (
+    FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
+    NodeFleetMonitor,
+)
+from .remote_agent_transport import (
+    ControlPlaneAcknowledgementHTTPServer,
+    ControlPlaneHeartbeatHTTPServer,
+    NodeAcknowledgementReceiver,
+    NodeCommandHTTPClient,
+    NodeHeartbeatReceiver,
+    RemoteNodeInbox,
+    SQLiteSequenceStore,
+)
+from .secure_transport import AgentCredential, CredentialProvider, SQLiteReplayGuard
+
+
+class RemoteGatewayError(RuntimeError):
+    """The control-plane remote transport gateway failed."""
+
+
+@dataclass(frozen=True)
+class RemoteNodeEndpoint:
+    node_id: str
+    base_url: str
+    server_ca: str
+
+    def __post_init__(self):
+        if not isinstance(self.node_id, str) or not self.node_id.strip():
+            raise ValueError("remote endpoint node_id is required")
+        if not isinstance(self.base_url, str) or not self.base_url.startswith("https://"):
+            raise ValueError("remote node endpoint must use HTTPS")
+        if not isinstance(self.server_ca, str) or not self.server_ca.strip():
+            raise ValueError("remote node server CA path is required")
+
+
+class RemoteTransportGateway:
+    """Compose controller-side mTLS endpoints and per-node command transports.
+
+    The caller supplies durable control-plane repositories, an approved
+    NodeFleet, node credential provider, controller signing credential, and
+    a live controller lease callback. The gateway owns HTTP server lifecycle,
+    replay/sequence stores, and RemoteNodeInbox routing.
+    """
+
+    def __init__(
+        self,
+        *,
+        repository: Any,
+        fleet: NodeFleet,
+        credentials: CredentialProvider,
+        controller_credential: AgentCredential,
+        controller_lease: Callable[[], tuple[str, int, str]],
+        data_dir: str,
+        server_cert: str,
+        server_key: str,
+        node_client_ca: str,
+        controller_client_cert: str,
+        controller_client_key: str,
+        remote_nodes: tuple[RemoteNodeEndpoint, ...],
+        local_inbox_for_node: Optional[Callable[[str], Any]] = None,
+        acknowledgement_host: str = "0.0.0.0",
+        acknowledgement_port: int = 9444,
+        heartbeat_host: str = "0.0.0.0",
+        heartbeat_port: int = 9445,
+        heartbeat_timeout_seconds: float = 45.0,
+        monitor_interval_seconds: float = 5.0,
+        on_offline: Optional[Callable[[str], None]] = None,
+        on_error: Optional[Callable[[str, Exception], None]] = None,
+    ):
+        required = {
+            "server_cert": server_cert,
+            "server_key": server_key,
+            "node_client_ca": node_client_ca,
+            "controller_client_cert": controller_client_cert,
+            "controller_client_key": controller_client_key,
+            "acknowledgement_host": acknowledgement_host,
+            "heartbeat_host": heartbeat_host,
+        }
+        if any(not isinstance(value, str) or not value.strip() for value in required.values()):
+            raise ValueError("gateway certificate and listener configuration is required")
+        if not isinstance(controller_credential, AgentCredential):
+            raise TypeError("controller_credential must be an AgentCredential")
+        if not callable(controller_lease):
+            raise ValueError("controller_lease must be callable")
+        if local_inbox_for_node is not None and not callable(local_inbox_for_node):
+            raise ValueError("local_inbox_for_node must be callable")
+        if not isinstance(remote_nodes, tuple) or any(
+            not isinstance(item, RemoteNodeEndpoint) for item in remote_nodes
+        ):
+            raise ValueError("remote_nodes must be a tuple of RemoteNodeEndpoint values")
+        identifiers = [item.node_id for item in remote_nodes]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("remote node IDs must be unique")
+        if on_error is not None and not callable(on_error):
+            raise ValueError("on_error must be callable")
+
+        from pathlib import Path
+        import os
+
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.data_dir, 0o700)
+        except OSError:
+            pass
+        self.repository = repository
+        self.fleet = fleet
+        self.credentials = credentials
+        self.controller_credential = controller_credential
+        self.controller_lease = controller_lease
+        self.local_inbox_for_node = local_inbox_for_node
+        self.on_error = on_error
+
+        self.ack_replay_guard = SQLiteReplayGuard(
+            str(self.data_dir / "acknowledgement-replay.sqlite")
+        )
+        self.heartbeat_replay_guard = SQLiteReplayGuard(
+            str(self.data_dir / "heartbeat-replay.sqlite")
+        )
+        self.sequence_store = SQLiteSequenceStore(
+            str(self.data_dir / "remote-command-sequences.sqlite")
+        )
+        acknowledgement_receiver = NodeAcknowledgementReceiver(
+            repository=repository,
+            credentials=credentials,
+            replay_guard=self.ack_replay_guard,
+        )
+        heartbeat_receiver = NodeHeartbeatReceiver(
+            repository=repository,
+            credentials=credentials,
+            replay_guard=self.heartbeat_replay_guard,
+        )
+        self.acknowledgement_receiver = FleetAcknowledgementReceiver(
+            fleet=fleet, credentials=credentials, receiver=acknowledgement_receiver,
+        )
+        self.heartbeat_receiver = FleetHeartbeatReceiver(
+            fleet=fleet, credentials=credentials, receiver=heartbeat_receiver,
+        )
+        self.acknowledgement_server = ControlPlaneAcknowledgementHTTPServer(
+            self.acknowledgement_receiver,
+            host=acknowledgement_host,
+            port=acknowledgement_port,
+            server_cert=server_cert,
+            server_key=server_key,
+            client_ca=node_client_ca,
+        )
+        self.heartbeat_server = ControlPlaneHeartbeatHTTPServer(
+            self.heartbeat_receiver,
+            host=heartbeat_host,
+            port=heartbeat_port,
+            server_cert=server_cert,
+            server_key=server_key,
+            client_ca=node_client_ca,
+        )
+
+        self.remote_inboxes = {}
+        for endpoint in remote_nodes:
+            client = NodeCommandHTTPClient(
+                endpoint.base_url,
+                server_ca=endpoint.server_ca,
+                client_cert=controller_client_cert,
+                client_key=controller_client_key,
+            )
+            self.remote_inboxes[endpoint.node_id] = RemoteNodeInbox(
+                node_id=endpoint.node_id,
+                client=client,
+                credential=controller_credential,
+                sequence_store=self.sequence_store,
+                controller_lease=controller_lease,
+            )
+
+        self.monitor = NodeFleetMonitor(
+            fleet,
+            heartbeat_timeout_seconds=heartbeat_timeout_seconds,
+            interval_seconds=monitor_interval_seconds,
+            on_offline=on_offline,
+        )
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._started = False
+        self._closed = False
+        self._lock = threading.RLock()
+
+    @property
+    def acknowledgement_address(self) -> tuple[str, int]:
+        host, port = self.acknowledgement_server.address[:2]
+        return str(host), int(port)
+
+    @property
+    def heartbeat_address(self) -> tuple[str, int]:
+        host, port = self.heartbeat_server.address[:2]
+        return str(host), int(port)
+
+    def inbox_for_node(self, node_id: str):
+        remote = self.remote_inboxes.get(node_id)
+        if remote is not None:
+            record = self.fleet.get(node_id)
+            from .nodes import NodeTrustState
+            if record.trust_state != NodeTrustState.TRUSTED:
+                raise PermissionError("remote node is not trusted by the AEGIS fleet")
+            return remote
+        if self.local_inbox_for_node is not None:
+            return self.local_inbox_for_node(node_id)
+        raise KeyError(f"no command transport is configured for node {node_id!r}")
+
+    def _report(self, component: str, exc: Exception) -> None:
+        if self.on_error is not None:
+            try:
+                self.on_error(component, exc)
+            except Exception:
+                pass
+
+    def _monitor_forever(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.monitor.run_once()
+            except Exception as exc:
+                self._report("node-fleet-monitor", exc)
+            self._stop.wait(self.monitor.interval_seconds)
+
+    def start(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise RemoteGatewayError("gateway has already been closed")
+            if self._started:
+                return
+            self._threads = [
+                threading.Thread(
+                    target=self.acknowledgement_server.serve_forever,
+                    name="aegis-remote-acknowledgements",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self.heartbeat_server.serve_forever,
+                    name="aegis-remote-heartbeats",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self._monitor_forever,
+                    name="aegis-node-fleet-monitor",
+                    daemon=True,
+                ),
+            ]
+            started = []
+            try:
+                for thread in self._threads:
+                    thread.start()
+                    started.append(thread)
+            except Exception:
+                self._stop.set()
+                for server in (self.acknowledgement_server, self.heartbeat_server):
+                    try:
+                        server.shutdown()
+                    except Exception:
+                        pass
+                for thread in started:
+                    thread.join(timeout=10)
+                raise
+            self._started = True
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._stop.set()
+            if self._started:
+                self.acknowledgement_server.shutdown()
+                self.heartbeat_server.shutdown()
+            else:
+                self.acknowledgement_server.server.server_close()
+                self.heartbeat_server.server.server_close()
+            for thread in self._threads:
+                thread.join(timeout=15)
+            alive = [thread.name for thread in self._threads if thread.is_alive()]
+            if alive:
+                raise RemoteGatewayError(
+                    "remote gateway workers did not stop cleanly: " + ", ".join(alive)
+                )
+            self.ack_replay_guard.close()
+            self.heartbeat_replay_guard.close()
+            self.sequence_store.close()
+            self._closed = True
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
