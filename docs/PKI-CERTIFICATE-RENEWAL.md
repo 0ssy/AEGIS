@@ -121,11 +121,11 @@ server) to point at `identity_dir/current/cert.pem` and
 rotating a different identity from the one used by the live mTLS transports.
 The runtime starts and stops the renewal loop with its other worker threads,
 reports renewal failures through `on_error`, and retries with bounded
-exponential backoff. On successful rotation, the node command HTTPS listener
-builds a replacement TLS context and applies it to future TLS handshakes
-without dropping the listening socket. The heartbeat and acknowledgement
-clients use the same generation paths and therefore load the current pair
-when creating subsequent TLS connections.
+exponential backoff. On successful rotation, it builds replacement TLS
+contexts for the heartbeat and acknowledgement clients and the node command
+HTTPS listener. The new contexts are published only after the replacement
+certificate/key pair has been validated and made durable; the command listener
+keeps its socket open and applies the new context to future TLS handshakes.
 
 The durable `reload-required` marker still protects a process crash between
 the filesystem switch and TLS reload. If reload fails, the marker remains and
