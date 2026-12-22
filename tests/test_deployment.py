@@ -528,5 +528,57 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
 
 
+    def test_existing_workload_is_not_automatically_migrated_from_offline_node(self):
+        registry = NodeRegistry()
+        registry.register(
+            "node-b-fingerprint",
+            NodeCapabilities(
+                operating_system="linux", architecture="x86_64",
+                cpu_cores=4, memory_mb=4096, disk_gb=100, runtimes=("oci",),
+            ),
+            node_id="node-b",
+        )
+        registry.approve("node-b")
+        registry.heartbeat("node-b", identity_fingerprint="node-b-fingerprint")
+        scheduler = DeterministicScheduler(registry)
+        remote_inbox = AgentCommandInbox(local_node_id="node-b")
+
+        def export_artifact(artifact_id, destination):
+            data = b"image"
+            Path(destination).write_bytes(data)
+            return {
+                "artifact_id": artifact_id, "archive_path": destination,
+                "size_bytes": len(data),
+                "archive_sha256": hashlib.sha256(data).hexdigest(),
+            }
+
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: remote_inbox,
+            clock=lambda: NOW,
+            artifact_exporter=export_artifact,
+            artifact_distributor=lambda node_id, artifact_id, path: SimpleNamespace(
+                node_id=node_id, artifact_id=artifact_id, imported=True
+            ),
+            placement_scheduler=scheduler,
+        )
+        try:
+            first = service.deploy(self.request(node_id="auto"))
+            self.assertEqual(first.target_node_id, "node-b")
+            registry.mark_offline("node-b")
+            self.runner.calls.clear()
+            with self.assertRaisesRegex(DeploymentError, "automatic node-loss failover is disabled"):
+                service.deploy(self.request(
+                    build_id="build-after-node-loss", generation=2, node_id="auto"
+                ))
+            self.assertEqual(self.runner.calls, [])
+        finally:
+            remote_inbox.close()
+
+
 if __name__ == "__main__":
     unittest.main()
