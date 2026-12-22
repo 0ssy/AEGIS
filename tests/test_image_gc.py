@@ -91,15 +91,15 @@ class TestDockerImageGarbageCollectionAdapter(unittest.TestCase):
         def runner(command, **kwargs):
             calls.append(command)
             if command[1:4] == ["image", "ls", "--no-trunc"]:
-                return subprocess.CompletedProcess(command, 0, IMAGE_A + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, IMAGE_A + "\n", "")
             if command[1:3] == ["image", "inspect"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps([image]), "")
             if command[1:5] == ["container", "ls", "--all", "--quiet"]:
-                return subprocess.CompletedProcess(command, 0, "container-1\\n", "")
+                return subprocess.CompletedProcess(command, 0, "container-1\n", "")
             if command[1:3] == ["container", "inspect"]:
                 return subprocess.CompletedProcess(command, 0, json.dumps([container]), "")
             if command[1:3] == ["image", "rm"]:
-                return subprocess.CompletedProcess(command, 0, "aegis-build:build-1\\n", "")
+                return subprocess.CompletedProcess(command, 0, "aegis-build:build-1\n", "")
             raise AssertionError(command)
 
         adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
