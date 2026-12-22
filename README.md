@@ -21,9 +21,9 @@ AEGIS is actively under development. The repository contains working foundations
 - A policy-governed drift planner that turns supported missing, changed-generation, and unexpected workload drift into durable node commands; external resources remain observation-only and mutation is deny-by-default.
 - A transactional SQLite command outbox with leased at-least-once delivery, idempotent node-inbox acceptance, retry backoff, and dead-letter handling.
 - A leader-elected local reconciliation service loop that renews controller leases, scans persisted scopes, stages fenced commands, and dispatches through the durable outbox; stopped managed workloads can be restarted under explicit policy.
-- Node identity, explicit trust approval, capability reporting, and a versioned node-agent message boundary.
+- Persistent node-fleet membership with explicit PENDING/TRUSTED/REVOKED lifecycle, capability declarations, HMAC credential-fingerprint binding, trust-gated heartbeat/acknowledgement ingestion, and stale-node liveness monitoring.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
-- A local node agent with execution-time fence/generation checks, SQLite-backed command claims, and a Docker CLI adapter for immutable local OCI images.
+- A local and standalone remote node-agent runtime with execution-time controller/generation checks, serialized durable SQLite command inboxes, project-scoped monotonic generation fences, SQLite-backed command claims, and a hardened Docker CLI adapter for immutable OCI images.
 - Local workload networking defaults to isolation; deployments can opt into internal per-project bridge networks with workload aliases and explicit loopback-only host port mappings.
 - Scope-aware workload generation checks and OCI container identities: projects may reuse workload IDs without cross-project commands selecting or stopping the wrong container.
 - A bounded local OCI build pipeline with allowed-root context validation, relative Dockerfile enforcement, network-disabled/no-pull builds, immutable image-ID verification, and durable SQLite build records with leased worker claims, crash recovery, attempt limits, and stale-worker fencing.
@@ -31,8 +31,9 @@ AEGIS is actively under development. The repository contains working foundations
 - An authenticated loopback HTTP API for health, scope/state/drift inspection, and local deployment submission, with bearer-token checks, bounded JSON bodies, secret redaction, and plaintext environment-variable rejection. It is not an Internet-facing gateway.
 - An optional encrypted project secret store with pinned secret versions, metadata-only API/CLI management, node-side resolution, and short-lived protected environment files. The Fernet key is supplied out-of-band; Docker daemon administrators can still inspect container environment metadata.
 - A Python CLI client for API health, scope listing, state inspection, and JSON deployment submission; unencrypted HTTP is restricted to loopback and tokens are read from the environment, not command-line arguments.
-- A runnable single-node local runtime composition that wires SQLite state, controller fencing, durable command inbox, scoped node agent, local build/deployment services, heartbeats, reconciliation, and the authenticated loopback API; includes bounded lifecycle/shutdown and a `python -m control_plane.server` process entry point. This is a local bootstrap, not a multi-host production control plane.
-- A single-node local runtime bootstrap that wires persistent state/build/scheduler/inbox databases, the local OCI builder and node agent, fenced reconciliation, heartbeat ingestion, and the loopback API. Start it with `python -m control_plane.server` after configuring the required environment.
+- A standalone remote node runtime with a mutual-TLS command listener, persistent controller fencing/replay protection, durable local execution, signed outbound heartbeat and acknowledgement clients, and bounded lifecycle. Remote command and heartbeat transport are integrated; remote OCI artifact distribution is still outstanding.
+- A runnable local control-plane composition with SQLite state, controller fencing, durable command inbox, scoped node agent, local build/deployment services, heartbeats, reconciliation, and the authenticated loopback API; includes bounded lifecycle/shutdown and a `python -m control_plane.server` process entry point.
+- An optional controller-side mTLS remote transport gateway attachable to the local runtime before startup. It routes commands through per-node remote inboxes, accepts signed heartbeat and execution-acknowledgement traffic only from trusted nodes, and monitors node liveness. The remote gateway is integrated into local runtime startup and shutdown.
 - A supervisor-neutral node-agent service loop that polls commands, flushes durable acknowledgements, sends scheduled heartbeats, and retries temporary heartbeat failures with bounded exponential backoff; OS-specific service packaging remains external.
 - Optional OCI image healthcheck readiness gates: healthy workloads pass, starting/missing healthchecks wait without restart, and unhealthy workloads require explicit policy approval before same-generation restart.
 - Mutually authenticated HTTPS command, execution-acknowledgement, and node-heartbeat channels with HMAC-signed envelopes, replay protection, persistent controller fencing, durable node-side acknowledgement retries, and per-node actual-state ingestion. Containers use network isolation, read-only root filesystems, dropped capabilities, no-new-privileges, and bounded CPU, memory, and PIDs.
@@ -174,3 +175,18 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 ## License
 
 License to be determined.
+
+
+### Remaining infrastructure work before the developer platform
+
+The A–D infrastructure work is still in progress. Current limitations include:
+
+- Remote OCI image/archive distribution and end-to-end remote deployment.
+- Multi-node capacity-aware placement, workload claims, node-loss rescheduling, and reconnect reconciliation.
+- Production PKI enrollment, certificate-to-node identity binding, credential rotation, and revocation distribution.
+- Full compute resource accounting, runtime health supervision, and supported isolation/resource guarantees.
+- Cross-node networking, service discovery, ingress, TLS lifecycle, and network policy.
+- Persistent volume provisioning, snapshots, backups, restore, and storage recovery.
+- Integrated multi-node failure, security, portability, and recovery validation.
+
+The current remote transport is an execution foundation, not a claim of production multi-host orchestration or managed hosting. See the [v1 implementation plan](docs/AEGIS-V1-IMPLEMENTATION-PLAN.md), [node fleet documentation](docs/NODE-FLEET.md), [remote node runtime](docs/REMOTE-NODE-RUNTIME.md), and [control-plane remote gateway](docs/CONTROL-PLANE-REMOTE-GATEWAY.md).
