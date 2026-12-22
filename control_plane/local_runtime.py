@@ -29,7 +29,13 @@ from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 from .storage import LocalFilesystemVolumeProvider
-from .rollouts import RolloutStore
+from .rollouts import RolloutCoordinator, RolloutStore
+from .volume_replication import (
+    LocalFilesystemCheckpointProvider,
+    RemoteGatewayBackupReplicator,
+    VolumeReplicationCoordinator,
+    VolumeReplicationStore,
+)
 
 
 class LocalRuntimeError(RuntimeError):
@@ -113,6 +119,9 @@ class LocalControlPlaneRuntime:
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
         self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
         self.rollout_store = RolloutStore(str(self.data_dir / "rollouts.sqlite"))
+        self.rollout_coordinator = None
+        self.volume_replication_store = VolumeReplicationStore(str(self.data_dir / "volume-replication.sqlite"))
+        self.volume_replication_coordinator = None
         self.inbox = AgentCommandInbox(
             str(self.data_dir / "node-inbox.sqlite"), local_node_id=node_id
         )
@@ -267,6 +276,7 @@ class LocalControlPlaneRuntime:
             secret_store=self.secret_store,
             volume_provider=self.volume_provider,
             rollout_store=self.rollout_store,
+            volume_replication_store=self.volume_replication_store,
             host="127.0.0.1",
             port=api_port,
         )
@@ -365,6 +375,75 @@ class LocalControlPlaneRuntime:
     def address(self) -> tuple[str, int]:
         return self.api.address
 
+    def configure_rollouts(
+        self, *, ingress_controller: Any,
+        readiness: Callable[[Any], Optional[bool]],
+        restore_previous: Callable[[Any], None],
+        stop_candidate: Callable[[Any], None],
+        stop_previous: Callable[[Any], None],
+        stabilization_seconds: float = 30.0,
+    ) -> RolloutCoordinator:
+        """Compose the durable rollout engine with managed ingress routing.
+
+        Deployment, actual-state readiness, desired-state restoration, and
+        generation cleanup adapters are explicit because they depend on the
+        deployment's resource and node-agent topology.
+        """
+        if self._started:
+            raise RuntimeError("configure rollouts before starting the local runtime")
+        if self.rollout_coordinator is not None:
+            raise RuntimeError("rollout coordinator is already configured")
+        switch_traffic = getattr(ingress_controller, "switch_rollout_target", None)
+        if not callable(switch_traffic):
+            raise ValueError("ingress_controller must expose switch_rollout_target")
+        self.rollout_coordinator = RolloutCoordinator(
+            self.rollout_store,
+            readiness=readiness,
+            switch_traffic=switch_traffic,
+            restore_previous=restore_previous,
+            stop_candidate=stop_candidate,
+            stop_previous=stop_previous,
+            stabilization_seconds=stabilization_seconds,
+            clock=self.clock,
+        )
+        return self.rollout_coordinator
+
+    def configure_volume_replication(
+        self, *, remote_gateway: Any,
+        source_online: Callable[[Any], bool],
+        fence_source: Any = None,
+        verify_fence: Any = None,
+        promote_replica: Any = None,
+        checkpoint_provider: Any = None,
+    ) -> VolumeReplicationCoordinator:
+        """Wire local encrypted checkpoints to signed mTLS replication.
+
+        The default checkpoint provider requires a detached volume and an
+        encrypted backup keyring. Online snapshots and source fencing remain
+        explicit host-specific adapters.
+        """
+        if self._started:
+            raise RuntimeError("configure volume replication before starting the local runtime")
+        if self.volume_replication_coordinator is not None:
+            raise RuntimeError("volume replication is already configured")
+        provider = checkpoint_provider or LocalFilesystemCheckpointProvider(
+            self.volume_provider, source_node_id=self.node_id
+        )
+        remote_replicator = RemoteGatewayBackupReplicator(remote_gateway)
+        self.volume_replication_coordinator = VolumeReplicationCoordinator(
+            self.volume_replication_store,
+            create_checkpoint=provider,
+            replicate_checkpoint=remote_replicator.replicate,
+            verify_checkpoint=remote_replicator.verify,
+            source_online=source_online,
+            prune_checkpoints=getattr(provider, "prune", None),
+            fence_source=fence_source,
+            verify_fence=verify_fence,
+            promote_replica=promote_replica,
+            clock=self.clock,
+        )
+        return self.volume_replication_coordinator
+
     def start(self) -> None:
         with self._lifecycle_lock:
             if self._closed:
@@ -405,6 +484,17 @@ class LocalControlPlaneRuntime:
                     daemon=True,
                 ),
             ]
+            if self.volume_replication_coordinator is not None:
+                for policy in self.volume_replication_store.list():
+                    self._threads.append(threading.Thread(
+                        target=self.volume_replication_coordinator.run_forever,
+                        args=(policy.replication_id, self._stop),
+                        kwargs={
+                            "on_error": lambda exc: self._report("volume-replication", exc),
+                        },
+                        name=f"aegis-volume-replication-{policy.replication_id[:8]}",
+                        daemon=True,
+                    ))
             for thread in self._threads:
                 thread.start()
             self._started = True
@@ -443,6 +533,7 @@ class LocalControlPlaneRuntime:
                 self.volume_provider.close()
             if self.secret_store is not None:
                 self.secret_store.close()
+            self.volume_replication_store.close()
             self.rollout_store.close()
             self.scheduler.close()
             self.build_repository.close()

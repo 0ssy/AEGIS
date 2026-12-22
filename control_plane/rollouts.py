@@ -333,6 +333,10 @@ class RolloutCoordinator:
             raise ValueError("target generation must be newer than the previous generation")
         if previous_generation is None and previous_node_id is not None:
             raise ValueError("previous_node_id requires a previous generation")
+        if previous_generation is not None and previous_node_id == target_node_id:
+            raise RolloutError(
+                "progressive rollout requires a distinct target node; same-node promotion uses the node-agent health gate"
+            )
         if previous_generation is not None and (
             not isinstance(previous_node_id, str) or not previous_node_id.strip()
         ):

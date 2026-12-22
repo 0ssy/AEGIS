@@ -96,6 +96,7 @@ class AegisHTTPAPI:
         volume_provider: Any = None,
         remote_gateway: Any = None,
         rollout_store: Any = None,
+        volume_replication_store: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -118,6 +119,7 @@ class AegisHTTPAPI:
         self.volume_provider = volume_provider
         self.remote_gateway = remote_gateway
         self.rollout_store = rollout_store
+        self.volume_replication_store = volume_replication_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -174,6 +176,37 @@ class AegisHTTPAPI:
                     return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
+                    return
+                if method == "GET" and path == "/v1/volume-replications":
+                    if api.volume_replication_store is None:
+                        self._send(503, {"error": "volume replication history is not configured"})
+                        return
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    if len(query.get("scope", [])) > 1:
+                        self._send(400, {"error": "at most one scope filter is allowed"})
+                        return
+                    scope = query.get("scope", [None])[0]
+                    records = api.volume_replication_store.list(scope=scope)
+                    self._send(200, {"replications": [_json_value(item) for item in records]})
+                    return
+                if method == "GET" and path.startswith("/v1/volume-replications/"):
+                    if api.volume_replication_store is None:
+                        self._send(503, {"error": "volume replication history is not configured"})
+                        return
+                    replication_id = unquote(path[len("/v1/volume-replications/"):])
+                    if not replication_id or "/" in replication_id or len(replication_id) > 64:
+                        self._send(400, {"error": "replication ID is invalid"})
+                        return
+                    try:
+                        record = api.volume_replication_store.get(replication_id)
+                    except KeyError:
+                        self._send(404, {"error": "replication policy not found"})
+                        return
+                    self._send(200, {
+                        "replication": _json_value(record),
+                        "checkpoints": _json_value(api.volume_replication_store.checkpoints(replication_id)),
+                        "events": _json_value(api.volume_replication_store.events(replication_id)),
+                    })
                     return
                 if method == "GET" and path == "/v1/rollouts":
                     if api.rollout_store is None:

@@ -17,6 +17,7 @@ from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
 from control_plane.rollouts import RolloutStore, RolloutPhase
+from control_plane.volume_replication import VolumeReplicationStore
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 
@@ -60,9 +61,11 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.deployment = FakeDeploymentService()
         self.secret_store = SQLiteSecretStore(":memory:",Fernet.generate_key())
         self.rollout_store = RolloutStore()
+        self.volume_replication_store = VolumeReplicationStore()
         self.api = AegisHTTPAPI(
             repository=self.repository,deployment_service=self.deployment,
             secret_store=self.secret_store,rollout_store=self.rollout_store,
+            volume_replication_store=self.volume_replication_store,
             bearer_token=TOKEN,port=0,
         )
         self.thread = threading.Thread(target=self.api.serve_forever,daemon=True)
@@ -74,6 +77,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.api.server_close()
         self.thread.join(timeout=2)
         self.secret_store.close()
+        self.volume_replication_store.close()
         self.rollout_store.close()
         self.repository.close()
 
@@ -115,6 +119,22 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(detail["rollout"]["phase"], "WAITING_READINESS")
         self.assertEqual(len(detail["events"]), 2)
+
+    def test_volume_replication_history_endpoints_list_and_detail(self):
+        policy = self.volume_replication_store.create_policy(
+            scope="project-a", volume_id="data",
+            source_node_id="node-a", destination_node_id="node-b",
+            interval_seconds=10, max_checkpoint_age_seconds=30,
+            unreachable_grace_seconds=5, now=NOW,
+        )
+        status, body = self.request("/v1/volume-replications?scope=project-a")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["replications"][0]["replication_id"], policy.replication_id)
+        status, detail = self.request("/v1/volume-replications/" + policy.replication_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["replication"]["active_node_id"], "node-a")
+        self.assertEqual(detail["checkpoints"], [])
+        self.assertEqual(detail["events"][0]["event_type"], "POLICY_CREATED")
 
     def test_rollout_history_endpoints_require_authentication(self):
         status, body = self.request("/v1/rollouts", token=None)

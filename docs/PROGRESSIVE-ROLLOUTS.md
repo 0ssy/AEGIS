@@ -43,6 +43,10 @@ traffic changed merely because a command was dispatched.
 - Only one active rollout per project/workload is allowed.
 - Stateful rollouts are rejected until volume handoff, exclusive writer
   fencing, and cross-node recovery semantics are implemented.
-- The coordinator is provider-neutral. A live traffic router/ingress adapter
-  must be supplied by the networking integration before production rollout
-  traffic switching can be enabled.
+- Progressive rollouts require distinct source and target nodes. Same-node
+  replacements use the node-agent's existing OCI health gate because the
+  local runtime may retire same-node generations as soon as readiness passes.
+- `LocalControlPlaneRuntime.configure_rollouts()` composes the coordinator
+  with `IngressController.switch_rollout_target`; deployment, readiness,
+  desired-state restoration, and generation-cleanup callbacks remain explicit
+  adapters because they depend on the deployment/reconciliation topology.
