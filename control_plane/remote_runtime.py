@@ -69,6 +69,7 @@ class RemoteNodeAgentRuntime:
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
+        peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
     ):
         required = {
             "node_id": node_id,
@@ -158,6 +159,7 @@ class RemoteNodeAgentRuntime:
             client_ca=controller_client_ca,
             artifact_receiver=self.artifact_receiver,
             max_artifact_bytes=max_artifact_bytes,
+            peer_identity_verifier=peer_identity_verifier,
         )
 
         self.sequence_store = SQLiteSequenceStore(
