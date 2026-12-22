@@ -60,9 +60,30 @@ leaves desired state unchanged.
 - End-to-end tests with real mTLS certificates and a real OCI daemon, including
   interrupted sockets, node restart during import, disk exhaustion, and provider
   daemon failure.
-- Artifact retention, garbage collection, and lifecycle coordination with
-  rollbacks and workloads already using an image.
+- The local runtime now labels new build images with AEGIS ownership metadata
+  and runs a bounded image-tag collector every six hours. It removes only
+  `aegis-build:<build-id>` tags older than 30 days, after excluding images
+  referenced by desired/actual state or any running or stopped container. It
+  never invokes `image prune`, never force-removes images, and removes at most
+  20 tags per run. Older unlabelled images are intentionally not collected.
+- Disk-capacity reservation for incoming archives and controller-side
+  abandoned export cleanup remain open. Rollback and active workload image
+  references are protected by durable state plus all-container inspection.
 
 The signed streaming transfer and desired-state gate are implemented, but
 production PKI enrollment, real-cluster rollout validation, and artifact
 retention policy remain outstanding.
+
+
+## AEGIS build-image garbage collection
+
+New local builds are labelled `io.aegis.managed=true` and
+`io.aegis.build-id=<build-id>`. The local runtime scans only images carrying
+that ownership label. An image is eligible only when it has a validated
+`aegis-build:<build-id>` tag, is at least 30 days old, is absent from durable
+desired and actual workload state, and is not referenced by any container,
+including stopped containers. The collector removes tags one at a time without
+force and is capped at 20 tags per six-hour cycle. It does not run Docker's
+broad `image prune`, does not remove non-AEGIS tags, and does not collect legacy
+images that predate the ownership label. If listing or inspecting container
+references fails, the collection cycle fails closed.
