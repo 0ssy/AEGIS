@@ -23,6 +23,11 @@ import threading
 import uuid
 from typing import Any, Mapping, Optional
 
+from .backup_crypto import (
+    BackupEncryptionError, decrypt_file, encrypt_file, encrypted_backup_key_id,
+    is_encrypted_backup, validate_keyring,
+)
+
 
 class StorageError(RuntimeError):
     """Base class for storage-provider failures."""
