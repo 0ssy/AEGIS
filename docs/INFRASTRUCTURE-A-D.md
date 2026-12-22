@@ -65,6 +65,17 @@ developer workflows are deliberately outside this effort.
   The gateway registers with the CA and reloads all three listeners after
   every CRL publication, including out-of-band revocation. A live peer
   verifier rejects revoked serials even if a TLS context reload fails.
+- Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
+  two-node renewal, durable revocation, CA/enrollment database recovery, and
+  controller renewal-listener restart. PR #88 exercises the real supervised
+  `RemoteNodeAgentRuntime`: automatic encrypted identity rotation with SAN
+  preservation, post-rotation heartbeat and command acknowledgement, then a
+  controller gateway restart followed by heartbeat reconnection and another
+  successful command/acknowledgement cycle. The exact-head suite passed 650
+  tests. Node-side scheduling, atomic key/certificate installation, runtime
+  TLS reload, CA-wide CRL listener reload, and live peer verification are
+  implemented. See [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
+
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
@@ -96,17 +107,6 @@ developer workflows are deliberately outside this effort.
   The exact-head run for commit `b5ffed2` passed all 549 tests. PR #67 adds encrypted, authenticated offline CA backup and staged non-destructive restore, with seven focused recovery tests; exact-head commit `9c77ebc` passed all 556 repository tests. PR #68 adds the operator token-issuance CLI; its exact-head code/test commit `1e81845` passed all 560 repository tests.
 
 ### Still required
-
-- Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
-  two-node renewal, durable revocation, CA/enrollment database recovery, and
-  controller renewal-listener restart. PR #88 exercises the real supervised
-  `RemoteNodeAgentRuntime`: automatic encrypted identity rotation with SAN
-  preservation, post-rotation heartbeat and command acknowledgement, then a
-  controller gateway restart followed by heartbeat reconnection and another
-  successful command/acknowledgement cycle. The exact-head suite passed 650
-  tests. Node-side scheduling, atomic key/certificate installation, runtime
-  TLS reload, CA-wide CRL listener reload, and live peer verification are
-  implemented. See [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
 
 - CA-key recovery, scheduled backup automation, and off-host replication
   remain open. The encrypted backup/restore primitive is implemented; operators
