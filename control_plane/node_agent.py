@@ -530,10 +530,18 @@ class DockerCLIAdapter:
             if actual_binds != expected_binds:
                 raise RuntimeExecutionError("Existing workload generation uses different persistent volume mounts")
             if volume_mounts:
-                for mount in volume_mounts:
-                    self.volume_provider.attach(
-                        scope, mount["volume_id"], workload_id, generation=generation
+                try:
+                    for mount in volume_mounts:
+                        attached_path = self.volume_provider.attach(
+                            scope, mount["volume_id"], workload_id, generation=generation
+                        )
+                        if str(Path(attached_path).resolve()) != volume_paths[mount["volume_id"]]:
+                            raise RuntimeExecutionError("persistent volume path changed during attachment")
+                except Exception:
+                    self.volume_provider.detach_workload(
+                        scope, workload_id, generation=generation
                     )
+                    raise
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             return
@@ -616,12 +624,14 @@ class DockerCLIAdapter:
                         pass
                     raise
                 args.extend(["--env-file", env_file])
-            if volume_mounts:
-                for mount in volume_mounts:
-                    self.volume_provider.attach(
-                        scope, mount["volume_id"], workload_id, generation=generation
-                    )
             try:
+                if volume_mounts:
+                    for mount in volume_mounts:
+                        attached_path = self.volume_provider.attach(
+                            scope, mount["volume_id"], workload_id, generation=generation
+                        )
+                        if str(Path(attached_path).resolve()) != volume_paths[mount["volume_id"]]:
+                            raise RuntimeExecutionError("persistent volume path changed during attachment")
                 self._run(args)
                 self._run(["start", name])
             except Exception:
