@@ -80,6 +80,13 @@ class RemoteNodeAgentRuntime:
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         controller_client_crl: Optional[str] = None,
+        node_client_key_password: Any = None,
+        node_server_key_password: Any = None,
+        certificate_renewal_url: Optional[str] = None,
+        node_identity_passphrase: Optional[bytes] = None,
+        renew_before_days: int = 10,
+        renewal_interval_seconds: float = 300.0,
+        renewal_max_backoff_seconds: float = 3600.0,
     ):
         required = {
             "node_id": node_id,
@@ -116,6 +123,28 @@ class RemoteNodeAgentRuntime:
         if on_error is not None and not callable(on_error):
             raise ValueError("on_error must be callable")
 
+        if certificate_renewal_url is not None:
+            if (
+                not isinstance(certificate_renewal_url, str)
+                or not certificate_renewal_url.startswith("https://")
+                or not isinstance(node_identity_passphrase, bytes)
+                or len(node_identity_passphrase) < 16
+            ):
+                raise ValueError(
+                    "automatic certificate renewal requires an HTTPS URL and a 16-byte identity passphrase"
+                )
+            if (
+                isinstance(renewal_interval_seconds, bool)
+                or not isinstance(renewal_interval_seconds, (int, float))
+                or renewal_interval_seconds <= 0
+                or isinstance(renewal_max_backoff_seconds, bool)
+                or not isinstance(renewal_max_backoff_seconds, (int, float))
+                or renewal_max_backoff_seconds < renewal_interval_seconds
+            ):
+                raise ValueError("certificate renewal interval/backoff configuration is invalid")
+        elif node_identity_passphrase is not None:
+            raise ValueError("node_identity_passphrase requires certificate_renewal_url")
+
         self.node_id = node_id
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -144,6 +173,38 @@ class RemoteNodeAgentRuntime:
             os.chmod(self.data_dir, 0o700)
         except OSError:
             pass
+
+        self.node_identity_passphrase = node_identity_passphrase
+        self.certificate_identity_dir = self.data_dir / "identity"
+        if certificate_renewal_url is not None:
+            current = self.certificate_identity_dir / "current"
+            if not current.exists() and not current.is_symlink():
+                client_cert_bytes = Path(node_client_cert).read_bytes()
+                client_key_bytes = Path(node_client_key).read_bytes()
+                server_cert_bytes = Path(node_server_cert).read_bytes()
+                server_key_bytes = Path(node_server_key).read_bytes()
+                if client_cert_bytes != server_cert_bytes or client_key_bytes != server_key_bytes:
+                    raise ValueError(
+                        "automatic renewal requires identical node client and server certificate/key pairs"
+                    )
+                NodeCertificateRenewalAgent.install_initial_identity(
+                    str(self.certificate_identity_dir),
+                    client_cert_bytes,
+                    client_key_bytes,
+                )
+            node_client_cert = str(current / "cert.pem")
+            node_client_key = str(current / "key.pem")
+            node_server_cert = node_client_cert
+            node_server_key = node_client_key
+            node_client_key_password = node_identity_passphrase
+            node_server_key_password = node_identity_passphrase
+
+        self.node_client_cert = node_client_cert
+        self.node_client_key = node_client_key
+        self.node_server_cert = node_server_cert
+        self.node_server_key = node_server_key
+        self.node_client_key_password = node_client_key_password
+        self.node_server_key_password = node_server_key_password
 
         self.inbox = AgentCommandInbox(
             str(self.data_dir / "command-inbox.sqlite"),
@@ -190,6 +251,7 @@ class RemoteNodeAgentRuntime:
             port=listen_port,
             server_cert=node_server_cert,
             server_key=node_server_key,
+            server_key_password=node_server_key_password,
             client_ca=controller_client_ca,
             artifact_receiver=self.artifact_receiver,
             max_artifact_bytes=max_artifact_bytes,
@@ -208,6 +270,7 @@ class RemoteNodeAgentRuntime:
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,
+            client_key_password=node_client_key_password,
             credential=self.node_credential,
             sequence_store=self.sequence_store,
         )
@@ -216,6 +279,7 @@ class RemoteNodeAgentRuntime:
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,
+            client_key_password=node_client_key_password,
             credential=self.node_credential,
             sequence_store=self.sequence_store,
         )
@@ -243,6 +307,19 @@ class RemoteNodeAgentRuntime:
             on_error=on_error,
             lease_guard=self.fence_store.current,
         )
+        self.certificate_renewal_agent = None
+        if certificate_renewal_url is not None:
+            self.certificate_renewal_agent = NodeCertificateRenewalAgent(
+                node_id=node_id,
+                identity_dir=str(self.certificate_identity_dir),
+                renewal_url=certificate_renewal_url,
+                server_ca=control_plane_ca,
+                key_passphrase=node_identity_passphrase,
+                renew_before_days=renew_before_days,
+                on_identity_rotated=self._reload_node_identity,
+            )
+        self.renewal_interval_seconds = float(renewal_interval_seconds)
+        self.renewal_max_backoff_seconds = float(renewal_max_backoff_seconds)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._started = False
@@ -262,6 +339,28 @@ class RemoteNodeAgentRuntime:
         ):
             self.fence_store.accept(controller_id, controller_epoch, lease_until)
         return receipt
+
+    def _reload_node_identity(self, certificate_path: str, private_key_path: str) -> None:
+        """Reload every node-side TLS consumer after an atomic identity switch."""
+        self.command_server.reload_tls_credentials(
+            server_cert=certificate_path,
+            server_key=private_key_path,
+            server_key_password=self.node_identity_passphrase,
+        )
+        self.acknowledgement_client.reload_tls_credentials(
+            client_cert=certificate_path,
+            client_key=private_key_path,
+            client_key_password=self.node_identity_passphrase,
+        )
+        self.heartbeat_client.reload_tls_credentials(
+            client_cert=certificate_path,
+            client_key=private_key_path,
+            client_key_password=self.node_identity_passphrase,
+        )
+        self.node_client_cert = certificate_path
+        self.node_client_key = private_key_path
+        self.node_server_cert = certificate_path
+        self.node_server_key = private_key_path
 
     @property
     def address(self) -> tuple[str, int]:
@@ -287,6 +386,22 @@ class RemoteNodeAgentRuntime:
                     daemon=True,
                 ),
             ]
+            if self.certificate_renewal_agent is not None:
+                renewal_thread = threading.Thread(
+                    target=self.certificate_renewal_agent.run_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "interval_seconds": self.renewal_interval_seconds,
+                        "max_backoff_seconds": self.renewal_max_backoff_seconds,
+                        "on_error": (
+                            (lambda exc: self.on_error("certificate-renewal", exc))
+                            if self.on_error is not None else None
+                        ),
+                    },
+                    name=f"aegis-certificate-renewal-{self.node_id}",
+                    daemon=True,
+                )
+                self._threads.append(renewal_thread)
             started = []
             try:
                 for thread in self._threads:
