@@ -169,6 +169,13 @@ not overcommit nodes under concurrent deployment requests.
 - Ephemeral writable-layer storage limits are applied through the OCI engine's
   storage quota option. Unsupported storage-driver enforcement fails container
   creation instead of silently dropping the requested limit.
+- Fresh per-container CPU, memory, and PID counters now participate in
+  placement admission (PR #99). Placement rejects nodes with containers at
+  configured pressure thresholds, accounts for aggregate observed container
+  CPU/memory alongside declared reservations, and fails closed on malformed
+  workload-counter telemetry. Reconciliation propagates the resource-contract
+  version through the durable node command boundary. Exact-head CI passed 680
+  tests.
 - Allow-listed restart policies and immutable generation-aware container
   identities.
 - OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
@@ -181,11 +188,9 @@ not overcommit nodes under concurrent deployment requests.
 
 ### Still required
 
-- Per-container counters are observable but not yet integrated into predictive
-  placement, throttling or automated scaling.
-- Per-container usage counters are observable but are not yet aggregated
-  into predictive placement, throttling, or automated scaling. Bounded cleanup
-  of abandoned build/artifact data and storage-provider failover remain open.
+- Per-container pressure-aware placement is implemented as a conservative
+  admission gate, not dynamic throttling or autoscaling. Bounded cleanup of
+  abandoned build/artifact data and storage-provider failover remain open.
   Persistent-volume hard block and inode quotas are available through the
   opt-in XFS project-quota backend (PR #93); non-XFS enforcement and live host
   acceptance remain D release gates.
@@ -354,7 +359,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
