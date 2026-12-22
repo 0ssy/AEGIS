@@ -81,7 +81,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
                 ),
             )
             self.fleet.approve(node_id)
-            self.fleet.heartbeat(
+            self.fleet._registry.heartbeat(
                 node_id,
                 identity_fingerprint=NodeFleet.credential_fingerprint(node_secret),
             )
