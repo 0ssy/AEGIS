@@ -630,7 +630,12 @@ class LocalFilesystemVolumeProvider:
             )
             os.close(fd)
             plaintext_path = Path(temporary)
-            encrypted_temporary = self.snapshots_dir / f".snapshot-{snapshot_id}.enc.tmp"
+            encrypted_fd, encrypted_name = tempfile.mkstemp(
+                prefix=".snapshot-encrypted-", suffix=".tmp", dir=self.snapshots_dir
+            )
+            os.close(encrypted_fd)
+            encrypted_temporary = Path(encrypted_name)
+            encrypted_temporary.unlink()
             final_path = self.snapshots_dir / f"{snapshot_id}.tar"
             encryption_key_id = self.active_backup_key_id if self.backup_keyring is not None else None
             if final_path.exists() or final_path.is_symlink():
