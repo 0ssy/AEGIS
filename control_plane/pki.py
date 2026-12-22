@@ -524,11 +524,12 @@ class NodeEnrollmentService:
             or self.authority.identity_uri("node", node_id) not in old_uris
         ):
             raise PermissionError("old certificate does not belong to the requested node")
-        replacement = self.enroll(
-            node_id, token, csr_pem, valid_days=valid_days,
-        )
-        self.authority.revoke(old_certificate.serial_number, reason="rotated")
-        return replacement
+        with self._lock:
+            replacement = self.enroll(
+                node_id, token, csr_pem, valid_days=valid_days,
+            )
+            self.authority.revoke(old_certificate.serial_number, reason="rotated")
+            return replacement
 
 
     def close(self) -> None:
