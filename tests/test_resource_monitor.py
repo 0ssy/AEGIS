@@ -1,11 +1,12 @@
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import Mock
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from control_plane.resource_monitor import HostResourceMonitor
+from control_plane.resource_monitor import HostResourceMonitor, collect_resource_usage
 
 
 class HostResourceMonitorTests(unittest.TestCase):
@@ -53,6 +54,30 @@ class HostResourceMonitorTests(unittest.TestCase):
         self.assertIsNone(sample["memory_available_mb"])
         self.assertIsNone(sample["disk_total_gb"])
         self.assertIsNone(sample["disk_available_gb"])
+
+    def test_collects_optional_container_counters_without_losing_host_sample(self):
+        class Runtime:
+            def resource_usage(self):
+                return [{"workload_id": "web", "cpu_percent": 4.0}]
+        monitor = Mock()
+        monitor.sample.return_value = {"cpu_count": 4, "memory_available_mb": 1024}
+        sample = collect_resource_usage(monitor, Runtime())
+        self.assertEqual(sample["cpu_count"], 4)
+        self.assertEqual(sample["workloads"], [{"workload_id": "web", "cpu_percent": 4.0}])
+
+    def test_container_sampling_failure_preserves_host_sample_and_reports_error(self):
+        class Runtime:
+            def resource_usage(self):
+                raise RuntimeError("docker daemon unavailable")
+        monitor = Mock()
+        monitor.sample.return_value = {"cpu_count": 4}
+        errors = []
+        sample = collect_resource_usage(
+            monitor, Runtime(), on_error=lambda component, exc: errors.append((component, str(exc)))
+        )
+        self.assertEqual(sample["cpu_count"], 4)
+        self.assertIsNone(sample["workloads"])
+        self.assertEqual(errors, [("container-resource-usage", "docker daemon unavailable")])
 
     def test_monitor_rejects_naive_clock(self):
         monitor = HostResourceMonitor(clock=lambda: datetime(2026, 12, 22))
