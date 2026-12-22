@@ -111,8 +111,9 @@ not overcommit nodes under concurrent deployment requests.
   storage, and runtime-specific constraints as well as CPU and memory.
 - Per-container counters are observable but not yet integrated into predictive
   placement, throttling or automated scaling.
-- Disk capacity reservation, per-container disk accounting, ephemeral storage quotas, and bounded cleanup of
-  abandoned build/artifact data. Current disk admission uses a host free-space
+- Per-container disk accounting, persistent-volume capacity reservation,
+  bounded cleanup of abandoned build/artifact data, and storage-provider
+  failover. Ephemeral writable-layer quotas do not apply to persistent volumes. Current disk admission uses a host free-space
   safety threshold, not a per-workload quota.
 - Explicit workload lifecycle coordination for stop, replacement, failed
   rollout, and rollback while preserving the last known-good generation.
