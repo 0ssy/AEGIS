@@ -252,6 +252,7 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
             self.assertEqual(
                 agents[node_id].renew_if_due(), RenewalAgentStatus.RENEWED
             )
+            self.assertEqual(self.authority.crl_reload_errors, ())
             self.assertEqual(rotated.count(node_id), 1)
             old_cert_path, old_key_path, old_cert_pem = old_pairs[node_id]
             new_cert_path = agents[node_id].certificate_path
