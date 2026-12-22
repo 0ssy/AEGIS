@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import re
 import socket
@@ -237,9 +238,15 @@ class NodeCertificateRenewalHTTPClient:
         except (ValueError, x509.ExtensionNotFound, UnicodeError) as exc:
             raise CertificateRenewalTransportError("renewal endpoint returned an invalid certificate") from exc
         expected_uri = NodeCertificateAuthority.identity_uri("node", node_id)
-        now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-        not_before = getattr(cert, "not_valid_before_utc", cert.not_valid_before.replace(tzinfo=__import__("datetime").timezone.utc))
-        not_after = getattr(cert, "not_valid_after_utc", cert.not_valid_after.replace(tzinfo=__import__("datetime").timezone.utc))
+        now = datetime.now(timezone.utc)
+        not_before = getattr(
+            cert, "not_valid_before_utc",
+            cert.not_valid_before.replace(tzinfo=timezone.utc),
+        )
+        not_after = getattr(
+            cert, "not_valid_after_utc",
+            cert.not_valid_after.replace(tzinfo=timezone.utc),
+        )
         if (
             not_before > now
             or not_after < now
