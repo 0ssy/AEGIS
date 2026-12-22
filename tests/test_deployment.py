@@ -160,7 +160,10 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                     "volume_id": "database", "mount_path": "/var/lib/app"
                 }]},
             ))
-            self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+            self.assertEqual(
+                result.status, DeploymentStatus.DISPATCHED,
+                f"reason={result.reason!r}; deliveries={result.deliveries!r}; decision={result.decision!r}",
+            )
             self.assertEqual(result.target_node_id, "node-a")
             desired = self.state_repository.load_snapshot("project-a").desired.resources
             self.assertEqual(desired[0].resource.metadata["node_id"], "node-a")
