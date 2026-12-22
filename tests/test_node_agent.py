@@ -967,4 +967,79 @@ class TestNodeAgentLeaseFencing(unittest.TestCase):
                 provider.close()
 
 
+    def test_failed_replacement_generation_preserves_last_known_good_container(self):
+        containers = {}
+        calls = []
+        old_name = DockerCLIAdapter._name("node-a", "web", 1, "project-a")
+        new_name = DockerCLIAdapter._name("node-a", "web", 2, "project-a")
+
+        def runner(command, **kwargs):
+            calls.append(command)
+            args = command[1:]
+            if args[:2] == ["container", "inspect"]:
+                name = args[2]
+                if name not in containers:
+                    return subprocess.CompletedProcess(
+                        command, 1, stdout="", stderr="no such object"
+                    )
+                item = dict(containers[name])
+                item["State"] = {"Running": containers[name]["State"]["Running"]}
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=json.dumps([item]), stderr=""
+                )
+            if args[:2] == ["image", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout="[]", stderr="")
+            if args and args[0] == "create":
+                name = args[args.index("--name") + 1]
+                if name == new_name:
+                    return subprocess.CompletedProcess(
+                        command, 1, stdout="", stderr="simulated replacement create failure"
+                    )
+                labels = {}
+                index = 0
+                while index < len(args):
+                    if args[index] == "--label":
+                        key, value = args[index + 1].split("=", 1)
+                        labels[key] = value
+                        index += 2
+                    else:
+                        index += 1
+                containers[name] = {
+                    "Config": {"Labels": labels, "Image": args[-1]},
+                    "HostConfig": {"NetworkMode": "none", "StorageOpt": {}},
+                    "State": {"Running": False},
+                    "Mounts": [],
+                }
+                return subprocess.CompletedProcess(command, 0, stdout="created", stderr="")
+            if args and args[0] == "start":
+                containers[args[1]]["State"]["Running"] = True
+                return subprocess.CompletedProcess(command, 0, stdout="started", stderr="")
+            if args and args[0] == "rm":
+                containers.pop(args[-1], None)
+                return subprocess.CompletedProcess(command, 0, stdout="removed", stderr="")
+            raise AssertionError(f"unexpected OCI command: {args!r}")
+
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        adapter.start_scoped(
+            "node-a", "project-a", "web", 1,
+            {"artifact_id": "sha256:" + "a" * 64, "runtime": "oci", "config": {}},
+        )
+        self.assertTrue(containers[old_name]["State"]["Running"])
+
+        with self.assertRaisesRegex(RuntimeExecutionError, "simulated replacement create failure"):
+            adapter.start_scoped(
+                "node-a", "project-a", "web", 2,
+                {"artifact_id": "sha256:" + "b" * 64, "runtime": "oci", "config": {}},
+            )
+
+        self.assertIn(old_name, containers)
+        self.assertTrue(containers[old_name]["State"]["Running"])
+        self.assertNotIn(new_name, containers)
+        destructive_old_generation_calls = [
+            call for call in calls
+            if call[1] in {"stop", "rm"} and old_name in call
+        ]
+        self.assertEqual(destructive_old_generation_calls, [])
+
+
 if __name__ == "__main__": unittest.main()
