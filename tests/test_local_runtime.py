@@ -117,6 +117,29 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         finally:
             runtime.close()
 
+    def test_runtime_accepts_native_incremental_replication_provider(self):
+        class NativeProvider:
+            def create_checkpoint(self, policy):
+                return {}
+            def replicate_checkpoint(self, policy, checkpoint):
+                return {}
+            def verify_checkpoint(self, policy, checkpoint, receipt):
+                return True
+            def promote_replica(self, policy, checkpoint, proof):
+                return {}
+
+        provider = NativeProvider()
+        coordinator = self.runtime.configure_volume_replication(
+            source_online=lambda policy: True,
+            replication_provider=provider,
+            fence_source=lambda policy: None,
+            verify_fence=lambda proof: True,
+        )
+        self.assertIs(coordinator.create_checkpoint.__self__, provider)
+        self.assertIs(coordinator.replicate_checkpoint.__self__, provider)
+        self.assertIs(coordinator.verify_checkpoint.__self__, provider)
+        self.assertIs(coordinator.promote_replica.__self__, provider)
+
     def test_runtime_starts_api_and_acquires_controller_lease(self):
         self.runtime.start()
         self.assertIn("aegis-build-recovery", {thread.name for thread in self.runtime._threads})
