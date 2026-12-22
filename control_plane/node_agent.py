@@ -1245,8 +1245,8 @@ class NodeAgent:
                 if generation is None or int(generation) != command_generation:
                     raise PermissionError("workload generation is no longer desired")
             elif op == AgentOperation.STOP_WORKLOAD:
-                if generation is not None and command_generation >= int(generation):
-                    raise PermissionError("stop command cannot stop the current or a newer desired generation")
+                if generation is not None and command_generation == int(generation):
+                    raise PermissionError("stop command cannot stop the current desired generation")
             elif op == AgentOperation.INSPECT_WORKLOAD:
                 if generation is not None and command_generation > int(generation):
                     raise PermissionError("inspect command targets a future workload generation")

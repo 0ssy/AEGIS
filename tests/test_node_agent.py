@@ -190,6 +190,13 @@ class TestNodeAgent(unittest.TestCase):
         self.assertEqual(result[0].status,AcknowledgementStatus.REJECTED)
         self.assertEqual(self.runtime.calls,[])
 
+    def test_stop_is_allowed_for_future_candidate_when_previous_generation_is_desired(self):
+        self.enqueue(AgentOperation.STOP_WORKLOAD, workload_generation=4)
+        self.agent.desired_generation=lambda workload:3
+        result=self.agent.run_once()
+        self.assertEqual(result[0].status,AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(self.runtime.calls[0][0],"stop")
+
     def test_stop_is_allowed_after_workload_is_removed_from_desired_state(self):
         self.enqueue(AgentOperation.STOP_WORKLOAD)
         self.agent.desired_generation=lambda workload:None
