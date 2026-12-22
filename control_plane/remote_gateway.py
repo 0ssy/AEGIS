@@ -13,7 +13,6 @@ from .outbox import OutboxDispatcher
 
 from .artifact_transfer import NodeArtifactHTTPClient
 from .backup_transfer import NodeBackupHTTPClient
-from .backup_transfer import NodeBackupHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
