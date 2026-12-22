@@ -82,7 +82,17 @@ class TestRemoteTransportGateway(unittest.TestCase):
         self, ack_server_cls, heartbeat_server_cls, command_client_cls,
         artifact_client_cls, enrollment_server_cls, renewal_server_cls,
     ):
-        gateway = self._gateway(enrollment_service=object())
+        authority = type(
+            "Authority", (), {"crl_path": str(Path(self.temp.name) / "node-ca.crl")}
+        )()
+        enrollment_service = type("Enrollment", (), {"authority": authority})()
+        gateway = self._gateway(enrollment_service=enrollment_service)
+        self.assertEqual(
+            ack_server_cls.call_args.kwargs["client_crl"], authority.crl_path
+        )
+        self.assertEqual(
+            heartbeat_server_cls.call_args.kwargs["client_crl"], authority.crl_path
+        )
         gateway.reload_pki_trust()
         ack_server_cls.return_value.reload_client_trust.assert_called_once_with()
         heartbeat_server_cls.return_value.reload_client_trust.assert_called_once_with()
