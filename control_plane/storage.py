@@ -1460,10 +1460,14 @@ class LocalFilesystemVolumeProvider:
                     if row["encryption_key_id"] is None:
                         shutil.copyfile(source, plaintext)
                     else:
-                        decrypt_file(
+                        source_key_id = decrypt_file(
                             source, plaintext, keyring=self.backup_keyring,
                             max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
                         )
+                        if source_key_id != row["encryption_key_id"]:
+                            raise SnapshotIntegrityError(
+                                f"snapshot encryption key metadata mismatch: {snapshot_id}"
+                            )
                     encrypt_file(
                         plaintext, encrypted_temp, key_id=new_key_id, key=new_key
                     )
@@ -1535,10 +1539,14 @@ class LocalFilesystemVolumeProvider:
                     if row["encryption_key_id"] is None:
                         shutil.copyfile(source, plaintext)
                     else:
-                        decrypt_file(
+                        source_key_id = decrypt_file(
                             source, plaintext, keyring=self.backup_keyring,
                             max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
                         )
+                        if source_key_id != row["encryption_key_id"]:
+                            raise SnapshotIntegrityError(
+                                f"backup encryption key metadata mismatch: {backup_id}"
+                            )
                     encrypt_file(
                         plaintext, encrypted_temp, key_id=new_key_id, key=new_key
                     )
