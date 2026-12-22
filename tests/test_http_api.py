@@ -304,6 +304,13 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(body["backup"]["backup_id"], "imported-backup")
         self.assertEqual(body["backup"]["encryption_key_id"], "backup-key")
+        duplicate_status, duplicate_body = self.request(
+            "/v1/nodes/node-b/storage/backups/remote-backup/import",
+            method="POST",
+            body={"scope": "project-a", "backup_id": "imported-backup"},
+        )
+        self.assertEqual(duplicate_status, 200)
+        self.assertTrue(duplicate_body["duplicate"])
         restored = local.restore_backup("imported-backup", "restored-from-remote")
         self.assertEqual(
             (Path(restored.path) / "records.db").read_bytes(),
