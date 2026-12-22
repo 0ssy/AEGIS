@@ -407,12 +407,7 @@ The node-local persistent-storage foundation is now part of `main`:
   verifier or an operator-supplied verifier. Snapshot archives and portable
   backups separately support optional AES-256-GCM encryption with durable
   rotation journals and runtime keyring injection (PR #74).
-- Continuous block-level replication and application-consistent online
-  snapshots remain unimplemented. PR #111 provides periodic verified
-  checkpoint orchestration, but the built-in local filesystem provider only
-  snapshots detached volumes. A storage-native online snapshot provider (for
-  example, validated LVM thin snapshots with application quiescence) is still
-  required for non-disruptive replication.
+- Continuous block-level replication remains unimplemented. PR #111 provides periodic verified checkpoint orchestration, and the quiesced-checkpoint adapter now guarantees application resume is attempted and prevents publication when resume fails. The built-in local filesystem provider still snapshots detached volumes only; a storage-native online snapshot provider (for example, validated LVM thin snapshots) plus a database/application quiesce adapter must be installed and validated together for non-disruptive application-consistent checkpoints.
 - Production automatic failover remains disabled until a real source-fencing
   provider (STONITH, storage reservation, or equivalent), cryptographic proof
   verifier, and destination volume-promotion adapter are installed and
@@ -493,3 +488,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added restart acceptance for durable controller fencing and desired-state-backed placement reservation recovery. The tests reopen SQLite state as a new process would and verify expired controller leases advance the fencing epoch while persisted workload placement continues to reserve node capacity.
+
+
+- 2026-12-22: Added D's reusable application-quiescence checkpoint wrapper. It resumes applications after snapshot errors and refuses to publish a checkpoint if resume fails; storage-native online snapshot support and continuous block replication remain provider/host acceptance gates.
