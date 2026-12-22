@@ -196,6 +196,12 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             trust_state=NodeTrustState.TRUSTED,
             health=NodeHealth.ONLINE,
         )
+        lease = SimpleNamespace(
+            controller_id="controller-a",
+            epoch=7,
+            lease_until="2026-12-22T12:00:00+00:00",
+        )
+        self.runtime.scheduler.current_controller_lease = Mock(return_value=lease)
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
             heartbeat_server=SimpleNamespace(controller_lease_provider=None),
@@ -206,6 +212,9 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             close=Mock(),
         )
         self.runtime.attach_remote_gateway(gateway)
+        self.assertIs(gateway.controller_lease_provider("node-remote"), lease)
+        self.assertIs(gateway.heartbeat_server.controller_lease_provider, gateway.controller_lease_provider)
+        self.runtime.scheduler.current_controller_lease.assert_called_once_with()
         self.assertIs(self.runtime._inbox_for_node("node-remote"), remote_inbox)
         resource = ResourceRef(
             "remote-web", "workload", "local", Ownership.AEGIS,
