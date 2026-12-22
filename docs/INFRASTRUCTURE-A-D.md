@@ -92,10 +92,13 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Automatic node-side renewal scheduling, atomic credential installation,
-  retry/backoff and coordinated certificate/CRL reload across live TLS
-  listeners and node agents. The mTLS renewal endpoint/client is implemented;
-  see [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
+- Node-side renewal scheduling, encrypted key generation, atomic credential
+  installation, retry/backoff, runtime supervision, and live node command-
+  listener TLS identity reload are implemented (PRs #79 and #81). The renewal
+  agent is started and stopped with `RemoteNodeAgentRuntime`; outbound mTLS
+  clients use the same generation paths. Coordinated CRL/context reload across
+  all controller listeners and multi-node renewal/restart acceptance remain
+  open. See [PKI certificate renewal](PKI-CERTIFICATE-RENEWAL.md).
 - Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
@@ -341,5 +344,8 @@ Docker-daemon acceptance remains a separate operator validation.
   without a second bootstrap token (632 tests). PR #77 adds the mTLS renewal
   HTTP transport and real client/server integration coverage (633 tests).
   PR #80 adds authenticated encrypted backup replication between trusted
-  online nodes; exact-head CI passed 637 tests after incorporating the
-  certificate-renewal work merged on main.
+  online nodes; exact-head CI passed 637 tests. PR #79 adds the expiry-aware
+  node renewal agent and atomic encrypted identity generations; exact-head CI
+  passed 637 tests. PR #81 integrates supervised renewal into the remote node
+  runtime and live TLS context reload for subsequent inbound connections; its
+  exact-head CI is the acceptance gate for this integration.
