@@ -179,11 +179,11 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         })
         self.assertEqual(request.config["network_mode"],"project")
         self.assertEqual(request.config["ports"],[
-            {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+            {"container_port":8080,"host_port":18080,"protocol":"tcp","host_ip":"127.0.0.1"}
         ])
 
     def test_port_mappings_are_rejected_for_isolated_networks(self):
-        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+        with self.assertRaisesRegex(ValueError,"requires project or overlay networking"):
             self.request(config={
                 "ports":[{"container_port":8080,"host_port":18080}]
             })
