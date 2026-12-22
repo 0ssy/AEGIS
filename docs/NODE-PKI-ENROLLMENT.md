@@ -1,0 +1,98 @@
+# Node PKI and Enrollment
+
+## Status
+
+AEGIS now includes a self-hosted ECDSA certificate authority, identity-bound
+node/controller certificates, one-time node enrollment tokens, certificate
+verification, persistent revocation records, and signed CRL generation.
+mTLS servers can enforce both CRL checking and SAN-to-message identity binding.
+
+This is a self-hosted PKI foundation. Production operations still require
+protected CA backup, external secret/passphrase management, rotation automation,
+and coordinated CRL reloads.
+
+## Identity model
+
+Certificates carry a URI SAN:
+
+- Node: `spiffe://aegis/node/<node_id>`
+- Controller: `spiffe://aegis/controller/<controller_id>`
+
+The common name must match the identity ID. Certificates include both client
+and server authentication EKUs so nodes can authenticate outbound heartbeat
+and acknowledgement requests and accept authenticated controller commands.
+Node server certificates should also include the DNS/IP SANs used by
+RemoteNodeEndpoint and control-plane URLs.
+
+The node generates its own private key and CSR. The private key is encrypted
+with a node-local passphrase and must never be uploaded to the control plane.
+The CA signs the CSR only when its URI SAN and common name match the requested
+registered node identity.
+
+## Enrollment sequence
+
+1. Register a node in NodeFleet. It begins in PENDING trust state.
+2. An operator obtains a one-time bootstrap token for that node.
+3. The node generates its private key and CSR locally with
+   generate_identity_csr("node", node_id, passphrase=..., dns_names=(...)).
+4. The node submits the CSR and bootstrap token to NodeEnrollmentService.
+5. The service verifies the token, registration, CSR signature, common name,
+   and URI SAN; it then issues a short-lived certificate.
+6. The node stores the certificate beside its private key. The private key
+   never leaves the node.
+7. An operator separately approves the node in NodeFleet. Certificate
+   enrollment does not grant workload execution authority.
+
+Bootstrap tokens are random, stored only as SHA-256 hashes, expire after
+60–3600 seconds, and are consumed atomically once. Enrollment does not
+automatically approve a node.
+
+## mTLS identity enforcement
+
+Pass the CA's verify_peer_identity callback to both remote runtimes and the
+control-plane gateway:
+
+- RemoteNodeAgentRuntime: peer_identity_verifier=authority.verify_peer_identity
+- RemoteTransportGateway: peer_identity_verifier=authority.verify_peer_identity
+
+The node command and artifact endpoint then require the peer certificate URI
+to match the signed controller identity. Control-plane heartbeat and
+acknowledgement endpoints require the peer certificate URI to match the
+signed node identity.
+
+Pass the current CA CRL path to the corresponding server constructors:
+
+- RemoteNodeAgentRuntime: controller_client_crl=authority.crl_path
+- RemoteTransportGateway: node_client_crl=authority.crl_path
+
+When configured, TLS rejects revoked client certificates before HTTP
+application handling. Application-level certificate verification also checks
+the CA signature, validity period, URI SAN, EKU, and revocation database.
+
+## Rotation and revocation
+
+Issue a new CSR/certificate using a fresh bootstrap token. Verify that the
+new certificate is installed and that the node can establish mTLS before
+revoking the old certificate. Revoke by certificate serial number, regenerate
+the CRL, and restart/reload the mTLS server contexts so they load the new CRL.
+The revocation database and CRL are persistent.
+
+Node HMAC credentials remain an independent application-level authentication
+layer; PKI supplements rather than silently replaces the existing signed
+message protocol.
+
+## Operational security boundaries
+
+- CA private key is encrypted at rest and stored with restrictive file
+  permissions. Its passphrase must be supplied through a protected secret
+  manager or operator-controlled secure mechanism.
+- Back up the CA key, CA certificate, revocation database, and CRL securely.
+  Loss of the CA key requires a controlled trust-root migration.
+- Certificates are valid for at most 90 days; the default is 30 days.
+- The current implementation generates CRLs but does not provide OCSP,
+  automated renewal agents, unattended rotation, or live TLS-context reload.
+- The CA currently uses a single trust root and a local SQLite revocation
+  database. Multi-CA federation, HSM integration, and multi-controller
+  revocation consensus are not included.
+- Operators must separately approve nodes in NodeFleet. A valid certificate
+  alone does not make a node trusted for scheduling or execution.

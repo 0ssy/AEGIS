@@ -548,6 +548,8 @@ class ControlPlaneAcknowledgementHTTPServer:
         self, receiver: NodeAcknowledgementReceiver, *, host: str, port: int,
         server_cert: str, server_key: str, client_ca: str,
         max_body_bytes: int = 1024 * 1024,
+        peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
+        client_crl: Optional[str] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -556,6 +558,10 @@ class ControlPlaneAcknowledgementHTTPServer:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
         context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        self.peer_identity_verifier = peer_identity_verifier
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -581,6 +587,9 @@ class ControlPlaneAcknowledgementHTTPServer:
                 try:
                     body = json.loads(self.rfile.read(length))
                     envelope = outer._envelope_from_body(body)
+                    outer._verify_peer_identity(
+                        self, "node", envelope.acknowledgement.node_id
+                    )
                     receipt = outer.receiver.receive(envelope)
                     self._json(200, {
                         "command_id": receipt.command_id,
@@ -621,6 +630,19 @@ class ControlPlaneAcknowledgementHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+    def _verify_peer_identity(
+        self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
+    ) -> None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
+            return
+        certificate_der = handler.connection.getpeercert(binary_form=True)
+        if not certificate_der or not verifier(
+            certificate_der, kind, identity_id,
+        ):
+            raise PermissionError("mTLS peer certificate identity does not match signed identity")
 
     @staticmethod
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedAcknowledgementEnvelope:
@@ -896,6 +918,8 @@ class ControlPlaneHeartbeatHTTPServer:
         self, receiver: NodeHeartbeatReceiver, *, host: str, port: int,
         server_cert: str, server_key: str, client_ca: str,
         max_body_bytes: int = 4 * 1024 * 1024,
+        peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
+        client_crl: Optional[str] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -904,6 +928,10 @@ class ControlPlaneHeartbeatHTTPServer:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
         context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        self.peer_identity_verifier = peer_identity_verifier
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -929,6 +957,9 @@ class ControlPlaneHeartbeatHTTPServer:
                 try:
                     body = json.loads(self.rfile.read(length))
                     envelope = outer._envelope_from_body(body)
+                    outer._verify_peer_identity(
+                        self, "node", envelope.heartbeat.node_id
+                    )
                     receipt = outer.receiver.receive(envelope)
                     self._json(200, {
                         "node_id": receipt.node_id, "sequence": receipt.sequence,
@@ -967,6 +998,19 @@ class ControlPlaneHeartbeatHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+
+    def _verify_peer_identity(
+        self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
+    ) -> None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
+            return
+        certificate_der = handler.connection.getpeercert(binary_form=True)
+        if not certificate_der or not verifier(
+            certificate_der, kind, identity_id,
+        ):
+            raise PermissionError("mTLS peer certificate identity does not match signed identity")
 
     @staticmethod
     def _envelope_from_body(body: Mapping[str, Any]) -> SignedHeartbeatEnvelope:
@@ -1045,6 +1089,8 @@ class NodeCommandHTTPServer:
         artifact_receiver: Any = None,
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
         artifact_timeout_seconds: float = 60.0,
+        peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
+        client_crl: Optional[str] = None,
     ):
         if (
             max_body_bytes < 1 or max_artifact_bytes < 1
@@ -1056,11 +1102,15 @@ class NodeCommandHTTPServer:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
         context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         self.max_body_bytes = max_body_bytes
         self.max_artifact_bytes = max_artifact_bytes
         self.artifact_timeout_seconds = float(artifact_timeout_seconds)
         self.receiver = receiver
         self.artifact_receiver = artifact_receiver
+        self.peer_identity_verifier = peer_identity_verifier
 
         outer = self
 
@@ -1091,6 +1141,7 @@ class NodeCommandHTTPServer:
                     raw = self.rfile.read(length)
                     body = json.loads(raw)
                     envelope = outer._envelope_from_body(body)
+                    outer._verify_peer_identity(self, "controller", envelope.command.controller_id)
                     result = outer.receiver.receive(envelope)
                     response = {
                         "command_id": result.command_id,
@@ -1139,6 +1190,19 @@ class NodeCommandHTTPServer:
         self.server.server_close()
 
 
+
+    def _verify_peer_identity(
+        self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
+    ) -> None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
+            return
+        certificate_der = handler.connection.getpeercert(binary_form=True)
+        if not certificate_der or not verifier(
+            certificate_der, kind, identity_id,
+        ):
+            raise PermissionError("mTLS peer certificate identity does not match signed identity")
+
     def _handle_artifact(self, handler: BaseHTTPRequestHandler) -> None:
         handler.connection.settimeout(self.artifact_timeout_seconds)
         if self.artifact_receiver is None:
@@ -1157,6 +1221,7 @@ class NodeCommandHTTPServer:
             return
         try:
             envelope = self._artifact_envelope_from_headers(handler.headers)
+            self._verify_peer_identity(handler, "controller", envelope.controller_id)
             receipt = self.artifact_receiver.receive_stream(
                 envelope, handler.rfile, content_length=length,
             )

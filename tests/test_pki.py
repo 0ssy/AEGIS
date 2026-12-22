@@ -1,0 +1,178 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+
+from control_plane.fleet import NodeFleet
+from control_plane.nodes import NodeCapabilities, NodeTrustState
+from control_plane.node_store import NodeStateStore
+from control_plane.pki import (
+    NodeCertificateAuthority, NodeEnrollmentService, PKIError,
+    generate_identity_csr,
+)
+
+
+class TestNodePKIEnrollment(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.ca_passphrase = b"local-ca-passphrase-long"
+        self.node_passphrase = b"node-private-key-passphrase"
+        self.authority = NodeCertificateAuthority(
+            str(self.root / "ca"), passphrase=self.ca_passphrase
+        )
+        self.fleet = NodeFleet(NodeStateStore(self.root / "fleet.json"))
+        self.fleet.register(
+            node_id="worker-a", credential_secret=b"node-hmac-secret",
+            capabilities=NodeCapabilities(
+                operating_system="linux", architecture="x86_64",
+                cpu_cores=4, memory_mb=4096, disk_gb=100, runtimes=("oci",),
+            ),
+        )
+        self.enrollment = NodeEnrollmentService(
+            fleet=self.fleet, authority=self.authority,
+            database_path=str(self.root / "enrollment.sqlite"),
+        )
+
+    def tearDown(self):
+        self.enrollment.close()
+        self.authority.close()
+        self.temp.cleanup()
+
+    def test_one_time_enrollment_issues_identity_bound_certificate(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        private_key, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        certificate_pem = self.enrollment.enroll("worker-a", token, csr)
+        self.assertTrue(
+            self.authority.verify_identity(certificate_pem, "node", "worker-a")
+        )
+        cert = x509.load_pem_x509_certificate(certificate_pem)
+        self.assertTrue(cert.serial_number > 0)
+        self.assertIn(b"ENCRYPTED", private_key)
+        self.assertEqual(self.fleet.get("worker-a").trust_state, NodeTrustState.PENDING)
+        with self.assertRaisesRegex(PermissionError, "already consumed"):
+            self.enrollment.enroll("worker-a", token, csr)
+
+    def test_csr_identity_mismatch_is_rejected(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-b", passphrase=self.node_passphrase
+        )
+        with self.assertRaisesRegex(PKIError, "does not match"):
+            self.enrollment.enroll("worker-a", token, csr)
+
+    def test_revocation_invalidates_certificate_and_updates_crl(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
+        )
+        certificate_pem = self.enrollment.enroll("worker-a", token, csr)
+        cert = x509.load_pem_x509_certificate(certificate_pem)
+        self.assertTrue(self.authority.verify_identity(
+            certificate_pem, "node", "worker-a"
+        ))
+        self.authority.revoke(cert.serial_number, reason="compromised")
+        self.assertFalse(self.authority.verify_identity(
+            certificate_pem, "node", "worker-a"
+        ))
+        crl = x509.load_pem_x509_crl(self.authority.crl_pem)
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(cert.serial_number))
+
+    def test_certificate_cannot_be_reused_for_another_identity(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        certificate_pem = self.enrollment.enroll("worker-a", token, csr)
+        self.assertFalse(
+            self.authority.verify_identity(certificate_pem, "node", "worker-b")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(certificate_pem, "controller", "worker-a")
+        )
+
+    def test_bootstrap_token_ttl_is_bounded(self):
+        with self.assertRaisesRegex(ValueError, "TTL"):
+            self.enrollment.issue_bootstrap_token("worker-a", ttl_seconds=10)
+
+    def test_revoked_fleet_node_cannot_obtain_enrollment_token(self):
+        self.fleet.revoke("worker-a")
+        with self.assertRaises(PermissionError):
+            self.enrollment.issue_bootstrap_token("worker-a")
+
+    def test_ca_key_is_encrypted_and_reloadable(self):
+        self.assertIn(b"ENCRYPTED", (self.root / "ca" / "ca-key.pem").read_bytes())
+        reloaded = NodeCertificateAuthority(
+            str(self.root / "ca"), passphrase=self.ca_passphrase
+        )
+        self.assertEqual(reloaded.certificate_pem, self.authority.certificate_pem)
+        reloaded.close()
+
+
+    def test_peer_identity_verification_checks_uri_san_and_der_certificate(self):
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
+        )
+        certificate_pem = self.enrollment.enroll("worker-a", token, csr)
+        cert = x509.load_pem_x509_certificate(certificate_pem)
+        der = cert.public_bytes(serialization.Encoding.DER)
+        self.assertTrue(self.authority.verify_peer_identity(der, "node", "worker-a"))
+        self.assertFalse(self.authority.verify_peer_identity(der, "controller", "worker-a"))
+        self.authority.revoke(cert.serial_number)
+        self.assertFalse(self.authority.verify_peer_identity(der, "node", "worker-a"))
+
+    def test_one_time_token_cannot_be_consumed_concurrently(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+
+        def attempt():
+            try:
+                return self.enrollment.enroll("worker-a", token, csr)
+            except PermissionError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+
+
+    def test_certificate_rotation_revokes_old_serial_after_issuing_replacement(self):
+        first_token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, first_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        old_certificate = self.enrollment.enroll(
+            "worker-a", first_token, first_csr
+        )
+        old_serial = x509.load_pem_x509_certificate(old_certificate).serial_number
+        second_token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, second_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
+        )
+        replacement = self.enrollment.rotate_certificate(
+            "worker-a", second_token, second_csr, old_certificate
+        )
+        self.assertTrue(
+            self.authority.verify_identity(replacement, "node", "worker-a")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(old_certificate, "node", "worker-a")
+        )
+        self.assertTrue(self.authority.is_revoked(old_serial))
+
+
+if __name__ == "__main__":
+    unittest.main()
