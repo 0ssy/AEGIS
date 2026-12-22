@@ -427,11 +427,21 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         self.assertEqual(self.fleet.get("node-a").health, NodeHealth.ONLINE)
         deliver_command("renewal-runtime-command-after-restart", 2)
         self.assertEqual(len(self.runtime.started), 2)
+        old_certificate_der = serialization.load_pem_x509_certificate(
+            old_certificate
+        ).public_bytes(serialization.Encoding.DER)
+        new_certificate_der = serialization.load_pem_x509_certificate(
+            new_certificate
+        ).public_bytes(serialization.Encoding.DER)
         self.assertFalse(
-            self.authority.verify_peer_identity(old_certificate, "node", "node-a")
+            self.authority.verify_peer_identity(
+                old_certificate_der, "node", "node-a"
+            )
         )
         self.assertTrue(
-            self.authority.verify_peer_identity(new_certificate, "node", "node-a")
+            self.authority.verify_peer_identity(
+                new_certificate_der, "node", "node-a"
+            )
         )
         self.assertEqual(self.authority.crl_reload_errors, ())
 
