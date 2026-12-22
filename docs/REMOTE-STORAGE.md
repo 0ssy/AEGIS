@@ -58,6 +58,27 @@ After acknowledgement, it returns the terminal node status and structured
 result. Node-local filesystem paths and provider/subprocess error details are
 deliberately omitted from all remote responses.
 
+## Import a backup from a remote node
+
+To stream a remote backup to the controller and import it into the controller's
+local storage provider, call:
+
+```http
+POST /v1/nodes/{node_id}/storage/backups/{remote_backup_id}/import
+Authorization: Bearer <local-control-plane-token>
+Content-Type: application/json
+
+{"scope":"project-a","backup_id":"local-backup-id"}
+```
+
+The gateway requires a trusted, online source node. The node verifies the
+controller's signed export request and mTLS identity, checks project scope,
+and streams the archive with a node-signed metadata envelope. The controller
+verifies the node signature, byte count, and SHA-256 before importing. If the
+backup is encrypted, the local provider must have the matching backup key in
+its keyring. Repeating an import with the same local backup ID and identical
+archive content returns the existing record; conflicting content is rejected.
+
 ## Safety properties
 
 - The target node must be TRUSTED and ONLINE at submission time.
@@ -76,8 +97,7 @@ deliberately omitted from all remote responses.
 
 ## Limitations
 
-This provides remote management of node-local volumes, snapshots, and backups.
-It does not replicate live volume contents, provide application-consistent
-online snapshots, automatically fail over volumes, or make node-local storage
-portable without an explicit backup/restore transfer. Backup bytes still need
-a separate authenticated transfer path when the controller must export them.
+This provides remote management of node-local volumes, snapshots, and backups,
+including authenticated backup export/import. It does not replicate live
+volume contents, provide application-consistent online snapshots, or
+automatically fail over volumes.
