@@ -178,6 +178,8 @@ class NodeCertificateRenewalHTTPServer:
                 return
 
         self.max_body_bytes = max_body_bytes
+        self._server_cert = server_cert
+        self._server_key = server_key
         self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = False
         self.server.block_on_close = True
