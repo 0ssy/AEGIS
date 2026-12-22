@@ -8,6 +8,7 @@ from pathlib import Path
 import unittest
 from types import SimpleNamespace
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from control_plane.agent_commands import AgentCommand, AgentOperation
@@ -427,7 +428,7 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         self.assertEqual(self.fleet.get("node-a").health, NodeHealth.ONLINE)
         deliver_command("renewal-runtime-command-after-restart", 2)
         self.assertEqual(len(self.runtime.started), 2)
-        old_certificate_der = serialization.load_pem_x509_certificate(
+        old_certificate_der = x509.load_pem_x509_certificate(
             old_certificate
         ).public_bytes(serialization.Encoding.DER)
         new_certificate_der = serialization.load_pem_x509_certificate(
