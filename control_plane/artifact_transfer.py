@@ -326,6 +326,7 @@ class NodeArtifactHTTPClient:
                 or result.get("node_id") != target_node_id
                 or result.get("artifact_id") != artifact_id
                 or result.get("archive_sha256") != archive_sha256
+                or result.get("size_bytes") != size
             ):
                 raise ArtifactTransferError("remote node returned an invalid artifact receipt")
             return ArtifactTransferReceipt(
