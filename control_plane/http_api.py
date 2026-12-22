@@ -285,7 +285,7 @@ class AegisHTTPAPI:
                                 snapshot_id, payload["new_volume_id"],
                                 capacity_bytes=payload.get("capacity_bytes"),
                             )
-                            self._send(201, {"volume": _json_value(volume)})
+                            self._send(201, {"volume": _storage_value(volume)})
                             return
                         if suffix.endswith("/backups") and method == "POST":
                             snapshot_id = unquote(suffix[:-len("/backups")])
