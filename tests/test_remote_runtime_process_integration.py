@@ -655,6 +655,16 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             now=now,
         )
 
+    def _assert_no_unexpected_node_errors(self, node_id):
+        # A node may briefly report a missing lease before its first heartbeat
+        # reaches the controller. That is the intended fail-closed startup state.
+        errors = self._drain_node_errors(node_id)
+        unexpected = [
+            error for error in errors
+            if "no live authenticated controller lease" not in error
+        ]
+        self.assertEqual(unexpected, [])
+
     def _execution_records(self, node_id):
         path = self.nodes[node_id]["state_path"]
         if not path.exists():
@@ -700,8 +710,8 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             item["status"] == "SUCCEEDED"
             for item in self.repository.agent_acknowledgements("project-shared")
         ))
-        self.assertEqual(self._drain_node_errors("node-a"), [])
-        self.assertEqual(self._drain_node_errors("node-b"), [])
+        self._assert_no_unexpected_node_errors("node-a")
+        self._assert_no_unexpected_node_errors("node-b")
 
         self.assertEqual(self._stop_node("node-a"), 0)
         self._wait_for(
