@@ -111,6 +111,16 @@ class NodeFleetTests(unittest.TestCase):
             )
         self.assertEqual(self.receiver.calls, 0)
 
+    def test_resource_usage_metadata_survives_fleet_restart(self):
+        self._register_and_approve()
+        self.fleet.receive_heartbeat(
+            self.envelope, credentials=self.credentials, receiver=self.receiver,
+        )
+        reopened = NodeFleet(self.store)
+        usage = reopened.get("node-a").metadata["resource_usage"]
+        self.assertEqual(usage["cpu_count"], 4)
+        self.assertEqual(usage["disk_available_gb"], 60.0)
+
     def test_stale_trusted_nodes_are_marked_offline(self):
         self._register_and_approve()
         self.fleet.receive_heartbeat(
