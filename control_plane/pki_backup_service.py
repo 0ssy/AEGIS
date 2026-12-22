@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import os
 from pathlib import Path
 import posixpath
@@ -357,6 +358,8 @@ class PKIBackupScheduler:
             raise ValueError("CA passphrase provider returned an invalid secret")
         if not isinstance(backup_passphrase, bytes) or len(backup_passphrase) < 16:
             raise ValueError("backup passphrase provider returned an invalid secret")
+        if hmac.compare_digest(ca_passphrase, backup_passphrase):
+            raise ValueError("CA and backup passphrases must be different")
 
         created_at = self.clock()
         if created_at.tzinfo is None:
