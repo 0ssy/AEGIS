@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -1420,6 +1421,11 @@ class LocalFilesystemVolumeProvider:
         updated = validate_keyring({new_key_id: new_key})
         with self._lock:
             self._ensure_open()
+            existing_key = self.backup_keyring.get(new_key_id)
+            if existing_key is not None and not hmac.compare_digest(existing_key, new_key):
+                raise BackupEncryptionError(
+                    "snapshot rotation cannot reuse a key ID with different key material"
+                )
             self.backup_keyring.update(updated)
             rows = self.connection.execute(
                 "SELECT snapshot_id,archive_path,encryption_key_id,size_bytes,sha256 "
@@ -1500,6 +1506,11 @@ class LocalFilesystemVolumeProvider:
         updated = validate_keyring({new_key_id: new_key})
         with self._lock:
             self._ensure_open()
+            existing_key = self.backup_keyring.get(new_key_id)
+            if existing_key is not None and not hmac.compare_digest(existing_key, new_key):
+                raise BackupEncryptionError(
+                    "backup rotation cannot reuse a key ID with different key material"
+                )
             self.backup_keyring.update(updated)
             rows = self.connection.execute(
                 "SELECT backup_id,archive_path,encryption_key_id FROM backups "
