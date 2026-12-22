@@ -668,7 +668,7 @@ class AgentCommandInbox:
             }:
                 raise ValueError("storage action is not allow-listed")
             schemas = {
-                "provision": ({"action", "scope", "volume_id", "capacity_bytes"}, {"action", "scope", "volume_id", "capacity_bytes"}),
+                "provision": ({"action", "scope", "volume_id", "capacity_bytes", "inode_limit"}, {"action", "scope", "volume_id", "capacity_bytes"}),
                 "inspect": ({"action", "scope", "volume_id"}, {"action", "scope", "volume_id"}),
                 "delete": ({"action", "scope", "volume_id"}, {"action", "scope", "volume_id"}),
                 "snapshot": ({"action", "scope", "volume_id", "snapshot_id"}, {"action", "scope", "volume_id"}),
@@ -689,7 +689,7 @@ class AgentCommandInbox:
                     or len(payload[field_name]) > 256
                 ):
                     raise ValueError(f"{field_name} must be a bounded non-empty string")
-            for field_name in ("capacity_bytes",):
+            for field_name in ("capacity_bytes", "inode_limit"):
                 if field_name in payload and (
                     not isinstance(payload[field_name], int) or isinstance(payload[field_name], bool)
                     or payload[field_name] < 1
