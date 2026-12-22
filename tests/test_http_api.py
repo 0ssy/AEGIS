@@ -194,8 +194,8 @@ class TestAegisHTTPAPI(unittest.TestCase):
         from types import SimpleNamespace
         calls = []
         self.api.remote_gateway = SimpleNamespace(
-            manage_remote_storage=lambda node_id, payload: (
-                calls.append((node_id, payload)) or {
+            manage_remote_storage=lambda node_id, payload, *, idempotency_key=None: (
+                calls.append((node_id, payload, idempotency_key)) or {
                     "node_id": node_id, "command_id": "command-remote-1",
                     "accepted": True, "status": "ACCEPTED",
                 }
@@ -211,7 +211,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         )
         self.assertEqual(status, 202)
         self.assertEqual(body["command"]["command_id"], "command-remote-1")
-        self.assertEqual(calls, [("node-b", payload)])
+        self.assertEqual(calls, [("node-b", payload, "create-database-1")])
 
     def test_remote_storage_endpoint_requires_idempotency_key(self):
         from types import SimpleNamespace
