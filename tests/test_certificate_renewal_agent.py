@@ -136,6 +136,41 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.assertEqual((self.identity_dir / "current").readlink(), old_link)
         self.assertTrue(self.authority.verify_identity(old_cert, "node", "worker-a"))
 
+    def test_failed_reload_callback_is_retried_without_reusing_revoked_certificate(self):
+        attempts = []
+        enrollment = self.enrollment
+        class FakeClient:
+            def __init__(self, **kwargs):
+                self.old_certificate = Path(kwargs["client_cert"]).read_bytes()
+            def renew(self, node_id, csr):
+                replacement = enrollment.renew_authenticated_certificate(
+                    node_id, csr, self.old_certificate, valid_days=30
+                )
+                return SimpleNamespace(node_id=node_id, certificate_pem=replacement)
+        def callback(cert_path, key_path):
+            attempts.append(Path(cert_path).read_bytes())
+            if len(attempts) == 1:
+                raise RuntimeError("simulated TLS reload failure")
+        agent = self._agent(
+            clock=lambda: datetime.now(timezone.utc) + timedelta(days=25),
+            client_factory=lambda *args, **kwargs: FakeClient(**kwargs),
+            callback=callback,
+        )
+        old_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "reload failure"):
+            agent.renew_if_due()
+        new_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        self.assertNotEqual(new_cert, old_cert)
+        self.assertFalse(self.authority.verify_identity(old_cert, "node", "worker-a"))
+        self.assertTrue((self.identity_dir / "reload-required").exists())
+        # The retry must reload the already-installed identity, not attempt to
+        # renew again using the now-revoked certificate.
+        self.assertEqual(agent.renew_if_due(), RenewalAgentStatus.NOT_DUE)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], new_cert)
+        self.assertEqual(attempts[1], new_cert)
+        self.assertFalse((self.identity_dir / "reload-required").exists())
+
     def test_reload_callback_runs_only_after_durable_generation_switch(self):
         observed = []
         enrollment = self.enrollment
