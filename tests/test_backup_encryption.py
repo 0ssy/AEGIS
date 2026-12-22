@@ -345,6 +345,28 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         finally:
             encrypted.close()
 
+    def test_key_rotation_rejects_archive_key_id_metadata_mismatch(self):
+        volume = self.provider.provision("project-a", "metadata-mismatch", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"metadata-mismatch")
+        snapshot = self.provider.create_snapshot(
+            "project-a", "metadata-mismatch", "metadata-mismatch-snapshot"
+        )
+        backup = self.provider.create_backup(
+            snapshot.snapshot_id, "metadata-mismatch-backup"
+        )
+        self.provider.connection.execute(
+            "UPDATE snapshots SET encryption_key_id='key-b' WHERE snapshot_id=?",
+            (snapshot.snapshot_id,),
+        )
+        self.provider.connection.execute(
+            "UPDATE backups SET encryption_key_id='key-b' WHERE backup_id=?",
+            (backup.backup_id,),
+        )
+        with self.assertRaisesRegex(SnapshotIntegrityError, "key metadata mismatch"):
+            self.provider.rotate_snapshot_encryption_key("key-c", b"c" * 32)
+        with self.assertRaisesRegex(BackupEncryptionError, "key metadata mismatch"):
+            self.provider.rotate_backup_encryption_key("key-c", b"c" * 32)
+
     def test_key_rotation_rejects_reusing_existing_key_id_with_different_material(self):
         volume = self.provider.provision("project-a", "key-id-reuse", 1024 * 1024)
         (Path(volume.path) / "data").write_bytes(b"key-id-reuse-protection")
