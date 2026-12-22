@@ -62,11 +62,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
             heartbeat_port=9445,
         )
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_routes_only_approved_remote_nodes_and_local_fallback(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         self.fleet.approve("node-a")
         local = object()
@@ -86,11 +87,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
         )
         gateway.close()
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_pending_remote_node_cannot_receive_commands(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         gateway = self._gateway()
         self.assertEqual(
@@ -100,11 +102,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
             gateway.inbox_for_node("node-a")
         gateway.close()
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_gateway_start_and_close_are_idempotent(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         ack_server = ack_server_cls.return_value
         heartbeat_server = heartbeat_server_cls.return_value
