@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$BackupDirectory,
     [Parameter(Mandatory = $true)][string]$CaPassphraseFile,
     [Parameter(Mandatory = $true)][string]$BackupPassphraseFile,
+    [string]$EnrollmentDatabasePath,
     [string]$TaskName = "AEGIS-PKI-Backup",
     [string]$DailyAt = "02:15",
     [int]$RetentionCount = 30,
@@ -32,13 +33,6 @@ foreach ($requiredPath in @($RepoRoot, $PythonExecutable, $PkiDirectory, $CaPass
 if ($CaPassphraseFile -eq $BackupPassphraseFile) {
     throw "CA and backup passphrases must be stored in separate files."
 }
-if ($EnrollmentDatabasePath) {
-    if (-not (Test-Path -LiteralPath $EnrollmentDatabasePath -PathType Leaf)) {
-        throw "Enrollment database must be an existing file: $EnrollmentDatabasePath"
-    }
-    & icacls $EnrollmentDatabasePath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database." }
-}
 if (-not (Test-Path -LiteralPath $BackupDirectory)) {
     New-Item -ItemType Directory -Path $BackupDirectory -Force | Out-Null
 }
@@ -47,6 +41,13 @@ if (-not (Test-Path -LiteralPath $BackupDirectory)) {
 # CA and backup passphrases in separate files and do not place them in the CA
 # directory or backup directory.
 $taskIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+if ($EnrollmentDatabasePath) {
+    if (-not (Test-Path -LiteralPath $EnrollmentDatabasePath -PathType Leaf)) {
+        throw "Enrollment database must be an existing file: $EnrollmentDatabasePath"
+    }
+    & icacls $EnrollmentDatabasePath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database." }
+}
 foreach ($secretPath in @($CaPassphraseFile, $BackupPassphraseFile)) {
     & icacls $secretPath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on secret file: $secretPath" }
