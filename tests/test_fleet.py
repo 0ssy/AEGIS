@@ -19,7 +19,10 @@ class _Receiver:
 
     def receive(self, envelope):
         self.calls += 1
-        return {"accepted": True, "node_id": envelope.heartbeat.node_id}
+        identity = getattr(envelope, "heartbeat", None)
+        if identity is None:
+            identity = envelope.acknowledgement
+        return {"accepted": True, "node_id": identity.node_id}
 
 
 class NodeFleetTests(unittest.TestCase):
