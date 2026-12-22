@@ -85,6 +85,7 @@ class NodeCertificateAuthority:
         self._passphrase = passphrase
         self._lock = threading.RLock()
         self._crl_listeners: dict[str, Callable[[str], None]] = {}
+        self._last_crl_reload_errors: tuple[Exception, ...] = ()
         self._db = sqlite3.connect(
             str(self.storage_dir / "revocations.sqlite"),
             check_same_thread=False,
@@ -110,6 +111,12 @@ class NodeCertificateAuthority:
         else:
             self._create_ca()
         self.generate_crl()
+
+    @property
+    def crl_reload_errors(self) -> tuple[Exception, ...]:
+        """Failures from the most recent CRL listener notification."""
+        with self._lock:
+            return self._last_crl_reload_errors
 
     def register_crl_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
         """Register a TLS trust-store reload callback for each newly written CRL.
@@ -362,10 +369,11 @@ class NodeCertificateAuthority:
                     listener(str(self.crl_path))
                 except Exception as exc:
                     failures.append(exc)
-            if failures:
-                raise PKIError(
-                    f"CRL was written but {len(failures)} TLS listener(s) failed to reload"
-                ) from failures[0]
+            # Revocation and CRL publication are durable even if a live
+            # listener cannot reload. Application-level peer verification
+            # checks this CA database on every request, so an old certificate
+            # remains rejected while the listener reload is retried/alerted.
+            self._last_crl_reload_errors = tuple(failures)
             return pem
 
 
