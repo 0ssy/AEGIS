@@ -6,6 +6,7 @@ import queue
 import socket
 import tempfile
 import time
+import traceback
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -73,14 +74,18 @@ def _remote_node_worker(config, state_path, ready_queue, stop_event, error_queue
     def on_error(component, exc):
         error_queue.put(f"{component}: {exc}")
 
+    phase = "construct"
     try:
         runtime = RemoteNodeAgentRuntime(
             **config,
             workload_runtime=ProcessRecordingWorkloadRuntime(state_path),
             on_error=on_error,
         )
+        phase = "read-persisted-fence"
         fence_before_start = runtime.fence_store.last_accepted()
+        phase = "start-runtime"
         runtime.start()
+        phase = "report-ready"
         ready_queue.put({
             "ready": True,
             "address": runtime.address,
@@ -89,8 +94,9 @@ def _remote_node_worker(config, state_path, ready_queue, stop_event, error_queue
         while not stop_event.wait(0.05):
             pass
     except BaseException as exc:
-        error_queue.put(f"worker: {type(exc).__name__}: {exc}")
-        ready_queue.put({"ready": False, "error": str(exc)})
+        details = traceback.format_exc()
+        error_queue.put(f"worker[{phase}]: {type(exc).__name__}: {exc}\n{details}")
+        ready_queue.put({"ready": False, "phase": phase, "error": str(exc), "traceback": details})
     finally:
         if runtime is not None:
             try:
@@ -104,7 +110,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.now = datetime.now(timezone.utc)
-        self.lease_until = (self.now + timedelta(minutes=5)).isoformat()
+        self.lease_until = (self.now + timedelta(hours=1)).isoformat()
         self.passphrase = b"process-runtime-test-passphrase"
         self.authority = NodeCertificateAuthority(
             str(self.root / "ca"), passphrase=b"ca-test-passphrase"
