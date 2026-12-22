@@ -14,7 +14,6 @@ from typing import Any, Callable, Optional
 from .agent_commands import AgentCommandInbox
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .remote_agent_transport import (
-    ControlPlaneAcknowledgementHTTPServer,
     NodeAcknowledgementHTTPClient,
     NodeCommandHTTPServer,
     NodeCommandReceiver,
