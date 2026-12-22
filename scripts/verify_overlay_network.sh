@@ -15,6 +15,13 @@ network_name() {
   python -c 'import hashlib,sys; print("aegis-overlay-" + hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:24])' "$1"
 }
 
+NODE_A_ENDPOINT="$(docker context inspect "$AEGIS_NODE_A_CONTEXT" --format '{{(index .Endpoints "docker").Host}}')"
+NODE_B_ENDPOINT="$(docker context inspect "$AEGIS_NODE_B_CONTEXT" --format '{{(index .Endpoints "docker").Host}}')"
+if [[ -z "$NODE_A_ENDPOINT" || -z "$NODE_B_ENDPOINT" || "$NODE_A_ENDPOINT" == "$NODE_B_ENDPOINT" ]]; then
+  echo "Docker contexts must resolve to two distinct node endpoints." >&2
+  exit 2
+fi
+
 NETWORK_A="$(network_name "$AEGIS_PROJECT_A_SCOPE")"
 NETWORK_B="$(network_name "$AEGIS_PROJECT_B_SCOPE")"
 SUFFIX="$$"
@@ -28,7 +35,7 @@ cleanup() {
 trap cleanup EXIT
 
 inspect_overlay() {
-  local context="$1" network="$2"
+  local context="$1" network="$2" expected_scope="$3"
   docker --context "$context" network inspect "$network" |
     python -c '
 import json,sys
@@ -38,11 +45,13 @@ if not isinstance(items,list) or len(items)!=1:
 n=items[0]
 o=n.get("Options") or {}
 l=n.get("Labels") or {}
+expected_scope=sys.argv[1]
 if (n.get("Driver")!="overlay" or n.get("Scope")!="swarm"
     or n.get("Internal") is not True or n.get("Attachable") is not True
-    or "encrypted" not in o or l.get("io.aegis.managed")!="true"):
-    raise SystemExit("network is not an AEGIS encrypted, internal, attachable Swarm overlay")
-'
+    or "encrypted" not in o or l.get("io.aegis.managed")!="true"
+    or l.get("io.aegis.scope")!=expected_scope):
+    raise SystemExit("network is not the expected AEGIS encrypted, internal, attachable project overlay")
+' "$expected_scope"
 }
 
 for context in "$AEGIS_NODE_A_CONTEXT" "$AEGIS_NODE_B_CONTEXT"; do
@@ -52,10 +61,10 @@ for context in "$AEGIS_NODE_A_CONTEXT" "$AEGIS_NODE_B_CONTEXT"; do
   }
 done
 
-inspect_overlay "$AEGIS_NODE_A_CONTEXT" "$NETWORK_A"
-inspect_overlay "$AEGIS_NODE_B_CONTEXT" "$NETWORK_A"
-inspect_overlay "$AEGIS_NODE_A_CONTEXT" "$NETWORK_B"
-inspect_overlay "$AEGIS_NODE_B_CONTEXT" "$NETWORK_B"
+inspect_overlay "$AEGIS_NODE_A_CONTEXT" "$NETWORK_A" "$AEGIS_PROJECT_A_SCOPE"
+inspect_overlay "$AEGIS_NODE_B_CONTEXT" "$NETWORK_A" "$AEGIS_PROJECT_A_SCOPE"
+inspect_overlay "$AEGIS_NODE_A_CONTEXT" "$NETWORK_B" "$AEGIS_PROJECT_B_SCOPE"
+inspect_overlay "$AEGIS_NODE_B_CONTEXT" "$NETWORK_B" "$AEGIS_PROJECT_B_SCOPE"
 
 docker --context "$AEGIS_NODE_A_CONTEXT" run -d --name "$NAME_A" \
   --network "$NETWORK_A" --network-alias aegis-probe-a busybox:1.36 \
