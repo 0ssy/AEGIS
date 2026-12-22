@@ -6,6 +6,7 @@ import tempfile
 from types import SimpleNamespace
 import threading
 import unittest
+from unittest.mock import Mock, patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
