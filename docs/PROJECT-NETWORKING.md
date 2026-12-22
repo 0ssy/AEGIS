@@ -54,6 +54,48 @@ for host firewall rules when opting into all-interface exposure.
 - Service discovery records beyond workload aliases, including versioned
   service endpoints and health-aware updates.
 
+## Two-node acceptance smoke test
+
+The repository includes `scripts/verify_overlay_network.sh`. Run it only
+after AEGIS has provisioned both project overlays through deployments and the
+two Docker contexts point at distinct nodes in the same active Swarm.
+
+Preconditions:
+
+- Two distinct Docker contexts, one for each participating node.
+- Both nodes are active members of the same Docker Swarm.
+- `busybox:1.36` is already present on both nodes.
+- AEGIS has provisioned an overlay for each supplied project scope.
+- The operator has permission to run containers on both nodes.
+
+Example:
+
+```bash
+export AEGIS_NODE_A_CONTEXT=node-a
+export AEGIS_NODE_B_CONTEXT=node-b
+export AEGIS_PROJECT_A_SCOPE=project-a
+export AEGIS_PROJECT_B_SCOPE=project-b
+bash scripts/verify_overlay_network.sh
+```
+
+The script verifies that the contexts point to distinct Docker endpoints,
+both networks have the expected AEGIS scope/ownership labels and encrypted
+internal attachable Swarm settings, workload aliases resolve in both
+directions across nodes, and aliases from one project cannot be reached from
+the other project's overlay. It removes only its temporary probe containers;
+it does not delete AEGIS-managed networks or volumes.
+
+Expected final output includes:
+
+```text
+PASS: cross-node overlay DNS and HTTP connectivity work in both directions.
+PASS: separate project overlays isolate their workload aliases.
+```
+
+This is an operator-run acceptance check, not part of ordinary CI: hosted CI
+does not provision a two-node Docker Swarm cluster. Record the output and
+cluster/node versions with the release evidence.
+
 ## Validation
 
 Tests cover encrypted overlay creation/reuse, Swarm-inactive failure,
