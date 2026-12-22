@@ -229,13 +229,20 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
         try:
             renewal_cls.assert_called_once()
             self.assertIsNotNone(runtime.certificate_renewal_agent)
-            runtime._reload_node_tls_identity(cert_path, key_path)
+            with patch("control_plane.remote_runtime.ssl.create_default_context") as context_factory:
+                ack_context, heartbeat_context = Mock(), Mock()
+                context_factory.side_effect = [ack_context, heartbeat_context]
+                runtime._reload_node_tls_identity(cert_path, key_path)
             server_cls.return_value.reload_tls_identity.assert_called_once_with(
                 server_cert=cert_path,
                 server_key=key_path,
                 client_ca=config["controller_client_ca"],
                 client_crl=None,
             )
+            self.assertIs(ack_cls.return_value.context, ack_context)
+            self.assertIs(heartbeat_cls.return_value.context, heartbeat_context)
+            ack_context.load_cert_chain.assert_called_once_with(cert_path, key_path)
+            heartbeat_context.load_cert_chain.assert_called_once_with(cert_path, key_path)
             runtime.start()
             self.assertEqual(len(runtime._threads), 3)
             self.assertEqual(
