@@ -73,10 +73,12 @@ def create_controller_state_backup(
 ) -> bytes:
     """Create an authenticated encrypted snapshot under a fixed lock order.
 
-    The registry lock is acquired before the state-repository lock. Registry
-    mutations persist their JSON snapshot before publishing the new in-memory
-    state, so the lock protects a coherent node-membership snapshot. SQLite's
-    online backup API provides a transactionally consistent state database.
+    The registry, desired-state, and scheduler locks are acquired in a fixed
+    order. Each store is snapshotted coherently (the registry from its locked
+    in-memory snapshot and each SQLite database with its online backup API).
+    These independent stores do not share a cross-database transaction: the
+    caller must quiesce deployments, reconciliation, and fleet mutations for
+    the duration of this call to obtain a globally aligned recovery point.
     """
     if not isinstance(node_registry, PersistentNodeRegistry):
         raise TypeError("node_registry must be a PersistentNodeRegistry")
@@ -94,9 +96,10 @@ def create_controller_state_backup(
         scheduler_path = root / "scheduler.sqlite"
         node_store = NodeStateStore(nodes_path)
 
-        # Global backup lock order: fleet registry -> desired-state repository
-        # -> scheduler store. Runtime operations use at most one of these
-        # stores at a time, so the backup does not invert a cross-store lock.
+        # Fixed backup lock order: fleet registry -> desired-state repository
+        # -> scheduler store. This avoids lock inversion and stabilizes each
+        # store, but callers must quiesce cross-store workflows for a globally
+        # aligned recovery point.
         with node_registry._lock:
             with state_repository._lock:
                 with scheduler_store._lock:
