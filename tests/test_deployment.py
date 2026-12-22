@@ -303,6 +303,10 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 self.request(config=config)
 
+    def test_deployment_rejects_unsupported_resource_contract_version(self):
+        with self.assertRaisesRegex(ValueError, "unsupported workload resource contract"):
+            self.request(resource_contract_version="2.0")
+
     def test_deployment_normalizes_isolated_network_defaults(self):
         request = self.request(config={"memory_mb":256})
         self.assertEqual(request.config["network_mode"],"isolated")
