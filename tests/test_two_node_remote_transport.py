@@ -87,6 +87,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
         self.node_inboxes = {}
         self.node_fences = {}
         self.artifact_runtimes = {}
+        self.workload_runtimes = {}
         endpoints = []
 
         for node_id, cpu_cores, memory_mb in (
@@ -172,6 +173,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.node_inboxes[node_id] = inbox
             self.node_fences[node_id] = fence
             self.artifact_runtimes[node_id] = artifact_runtime
+            self.workload_runtimes[node_id] = FakeWorkloadRuntime()
 
         self.repository = SQLiteStateRepository(str(self.root / "state.sqlite"))
         self.gateway = RemoteTransportGateway(
