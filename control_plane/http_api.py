@@ -264,6 +264,7 @@ class AegisHTTPAPI:
                             DeploymentStatus.NOOP: 200,
                             DeploymentStatus.POLICY_BLOCKED: 403,
                             DeploymentStatus.BUILD_FAILED: 422,
+                            DeploymentStatus.ARTIFACT_DISTRIBUTION_FAILED: 502,
                         }[result.status]
                         self._send(status, {
                             "status": result.status.value,
