@@ -126,7 +126,10 @@ def restore_ca_backup(
     except InvalidTag as exc:
         raise PKIBackupError("CA backup authentication failed") from exc
 
-    target = Path(destination).expanduser().resolve()
+    requested_target = Path(destination).expanduser()
+    if requested_target.is_symlink():
+        raise PKIBackupError("CA restore destination must not be a symbolic link")
+    target = requested_target.resolve()
     if target.exists():
         raise PKIBackupError("CA restore destination already exists; refusing to overwrite")
     target.parent.mkdir(parents=True, exist_ok=True)
