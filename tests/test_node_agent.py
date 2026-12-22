@@ -561,4 +561,43 @@ class TestDockerCLIAdapter(unittest.TestCase):
             self.adapter.stop("node-a","web",3)
 
 
+    def test_load_artifact_imports_and_verifies_immutable_image_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.write_bytes(b"fake-oci-archive")
+            self.runner.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout="Loaded image", stderr=""),
+                subprocess.CompletedProcess([], 0, stdout="sha256:" + "a" * 64, stderr=""),
+            ]
+            result = self.adapter.load_artifact(
+                str(archive), "sha256:" + "a" * 64
+            )
+            self.assertEqual(result, "sha256:" + "a" * 64)
+            self.assertEqual(self.runner.call_args_list[0].args[0][1:4], [
+                "load", "--input", str(archive.resolve())
+            ])
+            self.assertIn("image", self.runner.call_args_list[1].args[0])
+
+    def test_load_artifact_rejects_digest_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.write_bytes(b"fake-oci-archive")
+            self.runner.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout="Loaded image", stderr=""),
+                subprocess.CompletedProcess([], 0, stdout="sha256:" + "b" * 64, stderr=""),
+            ]
+            with self.assertRaisesRegex(RuntimeExecutionError, "does not match"):
+                self.adapter.load_artifact(str(archive), "sha256:" + "a" * 64)
+
+    def test_load_artifact_enforces_archive_size_before_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.write_bytes(b"0123456789")
+            with self.assertRaisesRegex(RuntimeExecutionError, "size"):
+                self.adapter.load_artifact(
+                    str(archive), "sha256:" + "a" * 64, max_archive_bytes=5
+                )
+            self.runner.assert_not_called()
+
+
 if __name__ == "__main__": unittest.main()
