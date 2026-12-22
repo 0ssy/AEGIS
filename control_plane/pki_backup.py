@@ -23,14 +23,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .pki import NodeCertificateAuthority, PKIError
+from .pki import NodeCertificateAuthority, NodeEnrollmentService, PKIError
 
 
 class PKIBackupError(RuntimeError):
     """A CA backup is invalid, cannot be decrypted, or cannot be restored."""
 
 
-_MAGIC: Final[bytes] = b"AEGIS-CA-BACKUP\x01"
+_MAGIC: Final[bytes] = b"AEGIS-CA-BACKUP\x01"\n_MAGIC_V2: Final[bytes] = b"AEGIS-CA-BACKUP\x02"
 _SALT_BYTES: Final[int] = 16
 _NONCE_BYTES: Final[int] = 12
 _KEY_BYTES: Final[int] = 32
@@ -55,14 +55,33 @@ def _derive_key(passphrase: bytes, salt: bytes) -> bytes:
     ).derive(passphrase)
 
 
-def create_ca_backup(authority: NodeCertificateAuthority, *, passphrase: bytes) -> bytes:
-    """Return an authenticated encrypted snapshot of the CA and revocation state."""
+def create_ca_backup(
+    authority: NodeCertificateAuthority,
+    *,
+    passphrase: bytes,
+    enrollment_service: NodeEnrollmentService | None = None,
+) -> bytes:
+    """Return an authenticated encrypted CA snapshot, optionally including enrollment tokens.
+
+    Version 2 backups include the NodeEnrollmentService SQLite database. The
+    enrollment lock is acquired before the CA lock, matching the lock order
+    used by enrollment and certificate renewal operations.
+    """
     if not isinstance(authority, NodeCertificateAuthority):
         raise TypeError("authority must be a NodeCertificateAuthority")
     if not isinstance(passphrase, bytes) or len(passphrase) < 16:
         raise ValueError("backup passphrase must contain at least 16 bytes")
+    if enrollment_service is not None and (
+        not isinstance(enrollment_service, NodeEnrollmentService)
+        or enrollment_service.authority is not authority
+    ):
+        raise TypeError("enrollment_service must belong to the supplied CA authority")
 
-    with authority._lock:
+    files = _FILES_V2 if enrollment_service is not None else _FILES
+    magic = _MAGIC_V2 if enrollment_service is not None else _MAGIC
+    lock = enrollment_service._lock if enrollment_service is not None else None
+
+    def snapshot() -> bytes:
         with tempfile.TemporaryDirectory(prefix="aegis-ca-backup-") as temporary:
             root = Path(temporary)
             database_path = root / "revocations.sqlite"
@@ -73,23 +92,52 @@ def create_ca_backup(authority: NodeCertificateAuthority, *, passphrase: bytes) 
             finally:
                 destination.close()
 
+            enrollment_path = None
+            if enrollment_service is not None:
+                source_path = Path(enrollment_service.database_path)
+                if source_path.is_symlink() or not source_path.is_file():
+                    raise PKIBackupError(
+                        "enrollment database is missing or unsafe; refusing a partial controller backup"
+                    )
+                enrollment_path = root / "enrollment.sqlite"
+                enrollment_destination = sqlite3.connect(str(enrollment_path))
+                try:
+                    enrollment_service._db.backup(enrollment_destination)
+                    enrollment_destination.commit()
+                finally:
+                    enrollment_destination.close()
+
             payload = BytesIO()
             with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for name in _FILES:
-                    source = authority.storage_dir / name
-                    if source.is_symlink() or not source.is_file():
-                        raise PKIBackupError(f"CA backup source is missing or unsafe: {name}")
-                    data = database_path.read_bytes() if name == "revocations.sqlite" else source.read_bytes()
+                for name in files:
+                    if name == "revocations.sqlite":
+                        data = database_path.read_bytes()
+                    elif name == "enrollment.sqlite":
+                        assert enrollment_path is not None
+                        data = enrollment_path.read_bytes()
+                    else:
+                        source = authority.storage_dir / name
+                        if source.is_symlink() or not source.is_file():
+                            raise PKIBackupError(
+                                f"CA backup source is missing or unsafe: {name}"
+                            )
+                        data = source.read_bytes()
                     archive.writestr(name, data)
+            plaintext = payload.getvalue()
+            if len(plaintext) > _MAX_BACKUP_BYTES:
+                raise PKIBackupError("CA backup exceeds the maximum supported size")
+            salt = os.urandom(_SALT_BYTES)
+            nonce = os.urandom(_NONCE_BYTES)
+            key = _derive_key(passphrase, salt)
+            ciphertext = AESGCM(key).encrypt(nonce, plaintext, magic)
+            return magic + salt + nonce + ciphertext
 
-    plaintext = payload.getvalue()
-    if len(plaintext) > _MAX_BACKUP_BYTES:
-        raise PKIBackupError("CA backup exceeds the maximum supported size")
-    salt = os.urandom(_SALT_BYTES)
-    nonce = os.urandom(_NONCE_BYTES)
-    key = _derive_key(passphrase, salt)
-    ciphertext = AESGCM(key).encrypt(nonce, plaintext, _MAGIC)
-    return _MAGIC + salt + nonce + ciphertext
+    if lock is None:
+        with authority._lock:
+            return snapshot()
+    with lock:
+        with authority._lock:
+            return snapshot()
 
 
 def restore_ca_backup(
