@@ -53,6 +53,7 @@ class VolumeRecord:
     capacity_bytes: int
     created_at: str
     attached_to: Optional[str]
+    attached_generation: Optional[int]
     used_bytes: int
 
 
@@ -174,6 +175,7 @@ class LocalFilesystemVolumeProvider:
                 scope TEXT NOT NULL,
                 volume_id TEXT NOT NULL,
                 workload_id TEXT NOT NULL,
+                generation INTEGER,
                 attached_at TEXT NOT NULL,
                 PRIMARY KEY(scope, volume_id),
                 FOREIGN KEY(scope, volume_id) REFERENCES volumes(scope, volume_id)
@@ -335,14 +337,16 @@ class LocalFilesystemVolumeProvider:
             self._ensure_open()
             row = self._volume_row(scope, volume_id)
             attachment = self.connection.execute(
-                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                "SELECT workload_id,generation FROM attachments WHERE scope=? AND volume_id=?",
                 (scope, volume_id),
             ).fetchone()
             used = self._directory_size(Path(row["path"]))
             return VolumeRecord(
                 row["scope"], row["volume_id"], row["node_id"], row["path"],
                 int(row["capacity_bytes"]), row["created_at"],
-                attachment["workload_id"] if attachment else None, used,
+                attachment["workload_id"] if attachment else None,
+                int(attachment["generation"]) if attachment and attachment["generation"] is not None else None,
+                used,
             )
 
     def list_volumes(self, scope: str) -> tuple[VolumeRecord, ...]:
@@ -354,51 +358,73 @@ class LocalFilesystemVolumeProvider:
             ).fetchall()
             return tuple(self.get_volume(scope, row["volume_id"]) for row in rows)
 
-    def attach(self, scope: str, volume_id: str, workload_id: str) -> str:
+    def attach(
+        self, scope: str, volume_id: str, workload_id: str,
+        *, generation: Optional[int] = None,
+    ) -> str:
         scope = self._scope(scope)
         volume_id = self._component(volume_id, "volume_id")
         workload_id = self._component(workload_id, "workload_id")
+        if generation is not None and (
+            not isinstance(generation, int) or isinstance(generation, bool) or generation < 1
+        ):
+            raise ValueError("generation must be a positive integer")
         with self._lock:
             self._ensure_open()
             row = self._volume_row(scope, volume_id)
             if self._directory_size(Path(row["path"])) > int(row["capacity_bytes"]):
                 raise StorageCapacityError("volume data exceeds its reserved capacity")
             current = self.connection.execute(
-                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                "SELECT workload_id,generation FROM attachments WHERE scope=? AND volume_id=?",
                 (scope, volume_id),
             ).fetchone()
-            if current is not None and current["workload_id"] != workload_id:
-                raise VolumeConflictError("single-writer volume is already attached to another workload")
+            if current is not None and (
+                current["workload_id"] != workload_id
+                or current["generation"] != generation
+            ):
+                raise VolumeConflictError("single-writer volume is already attached to another workload generation")
             self.connection.execute(
                 """
-                INSERT OR IGNORE INTO attachments(scope,volume_id,workload_id,attached_at)
-                VALUES(?,?,?,?)
+                INSERT OR IGNORE INTO attachments(
+                    scope,volume_id,workload_id,generation,attached_at
+                ) VALUES(?,?,?,?,?)
                 """,
-                (scope, volume_id, workload_id, self._now()),
+                (scope, volume_id, workload_id, generation, self._now()),
             )
             return row["path"]
 
-    def detach(self, scope: str, volume_id: str, workload_id: str) -> bool:
+    def detach(
+        self, scope: str, volume_id: str, workload_id: str,
+        *, generation: Optional[int] = None,
+    ) -> bool:
         scope = self._scope(scope)
         volume_id = self._component(volume_id, "volume_id")
         workload_id = self._component(workload_id, "workload_id")
         with self._lock:
             self._ensure_open()
             cursor = self.connection.execute(
-                "DELETE FROM attachments WHERE scope=? AND volume_id=? AND workload_id=?",
-                (scope, volume_id, workload_id),
+                "DELETE FROM attachments WHERE scope=? AND volume_id=? AND workload_id=? AND generation IS ?",
+                (scope, volume_id, workload_id, generation),
             )
             return cursor.rowcount > 0
 
-    def detach_workload(self, scope: str, workload_id: str) -> int:
+    def detach_workload(
+        self, scope: str, workload_id: str, *, generation: Optional[int] = None
+    ) -> int:
         scope = self._scope(scope)
         workload_id = self._component(workload_id, "workload_id")
         with self._lock:
             self._ensure_open()
-            cursor = self.connection.execute(
-                "DELETE FROM attachments WHERE scope=? AND workload_id=?",
-                (scope, workload_id),
-            )
+            if generation is None:
+                cursor = self.connection.execute(
+                    "DELETE FROM attachments WHERE scope=? AND workload_id=?",
+                    (scope, workload_id),
+                )
+            else:
+                cursor = self.connection.execute(
+                    "DELETE FROM attachments WHERE scope=? AND workload_id=? AND generation=?",
+                    (scope, workload_id, generation),
+                )
             return cursor.rowcount
 
     def delete(self, scope: str, volume_id: str) -> bool:
