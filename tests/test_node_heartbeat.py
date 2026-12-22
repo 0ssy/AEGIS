@@ -65,6 +65,19 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
                     "disk_total_gb": 100.0,
                     "disk_available_gb": 60.0,
                     "observed_at": NOW.isoformat(),
+                    "workloads": [{
+                        "container_id": "container-1",
+                        "node_id": "node-a",
+                        "scope": "project-a",
+                        "workload_id": "web",
+                        "generation": 3,
+                        "cpu_percent": 12.5,
+                        "memory_used_bytes": 64 * 1024**2,
+                        "memory_limit_bytes": 512 * 1024**2,
+                        "pids": 4,
+                        "block_read_bytes": 1024,
+                        "block_write_bytes": 2048,
+                    }],
                 },
             },
             actual_states=(ActualState((actual("web-a","node-a"),),
@@ -82,6 +95,7 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
         self.assertEqual(record["sequence"],1)
         self.assertEqual(record["health"]["cpu_percent"],12.5)
         self.assertEqual(record["health"]["resource_usage"]["memory_available_mb"],4096)
+        self.assertEqual(record["health"]["resource_usage"]["workloads"][0]["workload_id"],"web")
 
     def test_malformed_resource_usage_is_rejected(self):
         credential=AgentCredential("node-a","node-key",b"node-secret")
@@ -108,6 +122,46 @@ class TestNodeHeartbeatAndActualState(unittest.TestCase):
             heartbeat,credential,nonce="bad-resource",message_id="bad-resource",sequence=1
         )
         with self.assertRaisesRegex(ValueError,"cpu_count"):
+            receiver.receive(envelope)
+
+    def test_malformed_per_workload_resource_usage_is_rejected(self):
+        credential=AgentCredential("node-a","node-key",b"node-secret")
+        credentials=InMemoryCredentialProvider()
+        credentials.put(credential)
+        receiver=NodeHeartbeatReceiver(
+            repository=self.repository,credentials=credentials,replay_guard=ReplayGuard(),
+            clock=lambda:NOW,
+        )
+        heartbeat=NodeHeartbeat(
+            node_id="node-a",
+            sent_at=NOW.isoformat(),
+            health={"resource_usage": {
+                "cpu_count": 4,
+                "cpu_load_1m": 0.1,
+                "memory_total_mb": 4096,
+                "memory_available_mb": 1024,
+                "disk_total_gb": 100.0,
+                "disk_available_gb": 50.0,
+                "observed_at": NOW.isoformat(),
+                "workloads": [{
+                    "container_id": "container-1",
+                    "node_id": "node-a",
+                    "scope": "project-a",
+                    "workload_id": "web",
+                    "generation": 1,
+                    "cpu_percent": float("nan"),
+                    "memory_used_bytes": 2048,
+                    "memory_limit_bytes": 1024,
+                    "pids": 1,
+                    "block_read_bytes": 0,
+                    "block_write_bytes": 0,
+                }],
+            }},
+        )
+        envelope=HeartbeatEnvelopeSigner().sign(
+            heartbeat,credential,nonce="bad-workload-resource",message_id="bad-workload-resource",sequence=1
+        )
+        with self.assertRaisesRegex(ValueError,"cpu_percent"):
             receiver.receive(envelope)
 
     def test_next_heartbeat_removes_node_workload_missing_from_observation(self):
