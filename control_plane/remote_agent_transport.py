@@ -670,17 +670,14 @@ class ControlPlaneAcknowledgementHTTPServer:
 
     def reload_client_trust(self) -> None:
         """Reload the configured node CA/CRL for future acknowledgement handshakes."""
-        server_cert, server_key, client_ca, client_crl = self._tls_config
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
-        context.load_verify_locations(cafile=client_ca)
+        _server_cert, _server_key, client_ca, client_crl = self._tls_config
+        # Mutate the existing context object: the listening SSLSocket has not
+        # accepted a TLS connection yet, so replacing its context property is
+        # unsupported. OpenSSL reloads the updated CA/CRL store for new peers.
+        self._tls_context.load_verify_locations(cafile=client_ca)
         if client_crl:
-            context.load_verify_locations(cafile=client_crl)
-            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
-        self.server.socket.context = context
-        self._tls_context = context
+            self._tls_context.load_verify_locations(cafile=client_crl)
+            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
