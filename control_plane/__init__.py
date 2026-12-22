@@ -23,6 +23,7 @@ from .storage import (
 from .backup_transfer import (
     BackupExportReceipt, BackupExportSigner, BackupTransferError, NodeBackupHTTPClient,
 )
+from .volume_encryption import LinuxLUKSEncryptionVerifier, VolumeEncryptionError
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -89,6 +90,7 @@ __all__ = [
     "SecretVersionConflictError", "SQLiteSecretStore",
     "BackupRecord", "BackupExportReceipt", "BackupExportSigner",
     "BackupTransferError", "NodeBackupHTTPClient",
+    "LinuxLUKSEncryptionVerifier", "VolumeEncryptionError",
     "LocalFilesystemVolumeProvider", "SnapshotIntegrityError",
     "SnapshotRecord", "StorageCapacityError", "StorageError", "VolumeConflictError",
     "VolumeNotFoundError", "VolumeRecord",
