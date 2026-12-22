@@ -400,6 +400,60 @@ class TestDockerCLIAdapter(unittest.TestCase):
         for flag in ("--network=none","--read-only","--cap-drop=ALL","--pids-limit=128","--pull=never"):
             self.assertIn(flag,args)
         self.assertTrue(all(call.kwargs.get("shell") is None for call in self.runner.call_args_list))
+    def test_overlay_mode_attaches_to_shared_project_network_and_explicit_ingress(self):
+        provider = Mock()
+        provider.ensure_project_network.return_value = "aegis-overlay-project-a"
+        runner = Mock(side_effect=[
+            subprocess.CompletedProcess([],1,stdout="",stderr="no such object"),
+            subprocess.CompletedProcess([],0,stdout="[]",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="created",stderr=""),
+            subprocess.CompletedProcess([],0,stdout="started",stderr=""),
+        ])
+        adapter = DockerCLIAdapter(
+            executable="/usr/bin/docker",
+            runner=runner,
+            overlay_network_provider=provider,
+        )
+        adapter.start_scoped(
+            "node-a", "project-a", "web", 3,
+            {
+                "artifact_id":"sha256:"+"a"*64,
+                "runtime":"oci",
+                "config":{
+                    "network_mode":"overlay",
+                    "ports":[{
+                        "container_port":8080,
+                        "host_port":8080,
+                        "host_ip":"0.0.0.0",
+                    }],
+                },
+            },
+        )
+        provider.ensure_project_network.assert_called_once_with("project-a")
+        create_args = runner.call_args_list[2].args[0]
+        self.assertIn("--network", create_args)
+        self.assertIn("aegis-overlay-project-a", create_args)
+        self.assertIn("--network-alias", create_args)
+        self.assertIn("web", create_args)
+        self.assertIn("0.0.0.0:8080:8080/tcp", create_args)
+
+    def test_overlay_mode_without_provider_fails_closed(self):
+        adapter = DockerCLIAdapter(
+            executable="/usr/bin/docker",
+            runner=Mock(),
+            overlay_network_provider=None,
+        )
+        adapter.overlay_network_provider = None
+        with self.assertRaisesRegex(RuntimeExecutionError, "overlay network"):
+            adapter.start_scoped(
+                "node-a", "project-a", "web", 3,
+                {
+                    "artifact_id":"sha256:"+"a"*64,
+                    "runtime":"oci",
+                    "config":{"network_mode":"overlay"},
+                },
+            )
+
     def test_create_enforces_ephemeral_storage_quota_or_fails_closed(self):
         missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
         image=subprocess.CompletedProcess([],0,stdout="[]",stderr="")

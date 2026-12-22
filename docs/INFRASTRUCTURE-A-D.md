@@ -135,31 +135,44 @@ workload.
 
 - Workloads default to isolated networking.
 - An opt-in per-project internal OCI bridge network is created on each node.
-- Workloads receive project-local network aliases.
-- Explicit host-port mappings are allow-listed and bound to loopback only.
-- Network names and labels are derived from node and project scope; the
-  adapter rejects a pre-existing network that does not match AEGIS ownership.
+- A provider-neutral overlay contract and Docker Swarm adapter create stable,
+  encrypted, internal, attachable project overlays shared across nodes.
+- Workloads receive project-local network aliases; Docker overlay DNS provides
+  same-project workload discovery on the shared network.
+- The control plane provisions an overlay before deployment dispatch; node
+  agents inspect and attach to the same project network.
+- Explicit host-port mappings are allow-listed and bind to loopback by default.
+  Binding to `0.0.0.0` requires an explicit configuration value.
+- A repeatable two-node Docker Swarm smoke test verifies overlay ownership,
+  cross-node alias/HTTP connectivity in both directions, and cross-project
+  alias isolation using two distinct Docker contexts (`scripts/verify_overlay_network.sh`).
+- Network names and labels are derived from project scope; adapters reject
+  pre-existing networks that do not match AEGIS ownership and isolation policy.
 
 ### Still required
 
-- A cross-node network/overlay provider with explicit node membership,
-  address allocation, peer authentication, route lifecycle, and MTU handling.
-- Service discovery that resolves workloads across nodes, not only aliases
-  on one local OCI bridge.
-- Project-scoped network policy and default-deny traffic rules.
-- Controlled egress and ingress gateways.
-- Operator-managed DNS, TLS termination/certificate lifecycle, and
-  load-balancing/health-aware routing.
+- Execute and record the two-node Docker Swarm smoke test against real
+  participating nodes before release; CI covers provider/attachment contracts
+  but does not provision a multi-node Swarm cluster.
+- Automated Swarm cluster initialization, join-token rotation, manager quorum
+  recovery, and node membership repair.
+- An alternative WireGuard overlay provider and provider conformance tests.
+- Explicit network-policy rules beyond per-project internal overlays, including
+  controlled egress and default-deny workload rules.
+- AEGIS-managed L7 ingress, TLS termination/certificate lifecycle, load
+  balancing, health-aware routing, and traffic shifting.
 - Network health telemetry, partition handling, and cleanup of stale routes
   and network resources.
 
 ### Acceptance gate
 
 Workloads in the same project must communicate across two or more nodes using
-stable service identities. Different projects must remain isolated. Ingress
-must be explicitly configured, bind only to intended interfaces, enforce TLS,
-and route only to healthy authorized services. Node loss and reconnect must
-not leave stale or conflicting routes.
+stable service identities, and different projects must remain isolated. This
+provider has contract and command-level tests; real multi-node container
+connectivity remains a release acceptance test. Ingress must be explicitly
+configured, bind only to intended interfaces, enforce TLS, and route only to
+healthy authorized services. Node loss and reconnect must not leave stale or
+conflicting routes.
 
 ## D — Persistent storage and data recovery
 

@@ -112,8 +112,8 @@ class DeploymentRequest:
         ):
             raise ValueError("config.working_directory must be an absolute normalized path")
         network_mode = config.get("network_mode", "isolated")
-        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
-            raise ValueError("config.network_mode must be isolated or project")
+        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project", "overlay"}:
+            raise ValueError("config.network_mode must be isolated, project, or overlay")
         ports = config.get("ports", [])
         if not isinstance(ports, (list, tuple)) or len(ports) > 32:
             raise ValueError("config.ports must be a list of at most 32 port mappings")
@@ -121,12 +121,15 @@ class DeploymentRequest:
         used_host_ports = set()
         for item in ports:
             if not isinstance(item, Mapping) or not set(item).issubset(
-                {"container_port", "host_port", "protocol"}
+                {"container_port", "host_port", "protocol", "host_ip"}
             ) or not {"container_port", "host_port"}.issubset(item):
                 raise ValueError("each config.ports item requires container_port and host_port")
             container_port = item["container_port"]
             host_port = item["host_port"]
             protocol = item.get("protocol", "tcp")
+            host_ip = item.get("host_ip", "127.0.0.1")
+            if not isinstance(host_ip, str) or host_ip not in {"127.0.0.1", "0.0.0.0"}:
+                raise ValueError("config.ports host_ip must be 127.0.0.1 or 0.0.0.0")
             for field_name, value in (
                 ("container_port", container_port), ("host_port", host_port)
             ):
@@ -145,9 +148,10 @@ class DeploymentRequest:
                 "container_port": container_port,
                 "host_port": host_port,
                 "protocol": protocol,
+                "host_ip": host_ip,
             })
-        if normalized_ports and network_mode != "project":
-            raise ValueError("config.ports requires network_mode=project")
+        if normalized_ports and network_mode not in {"project", "overlay"}:
+            raise ValueError("config.ports requires project or overlay networking")
         secret_refs = config.get("secret_refs", {})
         if not isinstance(secret_refs, Mapping):
             raise ValueError("config.secret_refs must map environment names to secret references")
@@ -221,6 +225,7 @@ class DeploymentService:
         secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
         artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
         artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
+        overlay_network_provider: Any = None,
         artifact_distribution_available: Optional[Callable[[], bool]] = None,
         placement_scheduler: Any = None,
     ):
@@ -255,12 +260,20 @@ class DeploymentService:
             raise ValueError("artifact_distribution_available must be callable")
         self.artifact_exporter = artifact_exporter
         self.artifact_distributor = artifact_distributor
+        self.overlay_network_provider = overlay_network_provider
         self.artifact_distribution_available = artifact_distribution_available
         self.placement_scheduler = placement_scheduler
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
+        if request.config.get("network_mode") == "overlay":
+            if self.overlay_network_provider is None:
+                raise DeploymentError("overlay network provider is unavailable")
+            try:
+                self.overlay_network_provider.ensure_project_network(request.build.scope)
+            except Exception as exc:
+                raise DeploymentError("project overlay network could not be provisioned") from exc
         remote_request = request.node_id != self.local_node_id
         if remote_request and (
             self.artifact_exporter is None or self.artifact_distributor is None

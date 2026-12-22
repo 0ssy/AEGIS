@@ -49,6 +49,7 @@ class LocalControlPlaneRuntime:
         oci_executable: str = "docker",
         builder: Any = None,
         workload_runtime: Any = None,
+        overlay_network_provider: Any = None,
         resource_monitor: Any = None,
         controller_id: Optional[str] = None,
         reconciliation_interval_seconds: float = 5.0,
@@ -98,6 +99,10 @@ class LocalControlPlaneRuntime:
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
             secret_tmp_dir=self.secret_tmp_dir,
+            overlay_network_provider=overlay_network_provider,
+        )
+        self.overlay_network_provider = overlay_network_provider or getattr(
+            self.workload_runtime, "overlay_network_provider", None
         )
         self.build_service = BuildService(self.build_repository, self.builder, clock=clock)
 
@@ -221,6 +226,7 @@ class LocalControlPlaneRuntime:
             secret_validator=validate_secret_refs if self.secret_store is not None else None,
             artifact_exporter=getattr(self.builder, "export_artifact", None),
             artifact_distributor=self._distribute_remote_artifact,
+            overlay_network_provider=self.overlay_network_provider,
             artifact_distribution_available=lambda: self.remote_gateway is not None,
         )
         self.api = AegisHTTPAPI(

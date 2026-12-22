@@ -3,6 +3,7 @@ import hashlib
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import Mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -106,6 +107,38 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 config={"restart_policy":[]},
             )
 
+    def test_overlay_network_request_is_normalized_and_provider_runs_before_build(self):
+        provider = SimpleNamespace(ensure_project_network=Mock())
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            overlay_network_provider=provider,
+        )
+        request = self.request(config={
+            "network_mode": "overlay",
+            "ports": [{
+                "container_port": 8080,
+                "host_port": 8080,
+                "host_ip": "0.0.0.0",
+            }],
+        })
+        self.assertEqual(request.config["network_mode"], "overlay")
+        self.assertEqual(request.config["ports"][0]["host_ip"], "0.0.0.0")
+        service.deploy(request)
+        provider.ensure_project_network.assert_called_once_with("project-a")
+        self.assertTrue(self.runner.calls)
+
+    def test_overlay_network_requires_provider_before_build(self):
+        request = self.request(config={"network_mode": "overlay"})
+        with self.assertRaisesRegex(DeploymentError, "overlay network provider"):
+            self.service.deploy(request)
+        self.assertEqual(self.runner.calls, [])
+
     def test_ephemeral_storage_request_is_normalized_and_validated(self):
         request = self.request(config={"ephemeral_storage_mb": 512})
         self.assertEqual(request.config["ephemeral_storage_mb"], 512)
@@ -179,11 +212,11 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         })
         self.assertEqual(request.config["network_mode"],"project")
         self.assertEqual(request.config["ports"],[
-            {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+            {"container_port":8080,"host_port":18080,"protocol":"tcp","host_ip":"127.0.0.1"}
         ])
 
     def test_port_mappings_are_rejected_for_isolated_networks(self):
-        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+        with self.assertRaisesRegex(ValueError,"requires project or overlay networking"):
             self.request(config={
                 "ports":[{"container_port":8080,"host_port":18080}]
             })
@@ -193,6 +226,8 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             [{"container_port":0,"host_port":18080}],
             [{"container_port":8080,"host_port":70000}],
             [{"container_port":8080,"host_port":18080,"protocol":"icmp"}],
+            [{"container_port":8080,"host_port":18080,"host_ip":"192.168.1.5"}],
+            [{"container_port":8080,"host_port":18080,"host_ip":[]}],
             [
                 {"container_port":8080,"host_port":18080},
                 {"container_port":8081,"host_port":18080},

@@ -22,6 +22,7 @@ from .agent_commands import (
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .remote_agent_transport import NodeHeartbeat
+from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -51,6 +52,7 @@ class DockerCLIAdapter:
         timeout_seconds: float = 30.0,
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         secret_tmp_dir: Optional[str] = None,
+        overlay_network_provider: Any = None,
     ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
@@ -68,6 +70,9 @@ class DockerCLIAdapter:
                 pass
         self.secret_tmp_dir = secret_tmp_dir
         self._storage_root_cache: Optional[str] = None
+        self.overlay_network_provider = overlay_network_provider or DockerSwarmOverlayNetworkProvider(
+            executable=self.executable, timeout_seconds=timeout_seconds, runner=runner
+        )
 
     def storage_root(self) -> str:
         """Return the OCI daemon's storage root for accurate disk admission."""
@@ -158,7 +163,7 @@ class DockerCLIAdapter:
         used = set()
         for item in ports:
             if not isinstance(item, Mapping) or not set(item).issubset(
-                {"container_port", "host_port", "protocol"}
+                {"container_port", "host_port", "protocol", "host_ip"}
             ) or not {"container_port", "host_port"}.issubset(item):
                 raise ValueError("each port mapping requires container_port and host_port")
             for field_name in ("container_port", "host_port"):
@@ -171,6 +176,9 @@ class DockerCLIAdapter:
             protocol = item.get("protocol", "tcp")
             if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
                 raise ValueError("port protocol must be tcp or udp")
+            host_ip = item.get("host_ip", "127.0.0.1")
+            if not isinstance(host_ip, str) or host_ip not in {"127.0.0.1", "0.0.0.0"}:
+                raise ValueError("port host_ip must be 127.0.0.1 or 0.0.0.0")
             identity = (item["host_port"], protocol)
             if identity in used:
                 raise ValueError("duplicate host port/protocol mapping")
@@ -179,6 +187,7 @@ class DockerCLIAdapter:
                 "container_port": item["container_port"],
                 "host_port": item["host_port"],
                 "protocol": protocol,
+                "host_ip": host_ip,
             })
         return normalized
 
@@ -345,13 +354,13 @@ class DockerCLIAdapter:
         if scope is not None:
             self._validate_scope(scope)
         network_mode = config.get("network_mode", "isolated")
-        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
+        if not isinstance(network_mode, str) or network_mode not in {"isolated", "project", "overlay"}:
             raise ValueError("network_mode must be isolated or project")
         ports = self._validated_port_mappings(config)
-        if ports and network_mode != "project":
-            raise ValueError("port mappings require network_mode=project")
-        if network_mode == "project" and scope is None:
-            raise ValueError("project networking requires a project scope")
+        if ports and network_mode not in {"project", "overlay"}:
+            raise ValueError("port mappings require project or overlay networking")
+        if network_mode in {"project", "overlay"} and scope is None:
+            raise ValueError("project or overlay network mode requires a project scope")
         ephemeral_storage_mb = config.get("ephemeral_storage_mb", 0)
         if (
             not isinstance(ephemeral_storage_mb, int)
@@ -359,10 +368,16 @@ class DockerCLIAdapter:
             or ephemeral_storage_mb < 0
         ):
             raise ValueError("ephemeral_storage_mb must be a non-negative integer")
-        project_network = (
-            self._ensure_project_network(node_id, scope)
-            if network_mode == "project" and scope is not None else None
-        )
+        project_network = None
+        if network_mode == "project" and scope is not None:
+            project_network = self._ensure_project_network(node_id, scope)
+        elif network_mode == "overlay" and scope is not None:
+            if self.overlay_network_provider is None:
+                raise RuntimeExecutionError("overlay network provider is unavailable")
+            try:
+                project_network = self.overlay_network_provider.ensure_project_network(scope)
+            except OverlayNetworkError as exc:
+                raise RuntimeExecutionError(str(exc)) from exc
         name = self._name(node_id, workload_id, generation, scope)
         labels = {
             "io.aegis.managed": "true", "io.aegis.node": node_id,
@@ -439,7 +454,7 @@ class DockerCLIAdapter:
         for port in ports:
             args.extend([
                 "--publish",
-                f"127.0.0.1:{port['host_port']}:{port['container_port']}/{port['protocol']}",
+                f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
             ])
         if ephemeral_storage_mb:
             # Docker fails the create request when the backing storage driver

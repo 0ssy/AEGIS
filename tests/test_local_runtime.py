@@ -55,6 +55,25 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.runtime.close()
         self.temp.cleanup()
 
+    def test_overlay_provider_is_wired_from_runtime_into_deployment_service(self):
+        workload_runtime = FakeRuntime()
+        provider = Mock()
+        workload_runtime.overlay_network_provider = provider
+        runtime = LocalControlPlaneRuntime(
+            data_dir=str(self.root / "overlay-state"),
+            node_id="node-overlay",
+            build_roots=(str(self.root),),
+            api_token="test-token-" + "y" * 40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=workload_runtime,
+        )
+        try:
+            self.assertIs(runtime.overlay_network_provider, provider)
+            self.assertIs(runtime.deployment_service.overlay_network_provider, provider)
+        finally:
+            runtime.close()
+
     def test_runtime_starts_api_and_acquires_controller_lease(self):
         self.runtime.start()
         self.assertEqual(self.runtime.address[0],"127.0.0.1")
