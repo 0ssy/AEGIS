@@ -125,7 +125,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         class FakeClient:
             def __init__(self, **kwargs):
                 pass
-            def renew(self, node_id, csr):
+            def renew(self, node_id, csr, *, valid_days=30):
                 return SimpleNamespace(node_id=node_id, certificate_pem=old_cert)
         agent = self._agent(
             clock=lambda: datetime.now(timezone.utc) + timedelta(days=25),
@@ -178,9 +178,9 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         class FakeClient:
             def __init__(self, **kwargs):
                 self.old_certificate = Path(kwargs["client_cert"]).read_bytes()
-            def renew(self, node_id, csr):
+            def renew(self, node_id, csr, *, valid_days=30):
                 replacement = enrollment.renew_authenticated_certificate(
-                    node_id, csr, self.old_certificate, valid_days=30
+                    node_id, csr, self.old_certificate, valid_days=valid_days
                 )
                 return SimpleNamespace(node_id=node_id, certificate_pem=replacement)
         def callback(cert_path, key_path):
