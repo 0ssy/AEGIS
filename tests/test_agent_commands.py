@@ -250,7 +250,7 @@ class TestAgentCommandInbox(unittest.TestCase):
                 },
             },
         )
-        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+        with self.assertRaisesRegex(ValueError,"requires project or overlay networking"):
             self.accept(invalid)
 
     def test_non_start_commands_accept_only_optional_scope_metadata(self):
