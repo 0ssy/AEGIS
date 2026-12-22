@@ -964,7 +964,7 @@ class NodeAgentService:
                 self._report("heartbeat", exc)
         try:
             self.lease_guard()
-        except PermissionError as exc:
+        except Exception as exc:
             if not self._fenced:
                 try:
                     self.fence_action()
