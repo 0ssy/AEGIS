@@ -12,6 +12,8 @@ from enum import Enum
 import re
 import hashlib
 import math
+import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -298,6 +300,8 @@ class DeploymentService:
         secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
         artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
         artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
+        artifact_workspace_dir: Optional[str] = None,
+        artifact_workspace_max_age_seconds: int = 3600,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
         artifact_distribution_available: Optional[Callable[[], bool]] = None,
@@ -323,6 +327,26 @@ class DeploymentService:
         self.current_controller = current_controller
         self.inbox_for_node = inbox_for_node
         self.clock = clock
+        if (
+            not isinstance(artifact_workspace_max_age_seconds, int)
+            or isinstance(artifact_workspace_max_age_seconds, bool)
+            or artifact_workspace_max_age_seconds < 1
+        ):
+            raise ValueError("artifact_workspace_max_age_seconds must be positive")
+        self.artifact_workspace_max_age_seconds = artifact_workspace_max_age_seconds
+        self.artifact_workspace_dir = None
+        if artifact_workspace_dir is not None:
+            workspace = Path(artifact_workspace_dir).expanduser()
+            if workspace.is_symlink():
+                raise ValueError("artifact workspace must not be a symbolic link")
+            workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+            workspace = workspace.resolve(strict=True)
+            try:
+                os.chmod(workspace, 0o700)
+            except OSError:
+                pass
+            self.artifact_workspace_dir = str(workspace)
+            self.cleanup_stale_artifact_exports()
         if secret_validator is not None and not callable(secret_validator):
             raise ValueError("secret_validator must be callable")
         self.max_state_retries = max_state_retries
@@ -342,6 +366,29 @@ class DeploymentService:
         if egress_proxy_provider is not None and not callable(getattr(egress_proxy_provider, "ensure_project_proxy", None)):
             raise ValueError("egress_proxy_provider must expose ensure_project_proxy")
         self.egress_proxy_provider = egress_proxy_provider
+
+    def cleanup_stale_artifact_exports(self) -> tuple[str, ...]:
+        """Remove only old private transfer workspaces after controller restart."""
+        if self.artifact_workspace_dir is None:
+            return ()
+        now = self.clock()
+        if not isinstance(now, datetime) or now.tzinfo is None:
+            raise ValueError("deployment clock must return a timezone-aware datetime")
+        cutoff = now.timestamp() - self.artifact_workspace_max_age_seconds
+        root = Path(self.artifact_workspace_dir)
+        removed = []
+        for candidate in root.glob("aegis-artifact-transfer-*"):
+            try:
+                if candidate.is_symlink() or not candidate.is_dir():
+                    continue
+                metadata = candidate.stat(follow_symlinks=False)
+                if metadata.st_mtime > cutoff:
+                    continue
+                shutil.rmtree(candidate)
+                removed.append(candidate.name)
+            except FileNotFoundError:
+                continue
+        return tuple(removed)
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -420,7 +467,9 @@ class DeploymentService:
             )
         if remote_target:
             try:
-                with tempfile.TemporaryDirectory(prefix="aegis-artifact-transfer-") as directory:
+                with tempfile.TemporaryDirectory(
+                    prefix="aegis-artifact-transfer-", dir=self.artifact_workspace_dir
+                ) as directory:
                     archive_path = str(Path(directory) / "artifact.tar")
                     archive = self.artifact_exporter(build.artifact_id, archive_path)
                     if (
