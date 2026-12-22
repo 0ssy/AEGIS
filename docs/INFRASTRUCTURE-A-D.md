@@ -403,6 +403,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
+- 2026-12-22: Merged PR #108 (default-deny project egress proxy and deployment-time policy injection; 724 tests), PR #107 (authenticated rollout history API; 712 tests), PR #106 (managed Caddy ingress and rollback-safe route switching; 710 tests), and PR #105 (durable readiness-gated rollout coordinator; 702 tests). PR #104 wires paired controller recovery into the offline operator CLI (694 tests), PR #103 adds controller restart/fencing acceptance (691 tests), and PR #102 adds paired recovery-set packaging and atomic restore (690 tests).
 - 2026-12-22: Merged PR #102 (paired PKI/controller recovery-set packaging and atomic restore; 690 tests), PR #101 (encrypted fleet, desired-state, and scheduler backup v1; 684 tests), PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
