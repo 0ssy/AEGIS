@@ -140,7 +140,7 @@ def restore_ca_backup(
                 total = 0
                 for info in infos:
                     mode = (info.external_attr >> 16) & 0xFFFF
-                    if stat.S_ISLNK(mode) or (mode and not (stat.S_ISREG(mode) or info.is_dir())):
+                    if stat.S_ISLNK(mode) or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
                         raise PKIBackupError("CA backup contains an unsupported filesystem entry")
                     if info.is_dir():
                         raise PKIBackupError("CA backup must not contain directory entries")
