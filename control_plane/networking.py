@@ -6,7 +6,8 @@ import shutil
 import subprocess
 from typing import Any, Callable, Mapping, Protocol
 
-from .node_agent import RuntimeExecutionError
+class OverlayNetworkError(RuntimeError):
+    """Raised when a project overlay cannot be safely provisioned."""
 
 
 class OverlayNetworkProvider(Protocol):
@@ -30,7 +31,7 @@ class DockerSwarmOverlayNetworkProvider:
     ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
-            raise RuntimeExecutionError(f"OCI runtime executable not found: {executable}")
+            raise OverlayNetworkError(f"OCI runtime executable not found: {executable}")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if not callable(runner):
@@ -56,7 +57,7 @@ class DockerSwarmOverlayNetworkProvider:
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeExecutionError(f"OCI networking command failed: {exc}") from exc
+            raise OverlayNetworkError(f"OCI networking command failed: {exc}") from exc
 
     def _inspect(self, name: str) -> Mapping[str, Any] | None:
         result = self._run(["network", "inspect", name])
@@ -64,7 +65,7 @@ class DockerSwarmOverlayNetworkProvider:
             message = (result.stderr or "").lower()
             if "not found" in message or "no such network" in message:
                 return None
-            raise RuntimeExecutionError(
+            raise OverlayNetworkError(
                 (result.stderr or "overlay network inspection failed")[:2000]
             )
         try:
@@ -74,7 +75,7 @@ class DockerSwarmOverlayNetworkProvider:
                 raise ValueError("unexpected network inspect shape")
             return values[0]
         except (TypeError, ValueError) as exc:
-            raise RuntimeExecutionError("Malformed overlay network inspect response") from exc
+            raise OverlayNetworkError("Malformed overlay network inspect response") from exc
 
     @staticmethod
     def _validate_network(network: Mapping[str, Any], scope: str) -> None:
@@ -88,7 +89,7 @@ class DockerSwarmOverlayNetworkProvider:
             or labels.get("io.aegis.scope") != scope
             or str(options.get("encrypted", "")).lower() != "true"
         ):
-            raise RuntimeExecutionError(
+            raise OverlayNetworkError(
                 "Existing project network does not satisfy AEGIS overlay isolation policy"
             )
 
@@ -96,7 +97,7 @@ class DockerSwarmOverlayNetworkProvider:
         name = self.network_name(scope)
         state = self._run(["info", "--format", "{{.Swarm.LocalNodeState}}"])
         if state.returncode or state.stdout.strip().lower() != "active":
-            raise RuntimeExecutionError(
+            raise OverlayNetworkError(
                 "Docker Swarm must be active before an AEGIS overlay network can be used"
             )
         network = self._inspect(name)
@@ -115,7 +116,7 @@ class DockerSwarmOverlayNetworkProvider:
             # network. Inspect after either success or failure and validate it.
             network = self._inspect(name)
             if network is None:
-                raise RuntimeExecutionError(
+                raise OverlayNetworkError(
                     (created.stderr or "AEGIS overlay network creation failed")[:2000]
                 )
         self._validate_network(network, scope)
