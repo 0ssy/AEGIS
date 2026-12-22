@@ -360,6 +360,27 @@ class DockerCLIAdapter:
         self._run(["start", name])
 
 
+
+    def fence_all(self) -> tuple[str, ...]:
+        """Gracefully stop every running container owned by this AEGIS node."""
+        result = self._run([
+            "ps", "--quiet", "--filter", "label=io.aegis.managed=true",
+        ])
+        container_ids = tuple(
+            line.strip() for line in (result.stdout or "").splitlines()
+            if line.strip()
+        )
+        if any(not re.fullmatch(r"[0-9a-f]{12,64}", item) for item in container_ids):
+            raise RuntimeExecutionError("OCI runtime returned an invalid managed container identity")
+        if container_ids:
+            self._run(["stop", "--time", "10", *container_ids])
+        remaining = self._run([
+            "ps", "--quiet", "--filter", "label=io.aegis.managed=true",
+        ])
+        if (remaining.stdout or "").strip():
+            raise RuntimeExecutionError("one or more AEGIS-managed workloads remain running after fencing")
+        return container_ids
+
     def load_artifact(
         self, archive_path: str, expected_artifact_id: str, *,
         max_archive_bytes: int = 10 * 1024 * 1024 * 1024,
