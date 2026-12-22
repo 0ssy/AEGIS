@@ -530,6 +530,14 @@ class NodeAcknowledgementHTTPClient:
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.context.load_cert_chain(client_cert, client_key)
 
+    def reload_identity(self, certificate_path: str, private_key_path: str) -> None:
+        """Reload the mTLS client identity for subsequent acknowledgement requests."""
+        if not isinstance(certificate_path, str) or not certificate_path.strip():
+            raise ValueError("certificate_path is required")
+        if not isinstance(private_key_path, str) or not private_key_path.strip():
+            raise ValueError("private_key_path is required")
+        self.context.load_cert_chain(certificate_path, private_key_path)
+
     def send(self, ack: AgentCommandAcknowledgement) -> AcknowledgementReceipt:
         envelope = self.signer.sign(
             ack, self.credential, nonce=secrets.token_urlsafe(24),
@@ -1007,6 +1015,14 @@ class NodeHeartbeatHTTPClient:
         self.context = ssl.create_default_context(cafile=server_ca)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.context.load_cert_chain(client_cert, client_key)
+
+    def reload_identity(self, certificate_path: str, private_key_path: str) -> None:
+        """Reload the mTLS client identity for subsequent heartbeat requests."""
+        if not isinstance(certificate_path, str) or not certificate_path.strip():
+            raise ValueError("certificate_path is required")
+        if not isinstance(private_key_path, str) or not private_key_path.strip():
+            raise ValueError("private_key_path is required")
+        self.context.load_cert_chain(certificate_path, private_key_path)
 
     def send(self, heartbeat: NodeHeartbeat) -> HeartbeatReceipt:
         envelope = self.signer.sign(
