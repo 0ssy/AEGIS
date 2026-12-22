@@ -17,7 +17,7 @@ import tempfile
 import threading
 from typing import Callable, Optional, Protocol
 
-from .pki import NodeCertificateAuthority
+from .pki import NodeCertificateAuthority, NodeEnrollmentService
 from .pki_backup import PKIBackupError, create_ca_backup, restore_ca_backup
 
 
@@ -240,6 +240,7 @@ class PKIBackupScheduler:
         backup_passphrase_provider: Callable[[], bytes],
         retention_count: int = 30,
         replicator: Optional[BackupReplicator] = None,
+        enrollment_service: Optional[NodeEnrollmentService] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         jitter: Callable[[float], float] = lambda seconds: random.uniform(seconds * 0.95, seconds * 1.05),
     ):
@@ -251,6 +252,12 @@ class PKIBackupScheduler:
             raise ValueError("retention_count must be a positive integer")
         if not callable(clock) or not callable(jitter):
             raise ValueError("clock and jitter must be callable")
+
+        if enrollment_service is not None and (
+            not isinstance(enrollment_service, NodeEnrollmentService)
+            or enrollment_service.authority is not authority
+        ):
+            raise ValueError("enrollment_service must belong to the supplied CA authority")
 
         requested = Path(backup_directory).expanduser()
         if not str(backup_directory).strip():
@@ -266,7 +273,21 @@ class PKIBackupScheduler:
         ):
             raise PKIBackupError("backup directory must be separate from the CA storage directory")
 
+        if enrollment_service is not None:
+            enrollment_path = Path(enrollment_service.database_path).resolve()
+            if (
+                enrollment_path == self.storage_directory
+                or enrollment_path in self.storage_directory.parents
+                or self.storage_directory in enrollment_path.parents
+                or enrollment_path == self.backup_directory
+                or enrollment_path in self.backup_directory.parents
+                or self.backup_directory in enrollment_path.parents
+            ):
+                raise PKIBackupError(
+                    "enrollment database must be separate from CA and backup directories"
+                )
         self.authority = authority
+        self.enrollment_service = enrollment_service
         self.ca_passphrase_provider = ca_passphrase_provider
         self.backup_passphrase_provider = backup_passphrase_provider
         self.retention_count = retention_count
@@ -296,6 +317,27 @@ class PKIBackupScheduler:
             try:
                 if restored.certificate_pem != self.authority.certificate_pem:
                     raise PKIBackupError("restored backup CA certificate differs from the active CA")
+                if self.enrollment_service is not None:
+                    enrollment_path = restored_path / "enrollment.sqlite"
+                    if not enrollment_path.is_file():
+                        raise PKIBackupError(
+                            "controller backup restore omitted the enrollment token database"
+                        )
+                    import sqlite3
+                    restored_db = sqlite3.connect(str(enrollment_path))
+                    try:
+                        restored_count = restored_db.execute(
+                            "SELECT COUNT(*) FROM enrollment_token"
+                        ).fetchone()[0]
+                        active_count = self.enrollment_service._db.execute(
+                            "SELECT COUNT(*) FROM enrollment_token"
+                        ).fetchone()[0]
+                        if restored_count != active_count:
+                            raise PKIBackupError(
+                                "restored enrollment token count differs from active state"
+                            )
+                    finally:
+                        restored_db.close()
             finally:
                 restored.close()
 
@@ -364,7 +406,7 @@ class PKIBackupScheduler:
         created_at = self.clock()
         if created_at.tzinfo is None:
             raise ValueError("backup clock must return a timezone-aware datetime")
-        backup = create_ca_backup(self.authority, passphrase=backup_passphrase)
+        backup = create_ca_backup(\n            self.authority, passphrase=backup_passphrase,\n            enrollment_service=self.enrollment_service,\n        )
         self._verify_backup(backup, backup_passphrase, ca_passphrase)
         backup_path = self._write_backup(backup, created_at)
         digest = hashlib.sha256(backup).hexdigest()
