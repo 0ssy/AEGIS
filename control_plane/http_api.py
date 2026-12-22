@@ -12,6 +12,7 @@ import hmac
 import ipaddress
 import json
 import secrets
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -204,6 +205,66 @@ class AegisHTTPAPI:
                             raise APIError(400, "secret ID and exactly one scope query parameter are required")
                         deleted = api.secret_store.delete(scope_values[0], secret_id)
                         self._send(200 if deleted else 404, {"deleted": deleted})
+                        return
+                    if (
+                        path.startswith("/v1/nodes/")
+                        and "/storage/backups/" in path
+                        and path.endswith("/import")
+                        and method == "POST"
+                    ):
+                        if api.remote_gateway is None or api.volume_provider is None:
+                            raise APIError(503, "remote gateway and local storage provider are required")
+                        parts = path.split("/")
+                        if (
+                            len(parts) != 8 or parts[1:3] != ["v1", "nodes"]
+                            or parts[4:6] != ["storage", "backups"] or parts[7] != "import"
+                        ):
+                            raise APIError(400, "remote backup import path is invalid")
+                        node_id, remote_backup_id = unquote(parts[3]), unquote(parts[6])
+                        if not node_id or "/" in node_id or not remote_backup_id or "/" in remote_backup_id:
+                            raise APIError(400, "node or backup ID is invalid")
+                        payload = self._body()
+                        if set(payload) != {"scope", "backup_id"}:
+                            raise APIError(400, "remote backup import requires exactly scope and backup_id")
+                        scope, local_backup_id = payload["scope"], payload["backup_id"]
+                        if (
+                            not isinstance(scope, str) or not scope.strip()
+                            or not isinstance(local_backup_id, str) or not local_backup_id.strip()
+                        ):
+                            raise APIError(400, "scope and local backup_id must be non-empty strings")
+                        temporary = api.volume_provider.imports_dir / (
+                            "remote-export-" + uuid.uuid4().hex + ".tar"
+                        )
+                        try:
+                            receipt = api.remote_gateway.export_remote_backup(
+                                node_id, remote_backup_id, scope, str(temporary)
+                            )
+                            existing = next((
+                                item for item in api.volume_provider.list_backups(scope)
+                                if item.backup_id == local_backup_id
+                            ), None)
+                            if existing is not None:
+                                if existing.sha256 != receipt.archive_sha256:
+                                    raise VolumeConflictError(
+                                        "local backup ID already exists with different archive content"
+                                    )
+                                self._send(200, {
+                                    "backup": _storage_value(existing),
+                                    "duplicate": True,
+                                    "source_node_id": node_id,
+                                })
+                                return
+                            imported = api.volume_provider.import_backup(
+                                str(temporary), local_backup_id,
+                                expected_sha256=receipt.archive_sha256, scope=scope,
+                            )
+                            self._send(201, {
+                                "backup": _storage_value(imported),
+                                "duplicate": False,
+                                "source_node_id": node_id,
+                            })
+                        finally:
+                            temporary.unlink(missing_ok=True)
                         return
                     if path.startswith("/v1/nodes/") and "/storage/commands/" in path and method == "GET":
                         parts = path.split("/")
