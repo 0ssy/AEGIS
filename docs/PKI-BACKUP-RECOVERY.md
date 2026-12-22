@@ -211,6 +211,23 @@ up to 300 seconds for the old controller lease to expire and fails closed if
 it remains live. A failed backup still attempts to restore the service to its
 previous running state.
 
+To enable off-host replication, create /etc/aegis/paired-backup.env with all
+five values below, set the file owner to root and mode 0600, and populate the
+known_hosts entry only after verifying the remote host fingerprint through an
+independent trusted channel:
+
+```sh
+AEGIS_SFTP_HOST=backup.example.net
+AEGIS_SFTP_USER=aegis-backup
+AEGIS_SFTP_DIR=/srv/aegis-backups
+AEGIS_SFTP_IDENTITY_FILE=/etc/aegis/ssh/backup_ed25519
+AEGIS_SFTP_KNOWN_HOSTS_FILE=/etc/aegis/ssh/known_hosts
+```
+
+If the environment file is absent or all five values are empty, the timer
+creates a local-only paired backup. Do not treat that as off-host protection;
+configure SFTP and run a restore drill against the remote copy.
+
 #### Windows Scheduled Task
 
 Register or update the task with all three controller stores. Run PowerShell

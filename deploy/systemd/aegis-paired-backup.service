@@ -10,9 +10,10 @@ User=root
 WorkingDirectory=/opt/aegis
 UMask=0077
 Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/aegis/paired-backup.env
 LoadCredential=ca-passphrase:/etc/aegis/secrets/ca-passphrase
 LoadCredential=backup-passphrase:/etc/aegis/secrets/backup-passphrase
-ExecStart=/opt/aegis/.venv/bin/python /opt/aegis/scripts/run_paired_backup.py --controller-service aegis.service --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite --backup-dir /var/backups/aegis/controller --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --node-registry /var/lib/aegis/nodes.json --desired-state-db /var/lib/aegis/state.sqlite --scheduler-db /var/lib/aegis/scheduler.sqlite --retention-count 30
+ExecStart=/opt/aegis/.venv/bin/python /opt/aegis/scripts/run_paired_backup.py --controller-service aegis.service --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite --backup-dir /var/backups/aegis/controller --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --node-registry /var/lib/aegis/nodes.json --desired-state-db /var/lib/aegis/state.sqlite --scheduler-db /var/lib/aegis/scheduler.sqlite --retention-count 30 --sftp-host ${AEGIS_SFTP_HOST} --sftp-user ${AEGIS_SFTP_USER} --sftp-dir ${AEGIS_SFTP_DIR} --sftp-identity-file ${AEGIS_SFTP_IDENTITY_FILE} --sftp-known-hosts-file ${AEGIS_SFTP_KNOWN_HOSTS_FILE}
 
 TimeoutStartSec=15min
 KillSignal=SIGINT
