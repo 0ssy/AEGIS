@@ -313,6 +313,38 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertEqual(recovered[0].attempts, 2)
         self.assertEqual(recovered[0].artifact_id, IMAGE_ID)
 
+    def test_expired_recovery_worker_never_claims_new_queued_builds(self):
+        self.repository.create(self.request(), now=NOW)
+        service = BuildService(
+            self.repository, self.builder,
+            clock=lambda: NOW + timedelta(seconds=10),
+            lease_seconds=960,
+        )
+        recovered = service.recover_expired("recovery-worker", limit=1)
+        self.assertEqual(recovered, ())
+        self.assertEqual(self.repository.get("build-001").status, BuildStatus.QUEUED)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_expired_recovery_worker_recovers_only_stale_running_builds(self):
+        self.repository.create(self.request(), now=NOW)
+        self.repository.claim_pending(
+            "crashed-worker", now=NOW, lease_seconds=5, limit=1
+        )
+        self.repository.create(
+            self.request(build_id="still-queued"), now=NOW
+        )
+        service = BuildService(
+            self.repository, self.builder,
+            clock=lambda: NOW + timedelta(seconds=6),
+            lease_seconds=960,
+        )
+        recovered = service.recover_expired("recovery-worker", limit=2)
+        self.assertEqual([item.build_id for item in recovered], ["build-001"])
+        self.assertEqual(recovered[0].status, BuildStatus.SUCCEEDED)
+        self.assertEqual(
+            self.repository.get("still-queued").status, BuildStatus.QUEUED
+        )
+
     def test_recovery_claims_sequentially_so_later_builds_do_not_lose_lease(self):
         class MutableClock:
             def __init__(self):
