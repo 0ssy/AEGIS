@@ -22,6 +22,7 @@ from .agent_commands import (
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .remote_agent_transport import NodeHeartbeat
+from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
 
 class RuntimeExecutionError(RuntimeError):
     pass
