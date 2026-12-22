@@ -85,3 +85,26 @@ class HostResourceMonitor:
             "disk_available_gb": disk_available_gb,
             "observed_at": observed_at.astimezone(timezone.utc).isoformat(),
         }
+
+
+def collect_resource_usage(
+    monitor: HostResourceMonitor,
+    workload_runtime: object,
+    *,
+    on_error: Optional[Callable[[str, BaseException], None]] = None,
+) -> dict[str, object]:
+    """Combine host telemetry with optional per-container runtime counters.
+
+    Container-stat failures do not suppress the host heartbeat. The absence of
+    per-container counters is explicit as a null workloads field.
+    """
+    sample = monitor.sample()
+    provider = getattr(workload_runtime, "resource_usage", None)
+    if callable(provider):
+        try:
+            sample["workloads"] = provider()
+        except Exception as exc:
+            sample["workloads"] = None
+            if on_error is not None:
+                on_error("container-resource-usage", exc)
+    return sample
