@@ -283,8 +283,11 @@ Docker-daemon acceptance remains a separate operator validation.
   seven focused backup/recovery tests. Remaining A–D release gates are tracked
   above: automated PKI renewal/reload and controller recovery, complete
   readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, non-XFS/inode quotas, encrypted storage/key rotation, remote mTLS volume
-  management, and live Docker storage validation. PR #70 adds an optional XFS
+  managed ingress/policy, - non-XFS/inode quotas, encrypted *volume contents* and encrypted snapshots,
+  remote mTLS volume management, and live Docker storage validation. PR #71
+  adds optional AES-256-GCM encryption for portable backups, authenticated
+  restore/import, and journaled backup-key rotation; it does not encrypt live
+  volume data or snapshot archives at rest. PR #70 adds an optional XFS
   project-quota backend and a live kernel enforcement script; CI validates the
   provider/backend contracts, while a real XFS host is still required for the
   kernel acceptance gate.
