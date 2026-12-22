@@ -6,7 +6,10 @@ from pathlib import Path
 from control_plane.fleet import FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet, NodeFleetMonitor
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeHealth, NodeTrustState
-from control_plane.remote_agent_transport import (\n    NodeHeartbeat, SignedAcknowledgementEnvelope, SignedHeartbeatEnvelope,\n)\nfrom control_plane.agent_commands import AgentCommandAcknowledgement, AcknowledgementStatus
+from control_plane.remote_agent_transport import (
+    NodeHeartbeat, SignedAcknowledgementEnvelope, SignedHeartbeatEnvelope,
+)
+from control_plane.agent_commands import AgentCommandAcknowledgement, AcknowledgementStatus
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider
 
 
