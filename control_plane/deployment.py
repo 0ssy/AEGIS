@@ -254,9 +254,8 @@ class DeploymentService:
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
-        target_node_id, placement_key, new_reservation = self._select_target_node(request)
-        remote_target = target_node_id != self.local_node_id
-        if remote_target and (
+        remote_request = request.node_id != self.local_node_id
+        if remote_request and (
             self.artifact_exporter is None or self.artifact_distributor is None
             or (
                 self.artifact_distribution_available is not None
@@ -274,6 +273,8 @@ class DeploymentService:
             or controller_epoch < 1
         ):
             raise DeploymentError("deployment requires a valid active controller identity and epoch")
+        target_node_id, placement_key, new_reservation = self._select_target_node(request)
+        remote_target = target_node_id != self.local_node_id
         secret_refs = request.config.get("secret_refs", {})
         if secret_refs:
             if self.secret_validator is None:
@@ -418,7 +419,9 @@ class DeploymentService:
     def _select_target_node(
         self, request: DeploymentRequest,
     ) -> tuple[str, Optional[str], bool]:
-        if request.node_id != "auto":
+        if request.node_id != "auto" and (
+            request.node_id == self.local_node_id or self.placement_scheduler is None
+        ):
             return request.node_id, None, False
         scheduler = self.placement_scheduler
         if scheduler is None:
@@ -432,6 +435,16 @@ class DeploymentService:
             memory_mb=config.get("memory_mb", 512),
             runtimes=("oci",),
         )
+        self._restore_placement_reservations()
+        if request.node_id != "auto":
+            already_assigned = scheduler.assigned_node(workload_key) == request.node_id
+            try:
+                scheduler.reserve(workload, request.node_id)
+            except (KeyError, RuntimeError) as exc:
+                raise DeploymentError(
+                    f"remote node {request.node_id!r} is not eligible or lacks capacity"
+                ) from exc
+            return request.node_id, workload_key, not already_assigned
         self._restore_placement_reservations()
         existing_snapshot = self.repository.load_snapshot(scope)
         existing = next(
