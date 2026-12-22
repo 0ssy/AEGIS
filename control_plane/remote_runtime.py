@@ -146,6 +146,7 @@ class RemoteNodeAgentRuntime:
             raise ValueError("node_identity_passphrase requires certificate_renewal_url")
 
         self.node_id = node_id
+        self.on_error = on_error
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if volume_provider is not None and (
