@@ -680,7 +680,7 @@ class AgentCommandInbox:
                 allowed_config = {
                     "env", "cpu_millis", "memory_mb",
                     "restart_policy", "working_directory", "network_mode", "ports",
-                    "secret_refs",
+                    "secret_refs", "ephemeral_storage_mb", "volumes",
                 }
                 if not set(config).issubset(allowed_config):
                     raise ValueError("config contains unsupported or executable fields")
@@ -723,6 +723,12 @@ class AgentCommandInbox:
                     "never", "on-failure", "always"
                 }:
                     raise ValueError("config.restart_policy is not allow-listed")
+                if "ephemeral_storage_mb" in config and (
+                    not isinstance(config["ephemeral_storage_mb"], int)
+                    or isinstance(config["ephemeral_storage_mb"], bool)
+                    or config["ephemeral_storage_mb"] < 0
+                ):
+                    raise ValueError("config.ephemeral_storage_mb must be a non-negative integer")
                 if "working_directory" in config and (
                     not isinstance(config["working_directory"], str)
                     or not config["working_directory"].startswith("/")
@@ -730,15 +736,15 @@ class AgentCommandInbox:
                 ):
                     raise ValueError("config.working_directory must be an absolute normalized path")
                 network_mode = config.get("network_mode", "isolated")
-                if not isinstance(network_mode, str) or network_mode not in {"isolated", "project"}:
-                    raise ValueError("config.network_mode must be isolated or project")
+                if not isinstance(network_mode, str) or network_mode not in {"isolated", "project", "overlay"}:
+                    raise ValueError("config.network_mode must be isolated, project, or overlay")
                 ports = config.get("ports", [])
                 if not isinstance(ports, list) or len(ports) > 32:
                     raise ValueError("config.ports must be a list of at most 32 port mappings")
                 used_host_ports = set()
                 for item in ports:
                     if not isinstance(item, Mapping) or not set(item).issubset(
-                        {"container_port", "host_port", "protocol"}
+                        {"container_port", "host_port", "protocol", "host_ip"}
                     ) or not {"container_port", "host_port"}.issubset(item):
                         raise ValueError("each config.ports item requires container_port and host_port")
                     for field_name in ("container_port", "host_port"):
@@ -751,12 +757,55 @@ class AgentCommandInbox:
                     protocol = item.get("protocol", "tcp")
                     if not isinstance(protocol, str) or protocol not in {"tcp", "udp"}:
                         raise ValueError("config.ports protocol must be tcp or udp")
+                    host_ip = item.get("host_ip", "127.0.0.1")
+                    if host_ip not in {"127.0.0.1", "0.0.0.0"}:
+                        raise ValueError("config.ports host_ip must be 127.0.0.1 or 0.0.0.0")
                     host_identity = (item["host_port"], protocol)
                     if host_identity in used_host_ports:
                         raise ValueError("config.ports contains a duplicate host port/protocol mapping")
                     used_host_ports.add(host_identity)
-                if ports and network_mode != "project":
-                    raise ValueError("config.ports requires network_mode=project")
+                if ports and network_mode not in {"project", "overlay"}:
+                    raise ValueError("config.ports requires project or overlay networking")
+                volume_mounts = config.get("volumes", [])
+                if not isinstance(volume_mounts, list) or len(volume_mounts) > 16:
+                    raise ValueError("config.volumes must be a list of at most 16 volume mounts")
+                mount_paths = []
+                for mount in volume_mounts:
+                    if (
+                        not isinstance(mount, Mapping)
+                        or not {"volume_id", "mount_path"}.issubset(mount)
+                        or not set(mount).issubset({"volume_id", "mount_path", "read_only"})
+                    ):
+                        raise ValueError("each config.volumes item requires volume_id and mount_path")
+                    volume_id = mount["volume_id"]
+                    mount_path = mount["mount_path"]
+                    read_only = mount.get("read_only", False)
+                    if (
+                        not isinstance(volume_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
+                    ):
+                        raise ValueError("config.volumes contains an invalid volume_id")
+                    if (
+                        not isinstance(mount_path, str) or not mount_path.startswith("/")
+                        or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
+                        or "\\" in mount_path or "," in mount_path
+                        or any(part in {".", ".."} for part in mount_path.split("/"))
+                        or any(
+                            mount_path == root or mount_path.startswith(root + "/")
+                            for root in ("/proc", "/sys", "/dev", "/run", "/etc", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/root")
+                        )
+                    ):
+                        raise ValueError("config.volumes contains an invalid mount_path")
+                    if not isinstance(read_only, bool):
+                        raise ValueError("config.volumes read_only must be a boolean")
+                    if any(
+                        mount_path == previous
+                        or mount_path.startswith(previous + "/")
+                        or previous.startswith(mount_path + "/")
+                        for previous in mount_paths
+                    ):
+                        raise ValueError("config.volumes mount paths must not overlap")
+                    mount_paths.append(mount_path)
                 if len(json.dumps(config)) > 16384:
                     raise ValueError("config exceeds the 16 KiB contract limit")
         elif payload:
