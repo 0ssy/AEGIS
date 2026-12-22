@@ -122,9 +122,10 @@ class SFTPBackupDestination:
         ]
 
     def replicate(self, backup_path: Path, sha256: str) -> str:
-        backup_path = Path(backup_path).resolve(strict=True)
-        if backup_path.is_symlink() or not backup_path.is_file():
+        requested_backup = Path(backup_path)
+        if requested_backup.is_symlink() or not requested_backup.is_file():
             raise PKIBackupError("off-host source must be a regular backup file")
+        backup_path = requested_backup.resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", sha256):
             raise ValueError("expected SHA-256 digest is invalid")
         actual = hashlib.sha256(backup_path.read_bytes()).hexdigest()
@@ -172,6 +173,56 @@ class SFTPBackupDestination:
         if remote_digest[0] != sha256:
             raise PKIBackupError("off-host backup SHA-256 does not match the local backup")
         return f"sftp://{target}:{self.port}{remote_path}"
+
+
+class _ExclusiveFileLock:
+    """Small cross-platform non-blocking process lock for scheduled runs."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.handle = None
+
+    def __enter__(self):
+        if self.path.is_symlink():
+            raise PKIBackupError("backup lock path must not be a symbolic link")
+        flags = os.O_CREAT | os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(self.path, flags, 0o600)
+        os.chmod(self.path, 0o600)
+        self.handle = os.fdopen(descriptor, "r+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.handle.seek(0, os.SEEK_END)
+                if self.handle.tell() == 0:
+                    self.handle.write(b"0")
+                    self.handle.flush()
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (OSError, BlockingIOError) as exc:
+            self.handle.close()
+            self.handle = None
+            raise PKIBackupError("another process is already running a CA backup") from exc
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self.handle is None:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.handle.close()
+            self.handle = None
 
 
 class PKIBackupScheduler:
@@ -263,7 +314,8 @@ class PKIBackupScheduler:
         )
         temporary = Path(temporary_name)
         try:
-            os.fchmod(descriptor, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(data)
                 stream.flush()
@@ -296,43 +348,47 @@ class PKIBackupScheduler:
             obsolete.unlink()
         self._fsync_directory(self.backup_directory)
 
+    def _run_locked(self) -> PKIBackupRunResult:
+        ca_passphrase = self.ca_passphrase_provider()
+        backup_passphrase = self.backup_passphrase_provider()
+        if not isinstance(ca_passphrase, bytes) or len(ca_passphrase) < 16:
+            raise ValueError("CA passphrase provider returned an invalid secret")
+        if not isinstance(backup_passphrase, bytes) or len(backup_passphrase) < 16:
+            raise ValueError("backup passphrase provider returned an invalid secret")
+
+        created_at = self.clock()
+        if created_at.tzinfo is None:
+            raise ValueError("backup clock must return a timezone-aware datetime")
+        backup = create_ca_backup(self.authority, passphrase=backup_passphrase)
+        self._verify_backup(backup, backup_passphrase, ca_passphrase)
+        backup_path = self._write_backup(backup, created_at)
+        digest = hashlib.sha256(backup).hexdigest()
+        remote_reference = None
+        if self.replicator is not None:
+            try:
+                remote_reference = self.replicator.replicate(backup_path, digest)
+            except Exception as exc:
+                raise PKIBackupReplicationError(
+                    "local CA backup is verified, but off-host replication failed",
+                    backup_path=backup_path,
+                ) from exc
+        self._prune()
+        return PKIBackupRunResult(
+            backup_path=backup_path,
+            sha256=digest,
+            size_bytes=len(backup),
+            created_at=created_at.astimezone(timezone.utc),
+            replicated=self.replicator is not None,
+            remote_reference=remote_reference,
+        )
+
     def run_once(self) -> PKIBackupRunResult:
         if not self._run_lock.acquire(blocking=False):
             raise PKIBackupError("a CA backup run is already in progress")
         try:
             self._ensure_directory()
-            ca_passphrase = self.ca_passphrase_provider()
-            backup_passphrase = self.backup_passphrase_provider()
-            if not isinstance(ca_passphrase, bytes) or len(ca_passphrase) < 16:
-                raise ValueError("CA passphrase provider returned an invalid secret")
-            if not isinstance(backup_passphrase, bytes) or len(backup_passphrase) < 16:
-                raise ValueError("backup passphrase provider returned an invalid secret")
-
-            created_at = self.clock()
-            if created_at.tzinfo is None:
-                raise ValueError("backup clock must return a timezone-aware datetime")
-            backup = create_ca_backup(self.authority, passphrase=backup_passphrase)
-            self._verify_backup(backup, backup_passphrase, ca_passphrase)
-            backup_path = self._write_backup(backup, created_at)
-            digest = hashlib.sha256(backup).hexdigest()
-            remote_reference = None
-            if self.replicator is not None:
-                try:
-                    remote_reference = self.replicator.replicate(backup_path, digest)
-                except Exception as exc:
-                    raise PKIBackupReplicationError(
-                        "local CA backup is verified, but off-host replication failed",
-                        backup_path=backup_path,
-                    ) from exc
-            self._prune()
-            return PKIBackupRunResult(
-                backup_path=backup_path,
-                sha256=digest,
-                size_bytes=len(backup),
-                created_at=created_at.astimezone(timezone.utc),
-                replicated=self.replicator is not None,
-                remote_reference=remote_reference,
-            )
+            with _ExclusiveFileLock(self.backup_directory / ".aegis-pki-backup.lock"):
+                return self._run_locked()
         finally:
             self._run_lock.release()
 
