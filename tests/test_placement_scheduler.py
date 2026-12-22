@@ -46,7 +46,7 @@ class TestDeterministicCapacityScheduler(unittest.TestCase):
             ephemeral_storage_mb=20000, runtimes=("oci",),
         )
         self.scheduler.reserve(first, "node-a")
-        with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+        with self.assertRaisesRegex(RuntimeError, "does not satisfy workload capacity"):
             self.scheduler.reserve(second, "node-a")
         self.scheduler.release(first.workload_id)
         self.scheduler.reserve(second, "node-a")
