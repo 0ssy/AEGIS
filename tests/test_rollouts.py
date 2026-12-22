@@ -36,7 +36,6 @@ class TestRolloutCoordinator(unittest.TestCase):
 
         self.coordinator = RolloutCoordinator(
             self.store,
-            deploy_candidate=lambda rollout_id: self.deploy_calls.append(rollout_id),
             readiness=lambda record: self.ready,
             switch_traffic=lambda record, node, generation: self.switches.append(
                 (node, generation)
