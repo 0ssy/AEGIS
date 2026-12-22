@@ -1009,6 +1009,9 @@ class LocalFilesystemVolumeProvider:
             if path.is_symlink() or not path.is_file():
                 raise SnapshotIntegrityError("backup archive is missing or unsafe")
             self._assert_within(path, self.backups_dir)
+            actual_size, actual_digest = self._digest_file(path)
+            if actual_size != int(row["size_bytes"]) or actual_digest != row["sha256"]:
+                raise SnapshotIntegrityError("backup archive checksum does not match its metadata")
             stored_key_id = row["encryption_key_id"]
             try:
                 actual_key_id = encrypted_backup_key_id(path) if is_encrypted_backup(path) else None
