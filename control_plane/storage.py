@@ -21,7 +21,7 @@ import tarfile
 import tempfile
 import threading
 import uuid
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 
 class StorageError(RuntimeError):
@@ -80,6 +80,7 @@ class BackupRecord:
     size_bytes: int
     sha256: str
     created_at: str
+    encryption_key_id: Optional[str] = None
 
 
 class LocalFilesystemVolumeProvider:
@@ -102,6 +103,8 @@ class LocalFilesystemVolumeProvider:
         max_backups_per_volume: int = 100,
         clock=lambda: datetime.now(timezone.utc),
         quota_backend: Any = None,
+        backup_keyring: Optional[Mapping[str, bytes]] = None,
+        active_backup_key_id: Optional[str] = None,
     ):
         if not isinstance(root_dir, str) or not root_dir.strip():
             raise ValueError("root_dir is required")
@@ -130,6 +133,16 @@ class LocalFilesystemVolumeProvider:
         except OSError:
             pass
         self.root = requested_root.resolve(strict=True)
+        if backup_keyring is None:
+            if active_backup_key_id is not None:
+                raise ValueError("active_backup_key_id requires a backup_keyring")
+            self.backup_keyring = None
+            self.active_backup_key_id = None
+        else:
+            self.backup_keyring = validate_keyring(backup_keyring)
+            if active_backup_key_id not in self.backup_keyring:
+                raise ValueError("active_backup_key_id must identify a key in backup_keyring")
+            self.active_backup_key_id = active_backup_key_id
         self.quota_backend = quota_backend
         if quota_backend is not None:
             required = ("preflight", "apply", "verify", "remove")
@@ -209,7 +222,8 @@ class LocalFilesystemVolumeProvider:
                 archive_path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                encryption_key_id TEXT
             );
             """
         )
@@ -222,6 +236,11 @@ class LocalFilesystemVolumeProvider:
             "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
             "ON volumes(project_id) WHERE project_id IS NOT NULL"
         )
+        backup_columns = {
+            row["name"] for row in self.connection.execute("PRAGMA table_info(backups)")
+        }
+        if "encryption_key_id" not in backup_columns:
+            self.connection.execute("ALTER TABLE backups ADD COLUMN encryption_key_id TEXT")
 
     @staticmethod
     def _component(value: str, label: str) -> str:
