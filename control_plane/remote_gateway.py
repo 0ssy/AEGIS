@@ -76,6 +76,7 @@ class RemoteTransportGateway:
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         node_client_crl: Optional[str] = None,
+        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         required = {
             "server_cert": server_cert,
