@@ -10,16 +10,17 @@ header metadata and ciphertext.
 
 Snapshot and backup records store the encryption key identifier, ciphertext
 byte size, and ciphertext SHA-256. Snapshot tar archives and portable backup
-archives are encrypted at rest whenever the storage keyring is configured. The checksum detects transfer/storage corruption; GCM
-authentication detects tampering and wrong keys. Neither checksum nor key ID
-is a substitute for the authentication tag.
+archives are encrypted at rest whenever the storage keyring is configured.
+The checksum detects transfer/storage corruption; GCM authentication detects
+tampering and wrong keys. Neither checksum nor key ID is a substitute for the
+authentication tag.
 
 Keys are supplied by the operator at provider construction time. AEGIS does
 not generate, persist, print, or export the secret key bytes. Use a secret
 manager or protected host secret file with strict access control; never commit
 keys to the repository or put them in logs. The keyring must contain every
-key needed to decrypt retained backups. The active key ID must name one of
-those keys.
+key needed to decrypt retained snapshots and backups. The active key
+ID must name one of those keys.
 
 ## Enable encryption
 
@@ -36,7 +37,8 @@ provider = LocalFilesystemVolumeProvider(
 )
 ```
 
-Supply exactly 32 bytes per key and a safe 1–64 character key ID. New snapshots and backups are encrypted automatically when a keyring is
+Supply exactly 32 bytes per key and a safe 1–64 character key ID. New
+snapshots and backups are encrypted automatically when a keyring is
 configured. The default configuration remains backward-compatible and writes
 plaintext archives. When encryption is enabled, plaintext backup imports and
 plaintext snapshot restores are rejected. Encrypted snapshot restore, backup
@@ -78,8 +80,12 @@ rotated_count = provider.rotate_backup_encryption_key(
 ```
 
 The operation re-encrypts all retained backups and makes the new key active
-for future backups and snapshots. Keep old keys available until every backup encrypted with
-them has been successfully rotated and independently verified. The provider
+for future backups and snapshots in this provider process. Keep old keys
+available until every retained snapshot and backup encrypted with them has
+been successfully rotated and independently verified. Update
+`active_storage_key_id` in the runtime's protected configuration to the new
+key ID before the next restart; retain the old keys until both rotation
+operations have completed. The provider
 uses a durable per-backup journal: on restart, an interrupted rotation is
 completed before backup operations are served. The journal records only
 temporary paths, key IDs, sizes, and hashes—not secret key bytes.
@@ -101,9 +107,9 @@ exists on disk during the operation and is removed on completion.
   tampering fail closed; partial plaintext output is deleted.
 - Backups are never silently downgraded to plaintext when encryption is
   enabled.
-- Existing plaintext backups in a database remain readable only while
-  encryption is disabled. To migrate them, enable encryption with a keyring
-  and invoke key rotation; rotation encrypts legacy plaintext records too.
+- Existing plaintext snapshots and backups can be migrated by configuring the
+  keyring and invoking their respective rotation methods. Snapshot rotation
+  also rejects a reused key ID when the supplied key material differs.
 
 ## Tests
 
