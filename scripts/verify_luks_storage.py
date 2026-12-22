@@ -20,14 +20,20 @@ def main(argv=None) -> int:
     parser.add_argument("--storage-root", required=True)
     args = parser.parse_args(argv)
     try:
-        verified = LinuxLUKSEncryptionVerifier().verify(args.storage_root)
+        root = Path(args.storage_root).resolve(strict=True)
+        volumes = root / "volumes"
+        if not volumes.is_dir() or volumes.is_symlink():
+            raise VolumeEncryptionError("storage root must contain a real volumes directory")
+        verifier = LinuxLUKSEncryptionVerifier()
+        root_verified = verifier.verify(root)
+        volumes_verified = verifier.verify(volumes)
     except (OSError, ValueError, VolumeEncryptionError) as exc:
         print(json.dumps({"encrypted": False, "error": str(exc)}), file=sys.stderr)
         return 2
-    if not verified:
+    if not root_verified or not volumes_verified:
         print(json.dumps({
             "encrypted": False,
-            "error": "storage root is not on an active LUKS1/LUKS2 mapper",
+            "error": "storage root and volumes directory must both use an active LUKS1/LUKS2 mapper",
         }), file=sys.stderr)
         return 2
     print(json.dumps({"encrypted": True, "method": "LUKS"}))
