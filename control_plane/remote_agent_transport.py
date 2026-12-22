@@ -919,6 +919,9 @@ class NodeHeartbeatReceiver:
         resource_usage = (heartbeat.health or {}).get("resource_usage")
         if resource_usage is not None:
             _validate_resource_usage(resource_usage)
+            for workload_sample in resource_usage.get("workloads") or ():
+                if workload_sample["node_id"] != heartbeat.node_id:
+                    raise ValueError("workload resource node_id does not match heartbeat identity")
         if not isinstance(heartbeat.actual_states, tuple):
             raise ValueError("heartbeat actual_states must be a tuple")
         if not self.signer.verify(envelope, credential):
