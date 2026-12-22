@@ -74,6 +74,8 @@ class RemoteNodeAgentRuntime:
         volume_provider: Any = None,
         storage_keyring: Optional[Mapping[str, bytes]] = None,
         active_storage_key_id: Optional[str] = None,
+        require_encrypted_storage: bool = False,
+        encryption_verifier: Any = None,
         resource_monitor: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
@@ -119,6 +121,7 @@ class RemoteNodeAgentRuntime:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if volume_provider is not None and (
             storage_keyring is not None or active_storage_key_id is not None
+            or require_encrypted_storage or encryption_verifier is not None
         ):
             raise ValueError("storage encryption options cannot be combined with an injected volume_provider")
         self._owns_volume_provider = volume_provider is None
@@ -130,6 +133,8 @@ class RemoteNodeAgentRuntime:
                 node_id=node_id,
                 backup_keyring=storage_keyring,
                 active_backup_key_id=active_storage_key_id,
+                require_encrypted_storage=require_encrypted_storage,
+                encryption_verifier=encryption_verifier,
             )
         )
         self.resource_monitor = resource_monitor or HostResourceMonitor(
