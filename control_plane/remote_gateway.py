@@ -528,10 +528,23 @@ class RemoteTransportGateway:
 
     def _reload_node_crl_contexts(self, crl_path: str) -> None:
         """Reload every controller listener that authenticates node certificates."""
-        self.acknowledgement_server.reload_client_crl(crl_path)
-        self.heartbeat_server.reload_client_crl(crl_path)
+        listeners = [
+            ("acknowledgement", self.acknowledgement_server),
+            ("heartbeat", self.heartbeat_server),
+        ]
         if self.renewal_server is not None:
-            self.renewal_server.reload_client_crl(crl_path)
+            listeners.append(("renewal", self.renewal_server))
+        failures = []
+        for name, listener in listeners:
+            try:
+                listener.reload_client_crl(crl_path)
+            except Exception as exc:
+                failures.append((name, exc))
+                self._report(f"pki-crl-reload-{name}", exc)
+        if failures:
+            raise RemoteGatewayError(
+                "one or more gateway TLS listeners failed to reload the current node CRL"
+            ) from failures[0][1]
 
     def _report(self, component: str, exc: Exception) -> None:
         if self.on_error is not None:
