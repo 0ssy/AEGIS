@@ -1,7 +1,8 @@
-"""Local build-to-deployment orchestration for AEGIS workloads.
+"""Build-to-deployment orchestration with verified remote OCI distribution.
 
-This service deliberately targets the node that shares the local OCI daemon
-with the build executor. Remote image distribution is a separate capability.
+Builds run on the configured local builder. Remote targets are supported only
+when a verified artifact exporter and trusted-node distributor are configured;
+desired state is not committed until the remote node confirms the image ID.
 """
 from __future__ import annotations
 
