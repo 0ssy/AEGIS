@@ -318,11 +318,15 @@ full stabilization window.
   two-node allow/deny egress, proxy-bypass rejection, optional private-DNS
   rejection, and certificate-verified public ingress checks.
 
-### Still required
+### Release acceptance still required
 
 - Execute and record `scripts/verify_networking_acceptance.sh` against two
   participating Swarm nodes with real project workloads, egress proxies, and
   a public HTTPS route. CI cannot provision or certify the user's live cluster.
+  This is the remaining release gate for the implemented C baseline.
+
+### Future networking capabilities (not blockers for the current baseline)
+
 - Automated Swarm cluster initialization, join-token rotation, manager quorum
   recovery, and node membership repair.
 - An alternative WireGuard overlay provider and provider conformance tests.
@@ -509,3 +513,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added a formal Docker Engine runtime lifecycle conformance test and documented the supported engine contract, required inspect fields, optional host capabilities, and explicit non-support for untested OCI engines.
+
+
+- 2026-12-22: C's managed ingress API, default-deny project egress policy, safe proxy/overlay cleanup, and two-node acceptance script are integrated. The only current baseline release gate is executing the script on two participating Swarm nodes; cluster lifecycle automation, WireGuard, multi-ingress HA, and UDP/raw-socket policies are recorded as future capabilities.
