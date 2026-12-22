@@ -80,7 +80,7 @@ if [[ -n "${AEGIS_ENROLLMENT_DB:-}" ]]; then
     args+=(--enrollment-db "$AEGIS_ENROLLMENT_DB")
 fi
 
-sftp_values=(${AEGIS_SFTP_HOST:-} ${AEGIS_SFTP_USER:-} ${AEGIS_SFTP_DIR:-} ${AEGIS_SFTP_IDENTITY_FILE:-} ${AEGIS_SFTP_KNOWN_HOSTS_FILE:-})
+sftp_values=("${AEGIS_SFTP_HOST:-}" "${AEGIS_SFTP_USER:-}" "${AEGIS_SFTP_DIR:-}" "${AEGIS_SFTP_IDENTITY_FILE:-}" "${AEGIS_SFTP_KNOWN_HOSTS_FILE:-}")
 sftp_any=0
 for value in "${sftp_values[@]}"; do
     if [[ -n "$value" ]]; then sftp_any=1; fi
