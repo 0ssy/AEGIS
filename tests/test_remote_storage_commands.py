@@ -40,13 +40,16 @@ class RemoteStorageCommandTests(unittest.TestCase):
         self.inbox = AgentCommandInbox(local_node_id="node-a", max_pending=10)
         self.provider = FakeVolumeProvider()
         self.runtime = SimpleNamespace(volume_provider=self.provider)
+        self.generation_calls = []
         self.agent = NodeAgent(
             node_id="node-a",
             inbox=self.inbox,
             runtime=self.runtime,
             current_controller=lambda: ("controller-a", 7),
             desired_generation=lambda workload_id: 1,
-            desired_generation_for_scope=lambda workload_id, scope: 1,
+            desired_generation_for_scope=lambda workload_id, scope: (
+                self.generation_calls.append((workload_id, scope)) or 1
+            ),
             clock=lambda: self.now,
         )
 
@@ -83,6 +86,7 @@ class RemoteStorageCommandTests(unittest.TestCase):
         result = self.agent.run_once()
         self.assertEqual(result[0].status, AcknowledgementStatus.SUCCEEDED)
         self.assertEqual(self.provider.provisioned, [("project-a", "database", 8192)])
+        self.assertEqual(self.generation_calls, [])
         row = self.inbox.get(accepted.command_id)
         self.assertNotIn("/private/node/path", row["ack_detail"])
         self.assertIn('"quota_enforced":true', row["acknowledgement_detail"])
