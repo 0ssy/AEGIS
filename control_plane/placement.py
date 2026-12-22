@@ -9,9 +9,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import wraps
+import threading
 from typing import Callable, Mapping, Optional
 
 from .nodes import NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 @dataclass(frozen=True)
@@ -25,10 +35,20 @@ class WorkloadSpec:
     labels: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.workload_id.strip():
+        if not isinstance(self.workload_id, str) or not self.workload_id.strip():
             raise ValueError("workload_id must not be empty")
-        if self.cpu_cores < 0 or self.memory_mb < 0:
-            raise ValueError("workload resource values must not be negative")
+        for name, value in (("cpu_cores", self.cpu_cores), ("memory_mb", self.memory_mb)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if not isinstance(self.runtimes, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.runtimes
+        ):
+            raise ValueError("runtimes must be a tuple of non-empty strings")
+        if not isinstance(self.labels, Mapping) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in self.labels.items()
+        ):
+            raise ValueError("labels must map strings to strings")
 
 
 @dataclass(frozen=True)
@@ -108,11 +128,71 @@ class DeterministicScheduler:
 
     def __init__(self, registry: NodeRegistry) -> None:
         self.registry = registry
+        self._lock = threading.RLock()
         self._assignments: dict[str, str] = {}
         self._reserved_cpu: dict[str, int] = {}
         self._reserved_memory: dict[str, int] = {}
         self._reservations: dict[str, tuple[str, int, int]] = {}
 
+
+    @_serialized
+    def reserve(self, workload: WorkloadSpec, node_id: str) -> PlacementDecision:
+        """Restore or explicitly reserve a workload on an eligible node."""
+        node = self.registry.get(node_id)
+        existing = self._reservations.get(workload.workload_id)
+        if existing is not None and existing[0] != node_id:
+            self.release(workload.workload_id)
+            existing = None
+        if not self._eligible(
+            node, workload, ignore_workload_id=workload.workload_id
+        ):
+            raise RuntimeError(
+                f"node {node_id!r} does not satisfy workload capacity or capabilities"
+            )
+        previous = self._reservations.get(workload.workload_id)
+        reserved_cpu = max(previous[1], workload.cpu_cores) if previous else workload.cpu_cores
+        reserved_memory = max(previous[2], workload.memory_mb) if previous else workload.memory_mb
+        if previous is not None:
+            self._reserved_cpu[node_id] = max(
+                0, self._reserved_cpu.get(node_id, 0) - previous[1]
+            )
+            self._reserved_memory[node_id] = max(
+                0, self._reserved_memory.get(node_id, 0) - previous[2]
+            )
+        self._assignments[workload.workload_id] = node_id
+        self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + reserved_cpu
+        self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + reserved_memory
+        self._reservations[workload.workload_id] = (
+            node_id, reserved_cpu, reserved_memory
+        )
+        return self._decision(workload, node_id, 1, "restored-or-pending-reservation")
+
+    @_serialized
+    def commit_reservation(self, workload: WorkloadSpec, node_id: str) -> PlacementDecision:
+        """Commit exact resources after the desired-state update succeeds."""
+        node = self.registry.get(node_id)
+        previous = self._reservations.get(workload.workload_id)
+        if previous is not None and previous[0] != node_id:
+            self.release(workload.workload_id)
+            previous = None
+        if not self._eligible(node, workload, ignore_workload_id=workload.workload_id):
+            raise RuntimeError("committed workload no longer fits its selected node")
+        if previous is not None:
+            self._reserved_cpu[node_id] = max(
+                0, self._reserved_cpu.get(node_id, 0) - previous[1]
+            )
+            self._reserved_memory[node_id] = max(
+                0, self._reserved_memory.get(node_id, 0) - previous[2]
+            )
+        self._assignments[workload.workload_id] = node_id
+        self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + workload.cpu_cores
+        self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + workload.memory_mb
+        self._reservations[workload.workload_id] = (
+            node_id, workload.cpu_cores, workload.memory_mb
+        )
+        return self._decision(workload, node_id, 1, "committed-reservation")
+
+    @_serialized
     def placement(self, workload: WorkloadSpec, *, attempt: int = 1) -> PlacementDecision:
         existing = self._assignments.get(workload.workload_id)
         if existing and self._eligible(
@@ -144,6 +224,7 @@ class DeterministicScheduler:
             return self._decision(workload, node.node_id, attempt, "deterministic-first-fit")
         raise RuntimeError(f"no eligible node for workload {workload.workload_id!r}")
 
+    @_serialized
     def release(self, workload_id: str, *, cpu_cores: int = 0, memory_mb: int = 0) -> None:
         reservation = self._reservations.pop(workload_id, None)
         node_id = self._assignments.pop(workload_id, None)
@@ -156,6 +237,7 @@ class DeterministicScheduler:
         self._reserved_cpu[node_id] = max(0, self._reserved_cpu.get(node_id, 0) - reserved_cpu)
         self._reserved_memory[node_id] = max(0, self._reserved_memory.get(node_id, 0) - reserved_memory)
 
+    @_serialized
     def assigned_node(self, workload_id: str) -> Optional[str]:
         return self._assignments.get(workload_id)
 

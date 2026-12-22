@@ -44,6 +44,11 @@ class NodeFleet:
             raise ValueError("credential secret must be non-empty bytes")
         return hashlib.sha256(secret).hexdigest()
 
+    @property
+    def placement_registry(self) -> PersistentNodeRegistry:
+        """Read-only registry interface consumed by deterministic placement."""
+        return self._registry
+
     def register(
         self,
         *,

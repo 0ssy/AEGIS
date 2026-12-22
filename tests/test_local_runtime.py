@@ -199,7 +199,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
             remote_inboxes={"node-remote": remote_inbox},
-            fleet=SimpleNamespace(get=lambda node_id: record),
+            fleet=SimpleNamespace(get=lambda node_id: record, placement_registry=Mock()),
             inbox_for_node=lambda node_id: remote_inbox,
             start=Mock(),
             close=Mock(),
@@ -227,7 +227,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
             remote_inboxes={},
-            fleet=SimpleNamespace(get=lambda node_id: None),
+            fleet=SimpleNamespace(get=lambda node_id: None, placement_registry=Mock()),
             inbox_for_node=Mock(),
             start=Mock(),
             close=Mock(),
@@ -245,7 +245,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
             remote_inboxes={},
-            fleet=SimpleNamespace(),
+            fleet=SimpleNamespace(placement_registry=Mock()),
             inbox_for_node=Mock(),
             start=Mock(),
             close=Mock(),

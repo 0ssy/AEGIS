@@ -38,6 +38,28 @@ class NodeCapabilities:
     runtimes: tuple[str, ...] = ()
     labels: Mapping[str, str] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.operating_system, str) or not self.operating_system.strip():
+            raise ValueError("operating_system is required")
+        if not isinstance(self.architecture, str) or not self.architecture.strip():
+            raise ValueError("architecture must be a non-empty string")
+        for name, value in (
+            ("cpu_cores", self.cpu_cores),
+            ("memory_mb", self.memory_mb),
+            ("disk_gb", self.disk_gb),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if not isinstance(self.runtimes, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in self.runtimes
+        ):
+            raise ValueError("runtimes must be a tuple of non-empty strings")
+        if not isinstance(self.labels, Mapping) or any(
+            not isinstance(key, str) or not isinstance(value, str)
+            for key, value in self.labels.items()
+        ):
+            raise ValueError("labels must map strings to strings")
+
 
 @dataclass(frozen=True)
 class NodeRecord:
