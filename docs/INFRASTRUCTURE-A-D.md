@@ -47,6 +47,10 @@ developer workflows are deliberately outside this effort.
   CRLs, certificate rotation, and optional mTLS peer identity/CRL enforcement.
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
+- Two-node integration coverage with separate HTTPS command/artifact servers:
+  signed commands route only to their target node, signed OCI archives import
+  on both nodes, and each accepted command executes through that node's
+  NodeAgent with controller-fence and scoped desired-generation checks.
 
 ### Still required
 
@@ -55,8 +59,10 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Multi-node lifecycle tests against independently running node processes,
-  including disconnect, restart, reconnect, and stale command delivery.
+- Full RemoteNodeAgentRuntime lifecycle tests across separate node processes,
+  including heartbeat/acknowledgement delivery, disconnect, restart, reconnect,
+  and stale command delivery. The current two-node integration uses independent
+  HTTP server threads and NodeAgent instances in one test process.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -198,5 +204,7 @@ node-local data without an explicit supported data-movement operation.
 - 2026-12-22: Recorded remote gateway, signed OCI artifact distribution,
   capacity-aware placement, project-isolated local networking, encrypted
   project secrets, and the merged self-hosted PKI foundation. Added end-to-end
-  mTLS identity-binding tests and an HTTPS node CSR enrollment endpoint
-  supervised by the remote gateway. A–D remain in progress.
+  mTLS identity-binding tests, an HTTPS node CSR enrollment endpoint supervised
+  by the remote gateway, and two-node command/artifact/NodeAgent execution
+  integration evidence. Full process-level reconnect/failure validation and
+  A–D remain in progress.
