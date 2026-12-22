@@ -94,9 +94,15 @@ class TestControllerRestartRecoveryAcceptance(unittest.TestCase):
                 self.assertEqual(lease.controller_id, "controller-after-restart")
                 self.assertEqual(lease.epoch, 2)
                 self.assertEqual(len(restarted_repository.list_scopes()), 1)
-                # A restart must not erase or duplicate the already accepted
-                # node command while the durable outbox is reconciled again.
-                self.assertEqual(len(restarted_inbox.pending()), 1)
+                # The successor must issue a fresh command under epoch 2.
+                # The epoch-1 command remains durable for audit but is fenced
+                # from execution by the node's current-controller check.
+                pending = restarted_inbox.pending()
+                self.assertEqual(len(pending), 2)
+                self.assertEqual(
+                    {command.controller_epoch for command in pending}, {1, 2}
+                )
+                self.assertEqual(len({command.command_id for command in pending}), 2)
                 self.assertEqual(result[0].controller_epoch, 2)
             finally:
                 restarted_inbox.close()
