@@ -509,6 +509,16 @@ class NodeAcknowledgementReceiver:
         return AcknowledgementReceipt(ack.command_id, True, not inserted)
 
 
+def _build_mtls_client_context(
+    server_ca: str, client_cert: str, client_key: str,
+    client_key_password: Any = None,
+) -> ssl.SSLContext:
+    context = ssl.create_default_context(cafile=server_ca)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(client_cert, client_key, password=client_key_password)
+    return context
+
+
 class NodeAcknowledgementHTTPClient:
     """mTLS client that sends signed terminal acknowledgements to the control plane."""
 
@@ -516,6 +526,7 @@ class NodeAcknowledgementHTTPClient:
         self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
         credential: AgentCredential, sequence_store: SQLiteSequenceStore,
         timeout_seconds: float = 10.0,
+        client_key_password: Any = None,
         signer: Optional[AcknowledgementEnvelopeSigner] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -526,9 +537,32 @@ class NodeAcknowledgementHTTPClient:
         self.url = base_url.rstrip("/") + "/v1/acknowledgements"
         self.credential, self.sequence_store = credential, sequence_store
         self.timeout_seconds, self.signer, self.clock = timeout_seconds, signer or AcknowledgementEnvelopeSigner(), clock
-        self.context = ssl.create_default_context(cafile=server_ca)
-        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(client_cert, client_key)
+        self.server_ca = server_ca
+        self.client_cert = client_cert
+        self.client_key = client_key
+        self.client_key_password = client_key_password
+        self.context = _build_mtls_client_context(
+            server_ca, client_cert, client_key, client_key_password
+        )
+
+    def reload_tls_credentials(
+        self, *, server_ca: Optional[str] = None,
+        client_cert: Optional[str] = None,
+        client_key: Optional[str] = None,
+        client_key_password: Any = None,
+    ) -> None:
+        if server_ca is not None:
+            self.server_ca = server_ca
+        if client_cert is not None:
+            self.client_cert = client_cert
+        if client_key is not None:
+            self.client_key = client_key
+        if client_key_password is not None:
+            self.client_key_password = client_key_password
+        self.context = _build_mtls_client_context(
+            self.server_ca, self.client_cert, self.client_key,
+            self.client_key_password,
+        )
 
     def send(self, ack: AgentCommandAcknowledgement) -> AcknowledgementReceipt:
         envelope = self.signer.sign(
@@ -1022,6 +1056,7 @@ class NodeHeartbeatHTTPClient:
         self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
         credential: AgentCredential, sequence_store: SQLiteSequenceStore,
         timeout_seconds: float = 10.0,
+        client_key_password: Any = None,
         signer: Optional[HeartbeatEnvelopeSigner] = None,
     ):
         if not base_url.startswith("https://"):
@@ -1031,9 +1066,32 @@ class NodeHeartbeatHTTPClient:
         self.url = base_url.rstrip("/") + "/v1/heartbeats"
         self.credential, self.sequence_store = credential, sequence_store
         self.timeout_seconds, self.signer = timeout_seconds, signer or HeartbeatEnvelopeSigner()
-        self.context = ssl.create_default_context(cafile=server_ca)
-        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(client_cert, client_key)
+        self.server_ca = server_ca
+        self.client_cert = client_cert
+        self.client_key = client_key
+        self.client_key_password = client_key_password
+        self.context = _build_mtls_client_context(
+            server_ca, client_cert, client_key, client_key_password
+        )
+
+    def reload_tls_credentials(
+        self, *, server_ca: Optional[str] = None,
+        client_cert: Optional[str] = None,
+        client_key: Optional[str] = None,
+        client_key_password: Any = None,
+    ) -> None:
+        if server_ca is not None:
+            self.server_ca = server_ca
+        if client_cert is not None:
+            self.client_cert = client_cert
+        if client_key is not None:
+            self.client_key = client_key
+        if client_key_password is not None:
+            self.client_key_password = client_key_password
+        self.context = _build_mtls_client_context(
+            self.server_ca, self.client_cert, self.client_key,
+            self.client_key_password,
+        )
 
     def send(self, heartbeat: NodeHeartbeat) -> HeartbeatReceipt:
         envelope = self.signer.sign(
