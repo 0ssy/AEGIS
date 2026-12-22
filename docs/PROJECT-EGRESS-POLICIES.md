@@ -77,3 +77,19 @@ Run the two-node host acceptance before enabling this in production: verify
 that a workload can reach an allow-listed public endpoint through the proxy,
 cannot reach an unlisted public endpoint, cannot reach RFC1918/link-local
 addresses, and cannot bypass the proxy with a direct socket connection.
+
+
+## Safe project-proxy cleanup
+
+`DockerEgressProxyProvider.remove_project_proxy(scope,
+confirm_no_workloads=True)` removes only the deterministic AEGIS-owned proxy
+whose managed, project-scope, and component labels match. The explicit drain
+confirmation is mandatory. The provider verifies that the container is gone
+after removal and refuses to delete a foreign container.
+
+The project overlay has a separate
+`DockerSwarmOverlayNetworkProvider.remove_project_network(scope,
+confirm_no_workloads=True)` operation. Docker refuses removal while endpoints
+or services remain attached; AEGIS preserves that failure rather than
+disconnecting live workloads. Remove the proxy first, then remove the overlay
+only after all project workloads and services have been drained.

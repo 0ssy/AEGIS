@@ -102,3 +102,29 @@ Tests cover encrypted overlay creation/reuse, Swarm-inactive failure,
 network-policy mismatch rejection, stable per-project network names, deployment
 pre-provisioning, shared overlay attachment, service aliases, and explicit
 loopback/all-interface ingress binding.
+
+
+## Live two-node acceptance
+
+Run `scripts/verify_networking_acceptance.sh` from the control-plane host after
+the two Docker contexts, project overlays, project-specific egress proxies,
+and managed Caddy route are provisioned. The script runs the overlay isolation
+probe, verifies allow-listed and default-deny egress independently on both
+nodes, confirms workloads cannot bypass their proxies, optionally verifies
+that a hostname resolving to a private address is blocked, and checks the
+public ingress response and health endpoint over certificate-verified HTTPS.
+
+Required environment variables:
+
+- `AEGIS_NODE_A_CONTEXT`, `AEGIS_NODE_B_CONTEXT`
+- `AEGIS_PROJECT_A_SCOPE`, `AEGIS_PROJECT_B_SCOPE`
+- `AEGIS_EGRESS_ALLOWED_URL`, `AEGIS_EGRESS_DENIED_URL`
+- `AEGIS_PROJECT_B_EGRESS_ALLOWED_URL`, `AEGIS_PROJECT_B_EGRESS_DENIED_URL`
+- `AEGIS_INGRESS_URL`, `AEGIS_INGRESS_HEALTH_URL`,
+  `AEGIS_INGRESS_EXPECTED_BODY`
+
+Optional variables include project-specific proxy URLs,
+`AEGIS_EGRESS_PRIVATE_URL`, `AEGIS_PROJECT_B_EGRESS_PRIVATE_URL`, and
+`AEGIS_CURL_IMAGE`. The private-address URLs must be hostnames explicitly
+allowed by the project policy but resolving to a private or loopback address;
+otherwise the test only exercises ordinary default-deny behavior.

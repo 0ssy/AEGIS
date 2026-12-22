@@ -121,3 +121,27 @@ class DockerSwarmOverlayNetworkProvider:
                 )
         self._validate_network(network, scope)
         return name
+
+    def remove_project_network(self, scope: str, *, confirm_no_workloads: bool = False) -> bool:
+        """Remove an AEGIS overlay only after the caller confirms workload drain.
+
+        Docker itself refuses to remove an attached network; that failure is
+        preserved rather than disconnecting or deleting live workloads.
+        """
+        if confirm_no_workloads is not True:
+            raise ValueError("confirm_no_workloads=True is required to remove a project overlay")
+        name = self.network_name(scope)
+        network = self._inspect(name)
+        if network is None:
+            return False
+        self._validate_network(network, scope)
+        removed = self._run(["network", "rm", name])
+        if removed.returncode:
+            if self._inspect(name) is None:
+                return True
+            raise OverlayNetworkError(
+                (removed.stderr or "project overlay removal failed")[:2000]
+            )
+        if self._inspect(name) is not None:
+            raise OverlayNetworkError("project overlay still exists after removal")
+        return True

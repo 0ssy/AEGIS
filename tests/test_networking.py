@@ -98,3 +98,46 @@ class DockerSwarmOverlayNetworkProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             DockerSwarmOverlayNetworkProvider.network_name(" ")
 
+
+    def test_remove_project_network_requires_drain_confirmation_and_verifies_deletion(self):
+        network = self._network()
+        present = True
+        calls = []
+        def runner(command, **kwargs):
+            nonlocal present
+            calls.append(command)
+            args = command[1:]
+            if args[:2] == ["network", "inspect"]:
+                if not present:
+                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="network not found")
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps([network]), stderr="")
+            if args[:2] == ["network", "rm"]:
+                present = False
+                return subprocess.CompletedProcess(command, 0, stdout=network["Name"], stderr="")
+            raise AssertionError(args)
+        provider = DockerSwarmOverlayNetworkProvider(
+            executable="/usr/bin/docker", runner=runner,
+        )
+        with self.assertRaisesRegex(ValueError, "confirm_no_workloads=True"):
+            provider.remove_project_network("project-a")
+        self.assertEqual(calls, [])
+        self.assertTrue(provider.remove_project_network(
+            "project-a", confirm_no_workloads=True,
+        ))
+        self.assertFalse(present)
+
+    def test_remove_project_network_refuses_attached_network(self):
+        network = self._network()
+        def runner(command, **kwargs):
+            args = command[1:]
+            if args[:2] == ["network", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps([network]), stderr="")
+            if args[:2] == ["network", "rm"]:
+                return subprocess.CompletedProcess(command, 1, stdout="", stderr="network has active endpoints")
+            raise AssertionError(args)
+        provider = DockerSwarmOverlayNetworkProvider(
+            executable="/usr/bin/docker", runner=runner,
+        )
+        with self.assertRaisesRegex(OverlayNetworkError, "active endpoints"):
+            provider.remove_project_network("project-a", confirm_no_workloads=True)
+

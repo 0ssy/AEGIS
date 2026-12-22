@@ -25,6 +25,7 @@ from .deployment import (
     DeploymentService, DeploymentStatus,
 )
 from .state_store import SQLiteStateRepository
+from .ingress import IngressConflictError, IngressError, IngressRoute
 from .storage import (
     StorageCapacityError, StorageError, VolumeConflictError, VolumeNotFoundError,
 )
@@ -47,6 +48,14 @@ def _json_value(value: Any) -> Any:
         return [_json_value(item) for item in value]
     return value
 
+
+
+def _ingress_route_value(route: IngressRoute) -> dict:
+    value = _json_value(route)
+    value["certificate_configured"] = bool(route.certificate_file)
+    value.pop("certificate_file", None)
+    value.pop("private_key_file", None)
+    return value
 
 def _storage_value(value: Any) -> Any:
     """Serialize storage records without disclosing host filesystem paths."""
@@ -97,6 +106,7 @@ class AegisHTTPAPI:
         remote_gateway: Any = None,
         rollout_store: Any = None,
         rollout_submitter: Any = None,
+        ingress_controller: Any = None,
         volume_replication_store: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
@@ -123,6 +133,9 @@ class AegisHTTPAPI:
         if rollout_submitter is not None and not callable(rollout_submitter):
             raise ValueError("rollout_submitter must be callable")
         self.rollout_submitter = rollout_submitter
+        if ingress_controller is not None and not callable(getattr(ingress_controller, "publish", None)):
+            raise ValueError("ingress_controller must expose publish")
+        self.ingress_controller = ingress_controller
         self.volume_replication_store = volume_replication_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
@@ -245,6 +258,68 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/ingress/routes":
+                        controller = api.ingress_controller
+                        if controller is None:
+                            raise APIError(503, "managed ingress is not configured")
+                        parsed = urlsplit(self.path)
+                        query = parse_qs(parsed.query)
+                        if method == "GET":
+                            scope_filter = query.get("scope", [None])[0]
+                            routes = controller.store.list()
+                            if scope_filter is not None:
+                                routes = tuple(route for route in routes if route.scope == scope_filter)
+                            self._send(200, {"routes": [_ingress_route_value(route) for route in routes]})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            allowed = {
+                                "scope", "workload_id", "hostname", "target_node_id",
+                                "target_generation", "upstream_host", "upstream_port",
+                                "tls_mode", "certificate_file", "private_key_file",
+                                "health_path", "enabled",
+                            }
+                            unknown = set(payload) - allowed
+                            if unknown:
+                                raise APIError(400, "unsupported ingress fields: " + ", ".join(sorted(unknown)))
+                            try:
+                                route = IngressRoute(**payload)
+                                previous = controller.store.get(route.scope, route.workload_id)
+                            except KeyError:
+                                previous = None
+                            published = controller.publish(route)
+                            self._send(
+                                200 if previous is not None else 201,
+                                {"route": _ingress_route_value(published)},
+                            )
+                            return
+                    if path.startswith("/v1/ingress/routes/"):
+                        controller = api.ingress_controller
+                        if controller is None:
+                            raise APIError(503, "managed ingress is not configured")
+                        parts = path[len("/v1/ingress/routes/"):].split("/")
+                        if len(parts) != 2 or not all(parts):
+                            raise APIError(404, "ingress route not found")
+                        scope, workload_id = (unquote(part) for part in parts)
+                        if method == "GET":
+                            try:
+                                route = controller.store.get(scope, workload_id)
+                            except KeyError as exc:
+                                raise APIError(404, "ingress route not found") from exc
+                            self._send(200, {"route": _ingress_route_value(route)})
+                            return
+                        if method == "DELETE":
+                            query = parse_qs(urlsplit(self.path).query)
+                            try:
+                                expected_version = int(query.get("expected_version", [""])[0])
+                            except ValueError as exc:
+                                raise APIError(400, "expected_version query parameter is required") from exc
+                            try:
+                                controller.delete(scope, workload_id, expected_version=expected_version)
+                            except KeyError as exc:
+                                raise APIError(404, "ingress route not found") from exc
+                            self._send(200, {"deleted": True, "scope": scope, "workload_id": workload_id})
+                            return
                     if method == "POST" and path == "/v1/rollouts":
                         if api.rollout_submitter is None:
                             raise APIError(503, "managed progressive rollouts are not configured")
@@ -756,6 +831,10 @@ class AegisHTTPAPI:
                     self._send(exc.status, {"error": str(exc)})
                 except PermissionError as exc:
                     self._send(403, {"error": str(exc)})
+                except IngressConflictError as exc:
+                    self._send(409, {"error": str(exc)})
+                except IngressError as exc:
+                    self._send(422, {"error": str(exc)})
                 except DeploymentConflictError as exc:
                     self._send(409, {"error": str(exc)})
                 except VolumeNotFoundError as exc:

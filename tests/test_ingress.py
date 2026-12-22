@@ -167,6 +167,23 @@ class TestIngressRoutes(unittest.TestCase):
         self.controller.switch_rollout_target(record, None, None)
         self.assertFalse(self.store.get("project-a", "web").enabled)
 
+    def test_delete_route_removes_persisted_route_and_reloads_provider(self):
+        published = self.controller.publish(self.route)
+        self.controller.delete("project-a", "web", expected_version=published.version)
+        with self.assertRaises(KeyError):
+            self.store.get("project-a", "web")
+        self.assertEqual(self.provider.applied[-1], ())
+
+    def test_delete_provider_failure_restores_previous_route_at_new_version(self):
+        published = self.controller.publish(self.route)
+        self.provider.fail_next = True
+        with self.assertRaisesRegex(IngressError, "route deletion failed"):
+            self.controller.delete("project-a", "web", expected_version=published.version)
+        restored = self.store.get("project-a", "web")
+        self.assertEqual(restored.hostname, "web.example.com")
+        self.assertEqual(restored.version, published.version + 1)
+        self.assertEqual(self.provider.applied[-1][0].hostname, "web.example.com")
+
 
 if __name__ == "__main__":
     unittest.main()

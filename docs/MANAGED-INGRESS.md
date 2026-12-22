@@ -52,3 +52,22 @@ The ingress controller does not provision DNS records, install Caddy, open
 host firewalls, or issue private PKI certificates. It does not yet implement
 multi-ingress HA or automatic DNS failover. Keep the Caddy admin API private
 and bind it only to loopback or a protected management network.
+
+
+## Authenticated ingress route API
+
+Configure the local runtime with `configure_ingress(ingress_controller)` before
+starting its HTTP server. The authenticated API then supports:
+
+- `POST /v1/ingress/routes` — publish or update a route.
+- `GET /v1/ingress/routes?scope=project-a` — list routes for one project.
+- `GET /v1/ingress/routes/{scope}/{workload_id}` — inspect one route.
+- `DELETE /v1/ingress/routes/{scope}/{workload_id}?expected_version=N` — delete
+  using compare-and-swap version protection.
+
+A route request supplies `scope`, `workload_id`, `hostname`,
+`target_node_id`, `target_generation`, `upstream_host`, and
+`upstream_port`, plus optional TLS and health-path settings. Route responses
+never return certificate or private-key filesystem paths. A provider reload
+failure during deletion restores the route at a newer version; the route store
+does not silently lose a working configuration.

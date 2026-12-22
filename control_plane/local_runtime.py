@@ -279,6 +279,7 @@ class LocalControlPlaneRuntime:
             volume_provider=self.volume_provider,
             rollout_store=self.rollout_store,
             rollout_submitter=None,
+            ingress_controller=None,
             volume_replication_store=self.volume_replication_store,
             host="127.0.0.1",
             port=api_port,
@@ -291,6 +292,20 @@ class LocalControlPlaneRuntime:
         self._started = False
         self._closed = False
         self._lifecycle_lock = threading.Lock()
+
+    def configure_ingress(self, ingress_controller: Any) -> None:
+        """Expose managed ingress through the authenticated local API."""
+        with self._lifecycle_lock:
+            if self._started or self._closed:
+                raise LocalRuntimeError("ingress must be configured before runtime startup")
+            if not callable(getattr(ingress_controller, "publish", None)):
+                raise ValueError("ingress_controller must expose publish")
+            if not callable(getattr(getattr(ingress_controller, "store", None), "list", None)):
+                raise ValueError("ingress_controller must expose its durable route store")
+            if not callable(getattr(ingress_controller, "delete", None)):
+                raise ValueError("ingress_controller must expose safe route deletion")
+            self._ingress_controller = ingress_controller
+            self.api.ingress_controller = ingress_controller
 
     def configure_managed_rollouts(
         self, ingress_controller: Any, *, stabilization_seconds: float = 30.0,
@@ -373,6 +388,7 @@ class LocalControlPlaneRuntime:
                 )
 
             self._ingress_controller = ingress_controller
+            self.api.ingress_controller = ingress_controller
             self.rollout_coordinator = RolloutCoordinator(
                 self.rollout_store,
                 readiness=readiness,

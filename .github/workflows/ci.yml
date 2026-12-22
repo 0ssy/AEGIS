@@ -30,5 +30,10 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile Python modules
         run: python -m compileall -q .
+      - name: Validate shell scripts
+        run: |
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
       - name: Run unit tests
         run: python -m unittest discover -v
