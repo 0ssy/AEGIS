@@ -61,9 +61,12 @@ class NodeCertificateRenewalHTTPServer:
         server_cert: str,
         server_key: str,
         max_body_bytes: int = 128 * 1024,
+        on_crl_updated: Any = None,
     ):
         if not isinstance(enrollment, NodeEnrollmentService):
             raise TypeError("enrollment must be a NodeEnrollmentService")
+        if on_crl_updated is not None and not callable(on_crl_updated):
+            raise ValueError("on_crl_updated must be callable")
         if not isinstance(host, str) or not host.strip():
             raise ValueError("renewal listener host is required")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
@@ -131,6 +134,15 @@ class NodeCertificateRenewalHTTPServer:
                         node_id, csr_text.encode("ascii"), peer_pem,
                         valid_days=valid_days,
                     )
+                    if outer.on_crl_updated is not None:
+                        try:
+                            outer.on_crl_updated()
+                            outer.last_crl_reload_error = None
+                        except Exception as reload_error:
+                            # Do not strand the node after its old serial has
+                            # been revoked: deliver the replacement certificate
+                            # and retain a diagnostic for operator recovery.
+                            outer.last_crl_reload_error = str(reload_error)[:1000]
                     self._json(200, {
                         "node_id": node_id,
                         "certificate_pem": replacement.decode("ascii"),
@@ -156,6 +168,11 @@ class NodeCertificateRenewalHTTPServer:
                 return
 
         self.max_body_bytes = max_body_bytes
+        self.on_crl_updated = on_crl_updated
+        self.last_crl_reload_error = None
+        self._server_cert = server_cert
+        self._server_key = server_key
+        self._tls_context = context
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = False
         self.server.block_on_close = True
@@ -164,6 +181,20 @@ class NodeCertificateRenewalHTTPServer:
     @property
     def address(self):
         return self.server.server_address
+
+    def reload_trust_material(self) -> None:
+        """Reload the CA certificate and CRL for future renewal handshakes."""
+        authority = self.enrollment.authority
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self._server_cert, self._server_key)
+        context.load_verify_locations(cafile=str(authority.cert_path))
+        context.load_verify_locations(cafile=str(authority.crl_path))
+        if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context.verify_mode = ssl.CERT_REQUIRED
+        self.server.socket.context = context
+        self._tls_context = context
 
     def serve_forever(self):
         self.server.serve_forever()
