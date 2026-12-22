@@ -23,6 +23,7 @@ from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .remote_agent_transport import NodeHeartbeat
 from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
+from .image_gc import ManagedImage
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -1015,6 +1016,114 @@ class DockerCLIAdapter:
                 },
             })
         return tuple(observations)
+
+    def list_managed_images(self) -> tuple[ManagedImage, ...]:
+        """List only images explicitly labelled and tagged by the AEGIS builder."""
+        listed = self._run([
+            "image", "ls", "--no-trunc", "--quiet",
+            "--filter", "label=io.aegis.managed=true",
+        ], check=False)
+        if listed.returncode:
+            raise RuntimeExecutionError(
+                (listed.stderr or "OCI image listing failed")[:2000]
+            )
+        identifiers = sorted(set(
+            line.strip() for line in listed.stdout.splitlines()
+            if line.strip()
+        ))
+        if len(identifiers) > 10000:
+            raise RuntimeExecutionError("Managed OCI image count exceeds garbage-collection limit")
+        records = []
+        for image_id in identifiers:
+            if not self.DIGEST.fullmatch(image_id):
+                raise RuntimeExecutionError("OCI image listing returned a non-immutable image ID")
+            inspected = self._run(["image", "inspect", image_id], check=False)
+            if inspected.returncode:
+                detail = (inspected.stderr or "").lower()
+                if "no such image" in detail or "not found" in detail:
+                    continue
+                raise RuntimeExecutionError(
+                    (inspected.stderr or "OCI image inspection failed")[:2000]
+                )
+            try:
+                values = json.loads(inspected.stdout)
+                if not isinstance(values, list) or len(values) != 1:
+                    raise ValueError("unexpected image inspect result")
+                image = values[0]
+                if image.get("Id") != image_id:
+                    raise ValueError("inspected image identity differs from requested ID")
+                labels = (image.get("Config") or {}).get("Labels") or {}
+                if labels.get("io.aegis.managed") != "true":
+                    continue
+                build_id = labels.get("io.aegis.build-id")
+                if not isinstance(build_id, str) or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", build_id
+                ):
+                    continue
+                created = datetime.fromisoformat(
+                    str(image.get("Created", "")).replace("Z", "+00:00")
+                )
+                if created.tzinfo is None:
+                    raise ValueError("image creation time has no timezone")
+                tags = tuple(sorted({
+                    tag for tag in (image.get("RepoTags") or ())
+                    if isinstance(tag, str) and re.fullmatch(
+                        r"aegis-build:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", tag
+                    )
+                }))
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise RuntimeExecutionError("Malformed OCI managed image metadata") from exc
+            if tags:
+                records.append(ManagedImage(image_id, created, tags))
+        return tuple(records)
+
+    def list_container_image_ids(self) -> frozenset[str]:
+        """Return image IDs used by every container, including stopped containers."""
+        listed = self._run([
+            "container", "ls", "--all", "--quiet", "--no-trunc",
+        ], check=False)
+        if listed.returncode:
+            raise RuntimeExecutionError(
+                (listed.stderr or "OCI container listing failed")[:2000]
+            )
+        identifiers = sorted(set(
+            line.strip() for line in listed.stdout.splitlines() if line.strip()
+        ))
+        if len(identifiers) > 10000:
+            raise RuntimeExecutionError("OCI container count exceeds image-GC safety limit")
+        if not identifiers:
+            return frozenset()
+        inspected = self._run(["container", "inspect", *identifiers], check=False)
+        if inspected.returncode:
+            raise RuntimeExecutionError(
+                (inspected.stderr or "OCI container inspection failed")[:2000]
+            )
+        try:
+            containers = json.loads(inspected.stdout)
+            if not isinstance(containers, list):
+                raise ValueError("unexpected container inspect result")
+            image_ids = set()
+            for container in containers:
+                image_id = container.get("Image")
+                if not isinstance(image_id, str) or not self.DIGEST.fullmatch(image_id):
+                    raise ValueError("container image identity is invalid")
+                image_ids.add(image_id)
+            return frozenset(image_ids)
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI container image references") from exc
+
+    def remove_managed_image_tag(self, tag: str) -> None:
+        """Remove one validated AEGIS build tag without force or image-prune."""
+        if not isinstance(tag, str) or not re.fullmatch(
+            r"aegis-build:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", tag
+        ):
+            raise ValueError("only validated aegis-build tags may be removed")
+        result = self._run(["image", "rm", tag], check=False)
+        if result.returncode:
+            raise RuntimeExecutionError(
+                (result.stderr or "OCI image tag removal failed")[:2000]
+            )
+
 
 class NodeAgent:
     """Lease-claiming node worker; revalidates authority and generation before execution."""
