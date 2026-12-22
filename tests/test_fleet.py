@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from control_plane.fleet import FleetHeartbeatReceiver, NodeFleet, NodeFleetMonitor
+from control_plane.fleet import FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet, NodeFleetMonitor
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeHealth, NodeTrustState
-from control_plane.remote_agent_transport import NodeHeartbeat, SignedHeartbeatEnvelope
+from control_plane.remote_agent_transport import (\n    NodeHeartbeat, SignedAcknowledgementEnvelope, SignedHeartbeatEnvelope,\n)\nfrom control_plane.agent_commands import AgentCommandAcknowledgement, AcknowledgementStatus
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider
 
 
@@ -143,6 +143,54 @@ class NodeFleetTests(unittest.TestCase):
     def test_monitor_rejects_non_finite_intervals(self):
         with self.assertRaises(ValueError):
             NodeFleetMonitor(self.fleet, interval_seconds=float("inf"))
+
+
+    def test_acknowledgement_adapter_rejects_untrusted_node(self):
+        self.fleet.register(
+            node_id="node-a", credential_secret=self.secret,
+            capabilities=NodeCapabilities(operating_system="linux"),
+        )
+        ack = AgentCommandAcknowledgement(
+            command_id="cmd-1", node_id="node-a", workload_id="web",
+            workload_generation=1, controller_epoch=1,
+            status=AcknowledgementStatus.SUCCEEDED,
+            acknowledged_at=datetime.now(timezone.utc).isoformat(),
+            correlation_id="trace-1",
+        )
+        envelope = SignedAcknowledgementEnvelope(
+            acknowledgement=ack, key_id="key-1", nonce="n",
+            message_id="m", sequence=1, signature="sig",
+        )
+        adapter = FleetAcknowledgementReceiver(
+            fleet=self.fleet, credentials=self.credentials, receiver=self.receiver,
+        )
+        with self.assertRaises(PermissionError):
+            adapter.receive(envelope)
+        self.assertEqual(self.receiver.calls, 0)
+        self.fleet.approve("node-a")
+        self.assertTrue(adapter.receive(envelope)["accepted"])
+        self.assertEqual(self.receiver.calls, 1)
+
+    def test_revoked_node_cannot_submit_acknowledgements(self):
+        self._register_and_approve()
+        self.fleet.revoke("node-a")
+        ack = AgentCommandAcknowledgement(
+            command_id="cmd-2", node_id="node-a", workload_id="web",
+            workload_generation=1, controller_epoch=1,
+            status=AcknowledgementStatus.FAILED,
+            acknowledged_at=datetime.now(timezone.utc).isoformat(),
+            correlation_id="trace-2",
+        )
+        envelope = SignedAcknowledgementEnvelope(
+            acknowledgement=ack, key_id="key-1", nonce="n2",
+            message_id="m2", sequence=2, signature="sig",
+        )
+        adapter = FleetAcknowledgementReceiver(
+            fleet=self.fleet, credentials=self.credentials, receiver=self.receiver,
+        )
+        with self.assertRaises(PermissionError):
+            adapter.receive(envelope)
+        self.assertEqual(self.receiver.calls, 0)
 
 
 if __name__ == "__main__":
