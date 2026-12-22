@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -233,7 +234,7 @@ class NodeArtifactHTTPClient:
             raise ValueError("artifact transfer requires an HTTPS base URL")
         if (
             not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool)
-            or timeout_seconds <= 0
+            or not math.isfinite(timeout_seconds) or timeout_seconds <= 0
         ):
             raise ValueError("timeout_seconds must be positive")
         if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
