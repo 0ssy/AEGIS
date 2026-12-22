@@ -53,7 +53,7 @@ AEGIS is actively under development. The repository contains working foundations
 
 ### Not yet implemented as production capabilities
 
-- OS-specific node-agent service packaging and installation, an operator-facing bootstrap-token issuance workflow, automated certificate renewal, coordinated CRL reload, node auto-updates, and process-supervisor integration. The HTTPS CSR exchange is implemented and can be enabled on the remote gateway.
+- OS-specific node-agent service packaging and installation, automated certificate renewal, coordinated CRL reload, node auto-updates, and process-supervisor integration. The HTTPS CSR exchange and interactive operator bootstrap-token CLI are implemented and can be enabled on the remote gateway.
 - Distributed consensus or production multi-host scheduler failover.
 - Automated certificate renewal, unattended key rotation, online CRL reload, protected CA backup/restore, multi-CA federation, and managed credential lifecycle. The self-hosted PKI and identity-to-message binding foundations exist, but operators still provision certificate files and HMAC credentials.
 - Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
