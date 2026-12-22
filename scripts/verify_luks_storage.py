@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Verify that an AEGIS storage root is backed by an active LUKS mapper."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from control_plane.volume_encryption import (
+    LinuxLUKSEncryptionVerifier,
+    VolumeEncryptionError,
+)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--storage-root", required=True)
+    args = parser.parse_args(argv)
+    try:
+        verified = LinuxLUKSEncryptionVerifier().verify(args.storage_root)
+    except (OSError, ValueError, VolumeEncryptionError) as exc:
+        print(json.dumps({"encrypted": False, "error": str(exc)}), file=sys.stderr)
+        return 2
+    if not verified:
+        print(json.dumps({
+            "encrypted": False,
+            "error": "storage root is not on an active LUKS1/LUKS2 mapper",
+        }), file=sys.stderr)
+        return 2
+    print(json.dumps({"encrypted": True, "method": "LUKS"}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
