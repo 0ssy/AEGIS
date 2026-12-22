@@ -276,5 +276,54 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         self.assertEqual(self.errors, [])
 
 
+    def test_node_runtime_restarts_from_durable_state_and_rejoins_controller(self):
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node online before restart",
+        )
+        before = self.node_runtime.fence_store.current()
+        self.assertEqual(before, ("controller-a", 1))
+        original_data_dir = self.root / "node-a"
+
+        self.node_runtime.close()
+        restarted = RemoteNodeAgentRuntime(
+            node_id="node-a",
+            data_dir=str(original_data_dir),
+            controller_id="controller-a",
+            controller_key_id="controller-key",
+            controller_secret=self.controller_credential.secret,
+            node_key_id="node-key",
+            node_secret=self.node_credential.secret,
+            acknowledgement_url=f"https://127.0.0.1:{self.ack_port}",
+            heartbeat_url=f"https://127.0.0.1:{self.heartbeat_port}",
+            control_plane_ca=str(self.ca_path),
+            node_client_cert=str(self.node_cert),
+            node_client_key=str(self.node_key),
+            node_server_cert=str(self.node_cert),
+            node_server_key=str(self.node_key),
+            controller_client_ca=str(self.ca_path),
+            listen_host="127.0.0.1",
+            listen_port=0,
+            poll_interval_seconds=0.05,
+            heartbeat_interval_seconds=0.1,
+            capabilities=("oci",),
+            workload_runtime=self.runtime,
+            on_error=lambda component, exc: self.errors.append((component, str(exc))),
+            peer_identity_verifier=self.authority.verify_peer_identity,
+        )
+        self.node_runtime = restarted
+        self.assertEqual(restarted.fence_store.current(), before)
+        restarted.start()
+        self._wait_for(
+            lambda: (
+                self.fleet.get("node-a").health == NodeHealth.ONLINE
+                and restarted.fence_store.current() == before
+            ),
+            "restarted node authenticated heartbeat and retained controller fence",
+        )
+        self.assertTrue((original_data_dir / "command-inbox.sqlite").exists())
+        self.assertTrue((original_data_dir / "controller-fence.sqlite").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
