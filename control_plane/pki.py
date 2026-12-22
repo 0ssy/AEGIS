@@ -15,7 +15,7 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from cryptography.x509 import (
     BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
     UniformResourceIdentifier,
@@ -337,6 +337,30 @@ class NodeCertificateAuthority:
             except OSError:
                 pass
             return pem
+
+
+    def rotate_certificate(
+        self, node_id: str, token: str, csr_pem: bytes,
+        old_certificate_pem: bytes, *, valid_days: int = 30,
+    ) -> bytes:
+        """Issue a replacement identity certificate, then revoke the old serial."""
+        try:
+            old_certificate = x509.load_pem_x509_certificate(old_certificate_pem)
+            old_uris = old_certificate.extensions.get_extension_for_class(
+                SubjectAlternativeName
+            ).value.get_values_for_type(UniformResourceIdentifier)
+        except (ValueError, x509.ExtensionNotFound) as exc:
+            raise PermissionError("old certificate is not a valid AEGIS node certificate") from exc
+        if (
+            old_certificate.issuer != self.authority._certificate.subject
+            or self.authority.identity_uri("node", node_id) not in old_uris
+        ):
+            raise PermissionError("old certificate does not belong to the requested node")
+        replacement = self.enroll(
+            node_id, token, csr_pem, valid_days=valid_days,
+        )
+        self.authority.revoke(old_certificate.serial_number, reason="rotated")
+        return replacement
 
     def close(self) -> None:
         with self._lock:
