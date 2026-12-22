@@ -3,6 +3,7 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -377,6 +378,10 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 receiver,host="127.0.0.1",port=0,
                 server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
                 client_ca=str(certs/"ca.crt"),
+                controller_lease_provider=lambda node_id: SimpleNamespace(
+                    controller_id="controller-a", epoch=3,
+                    lease_until=(NOW+timedelta(seconds=30)).isoformat(),
+                ),
             )
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
@@ -401,6 +406,12 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 first=client.send(heartbeat)
                 self.assertTrue(first.accepted)
                 self.assertEqual(first.sequence,1)
+                self.assertEqual(first.controller_id, "controller-a")
+                self.assertEqual(first.controller_epoch, 3)
+                self.assertEqual(
+                    first.controller_lease_until,
+                    (NOW+timedelta(seconds=30)).isoformat(),
+                )
                 self.assertEqual(repository.load_snapshot("project-a").actual.resources[0].resource.resource_id,"web")
                 empty=NodeHeartbeat(
                     node_id="node-a",sent_at=(NOW+timedelta(seconds=5)).isoformat(),
