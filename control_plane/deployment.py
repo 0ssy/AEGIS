@@ -474,17 +474,17 @@ class DeploymentService:
                 config = item.spec.get("config", {})
                 if not isinstance(node_id, str) or not isinstance(config, Mapping):
                     continue
-                workload = WorkloadSpec(
-                    workload_id=f"{scope}:{resource.resource_id}",
-                    cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
-                    memory_mb=config.get("memory_mb", 512),
-                    runtimes=(item.spec.get("runtime", "oci"),),
-                )
                 try:
+                    workload = WorkloadSpec(
+                        workload_id=f"{scope}:{resource.resource_id}",
+                        cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
+                        memory_mb=config.get("memory_mb", 512),
+                        runtimes=(item.spec.get("runtime", "oci"),),
+                    )
                     scheduler.reserve(workload, node_id)
-                except (KeyError, RuntimeError):
-                    # Offline/untrusted nodes cannot reserve capacity. A new
-                    # explicit auto-placement request may choose another node.
+                except (KeyError, RuntimeError, TypeError, ValueError):
+                    # Offline/untrusted nodes or malformed legacy resource
+                    # declarations cannot reserve capacity.
                     continue
             self._restored_placement_scopes.add(scope)
 
