@@ -1,0 +1,75 @@
+# Remote Node Agent Runtime
+
+## Status
+
+The remote-node runtime composes existing mTLS transport primitives and the
+local node executor into a single supervisor-neutral process. It is an
+execution-node daemon library, not yet a complete cluster installer or a
+production node enrollment workflow.
+
+## Responsibilities
+
+- Bind a node-specific HTTPS command listener that requires client
+  certificates from the configured controller CA.
+- Verify signed command envelopes, controller credentials, replay metadata,
+  deadlines, and controller lease epochs.
+- Durably accept commands into the node-local SQLite inbox.
+- Execute commands through the hardened OCI adapter.
+- Persist terminal acknowledgements and retry delivery to the control plane.
+- Send signed node heartbeats and actual-state observations over mTLS.
+- Persist command replay state, controller fencing, command inbox state, and
+  outbound message sequences across process restarts.
+- Use the inbox-backed project/workload generation fence when no separate
+  desired-state callback is configured.
+
+## Required configuration
+
+RemoteNodeAgentRuntime requires:
+
+- Stable node ID and data directory.
+- Controller ID, key ID, and HMAC secret for inbound command verification.
+- Node key ID and HMAC secret for outbound heartbeat and acknowledgement signing.
+- Control-plane HTTPS base URL and CA certificate.
+- Node client certificate/key for outbound mTLS.
+- Node server certificate/key and controller client CA for inbound mTLS.
+- A reachable Docker-compatible OCI daemon.
+
+The runtime exposes the command listener address through its address property.
+The owner is responsible for process supervision, certificate provisioning,
+firewall rules, and safe distribution of credentials.
+
+## Security model
+
+The command endpoint requires mutual TLS and additionally verifies an HMAC
+signature over the command envelope. The controller lease is persisted and
+fenced by epoch. Replay protection and the node-local inbox make delivery
+idempotent at acceptance. Terminal execution acknowledgements and heartbeat
+observations are separately signed and sent through authenticated HTTPS.
+
+The credential provider for controller commands is in-memory in this initial
+composition. The caller supplies the HMAC secrets at construction time. This
+is not a production secret-management or PKI enrollment system. Certificate
+SAN/subject binding to logical node IDs, credential rotation, revocation
+distribution, and automated enrollment remain outstanding.
+
+## Operational boundaries
+
+- The remote node requires the OCI image to be preloaded locally. AEGIS does
+  not yet distribute build artifacts or OCI image archives to remote nodes.
+- The existing node runtime disables networking by default and does not
+  implement cluster overlay networking or persistent volume attachment.
+- Project secret references fail closed unless a secret resolver is supplied;
+  this runtime does not provision or synchronize project secrets.
+- The control-plane side must expose the mTLS acknowledgement and heartbeat
+  endpoints and configure a RemoteNodeInbox for this node before end-to-end
+  remote execution is available.
+- The runtime is supervisor-neutral. systemd, Windows Service, container
+  service packaging, upgrade orchestration, and daemon health management are
+  not included.
+- Workload execution is at-least-once and depends on idempotent runtime
+  operations; exactly-once side effects are not promised.
+
+## Validation
+
+The tests in tests/test_remote_runtime.py validate component composition,
+required credentials, lifecycle idempotency, and safe shutdown behavior.
