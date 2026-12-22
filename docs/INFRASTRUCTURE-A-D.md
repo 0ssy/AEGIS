@@ -241,10 +241,10 @@ The node-local persistent-storage foundation is now part of `main`:
 - Hard quotas on non-XFS filesystems, inode-count quotas, and live acceptance
   on a participating XFS host. The XFS backend enforces hard block limits only
   when explicitly configured; the default provider remains admission-only.
-- Encryption of live volume contents and snapshot archives at rest. Portable
-  backups now support optional AES-256-GCM encryption and journaled key
-  rotation (PR #71); the live volume and snapshot data paths still rely on
-  host-level disk encryption and private filesystem permissions.
+- Encryption of live volume contents at rest. Snapshot archives and portable
+  backups now support optional AES-256-GCM encryption with separate durable
+  rotation journals and runtime keyring injection. Live volume files still
+  rely on host-level disk encryption and private filesystem permissions.
 - Live-volume replication and automatic failover, application-consistent
   online snapshots, and policy-driven recovery-point retention. Remote volume,
   snapshot, and backup management uses the durable command outbox and signed
@@ -254,7 +254,9 @@ The node-local persistent-storage foundation is now part of `main`:
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
-  attach/delete races.
+  attach/delete races. Snapshot and backup rotation now recover interrupted
+  per-file replacements; live-volume encryption and its mount/recovery
+  lifecycle remain separate work.
 
 ### Acceptance gate
 
