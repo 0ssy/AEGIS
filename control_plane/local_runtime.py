@@ -106,6 +106,8 @@ class LocalControlPlaneRuntime:
             ):
                 return False
             target_node = resource.metadata.get("node_id")
+            if not isinstance(target_node, str) or not target_node.strip():
+                return False
             if target_node == self.node_id:
                 return True
             if self.remote_gateway is None or target_node not in self.remote_gateway.remote_inboxes:
