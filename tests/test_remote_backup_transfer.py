@@ -262,7 +262,7 @@ class RemoteBackupStreamingTests(unittest.TestCase):
                     size_bytes=self.backup.size_bytes,
                     encryption_key_id=self.backup.encryption_key_id,
                 )
-            self.assertEqual(destination_provider.list_backups("other-project"), [])
+            self.assertFalse(destination_provider.list_backups("other-project"))
 
             conflict_volume = destination_provider.provision(
                 "project-a", "conflicting-volume", 1024 * 1024
