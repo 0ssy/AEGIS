@@ -6,6 +6,7 @@ import unittest
 from control_plane.storage import (
     LocalFilesystemVolumeProvider,
     StorageError,
+    VolumeNotFoundError,
 )
 from control_plane.xfs_quota import XFSProjectQuotaBackend, XFSQuotaError
 
@@ -188,7 +189,7 @@ class VolumeProviderHardQuotaIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(XFSQuotaError, "application failure"):
             self.provider.provision("project-a", "broken", 8192)
         self.assertFalse(path.exists())
-        with self.assertRaises(Exception):
+        with self.assertRaises(VolumeNotFoundError):
             self.provider.get_volume("project-a", "broken")
 
     def test_quota_verification_failure_rolls_back_provisioning(self):
