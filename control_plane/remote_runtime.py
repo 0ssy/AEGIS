@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from .agent_commands import AgentCommandInbox
 from .artifact_transfer import NodeArtifactReceiver
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
+from .resource_monitor import HostResourceMonitor
 from .remote_agent_transport import (
     NodeAcknowledgementHTTPClient,
     NodeCommandHTTPServer,
@@ -68,6 +69,7 @@ class RemoteNodeAgentRuntime:
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
+        resource_monitor: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         controller_client_crl: Optional[str] = None,
@@ -110,6 +112,9 @@ class RemoteNodeAgentRuntime:
         self.node_id = node_id
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.resource_monitor = resource_monitor or HostResourceMonitor(
+            disk_path=str(self.data_dir)
+        )
         try:
             os.chmod(self.data_dir, 0o700)
         except OSError:
@@ -203,6 +208,7 @@ class RemoteNodeAgentRuntime:
             health_provider=lambda: {
                 "node_agent": "running",
                 "runtime": "oci",
+                "resource_usage": self.resource_monitor.sample(),
             },
             on_error=on_error,
             lease_guard=self.fence_store.current,
