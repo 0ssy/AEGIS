@@ -222,7 +222,11 @@ class RemoteNodeAgentRuntime:
         controller_id = getattr(receipt, "controller_id", None)
         controller_epoch = getattr(receipt, "controller_epoch", None)
         lease_until = getattr(receipt, "controller_lease_until", None)
-        if controller_id and controller_epoch is not None and lease_until:
+        if (
+            isinstance(controller_id, str) and controller_id.strip()
+            and isinstance(controller_epoch, int) and not isinstance(controller_epoch, bool)
+            and isinstance(lease_until, str) and lease_until.strip()
+        ):
             self.fence_store.accept(controller_id, controller_epoch, lease_until)
         return receipt
 
