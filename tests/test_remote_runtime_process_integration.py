@@ -32,12 +32,19 @@ def _unused_port():
 class ProcessRecordingWorkloadRuntime:
     def __init__(self, state_path):
         self.state_path = Path(state_path)
-        self.imported = set()
+        self.imports_path = self.state_path.with_suffix(".imports.json")
+        if self.imports_path.exists():
+            self.imported = set(json.loads(self.imports_path.read_text(encoding="utf-8")))
+        else:
+            self.imported = set()
 
     def load_artifact(self, archive_path, expected_image_id, *, max_archive_bytes):
         if not Path(archive_path).is_file():
             raise RuntimeError("artifact archive is missing")
         self.imported.add(expected_image_id)
+        self.imports_path.write_text(
+            json.dumps(sorted(self.imported)), encoding="utf-8"
+        )
         return expected_image_id
 
     def start_scoped(self, node_id, scope, workload_id, generation, payload):
