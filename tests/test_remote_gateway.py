@@ -1,3 +1,4 @@
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,21 +105,25 @@ class TestRemoteTransportGateway(unittest.TestCase):
         source_client = unittest.mock.Mock()
         destination_client = unittest.mock.Mock()
         backup_client_cls.side_effect = [source_client, destination_client]
+        archive_bytes = b"encrypted-backup"
+        archive_digest = hashlib.sha256(archive_bytes).hexdigest()
         source_receipt = BackupExportReceipt(
-            "node-a", "backup-a", "project-a", "a" * 64, 17, "backup-key"
+            "node-a", "backup-a", "project-a", archive_digest,
+            len(archive_bytes), "backup-key"
         )
         destination_receipt = BackupImportReceipt(
-            "node-b", "backup-b", "project-a", "a" * 64, 17, "backup-key", False
+            "node-b", "backup-b", "project-a", archive_digest,
+            len(archive_bytes), "backup-key", False
         )
         def export(node_id, backup_id, scope, destination):
             self.assertEqual((node_id, backup_id, scope), ("node-a", "backup-a", "project-a"))
-            Path(destination).write_bytes(b"encrypted-backup")
+            Path(destination).write_bytes(archive_bytes)
             return source_receipt
         def import_backup(node_id, backup_id, scope, archive_path, **kwargs):
             self.assertEqual((node_id, backup_id, scope), ("node-b", "backup-b", "project-a"))
             self.assertEqual(Path(archive_path).read_bytes(), b"encrypted-backup")
-            self.assertEqual(kwargs["archive_sha256"], "a" * 64)
-            self.assertEqual(kwargs["size_bytes"], 17)
+            self.assertEqual(kwargs["archive_sha256"], archive_digest)
+            self.assertEqual(kwargs["size_bytes"], len(archive_bytes))
             self.assertEqual(kwargs["encryption_key_id"], "backup-key")
             return destination_receipt
         source_client.fetch.side_effect = export
