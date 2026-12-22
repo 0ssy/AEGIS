@@ -1022,46 +1022,75 @@ class LocalFilesystemVolumeProvider:
         size, digest = self._digest_file(source)
         if digest != expected_sha256:
             raise SnapshotIntegrityError("imported backup SHA-256 integrity check failed")
-        manifest = self._manifest(source)
-        if manifest["scope"] != scope:
-            raise SnapshotIntegrityError("backup belongs to a different project scope")
-        with self._lock:
-            self._ensure_open()
-            if self.connection.execute(
-                "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
-            ).fetchone():
-                raise VolumeConflictError("backup ID already exists")
-            final_path = self.backups_dir / f"{backup_id}.tar"
-            fd, temporary = tempfile.mkstemp(prefix=".import-", suffix=".tmp", dir=self.backups_dir)
-            os.close(fd)
-            try:
-                shutil.copyfile(source, temporary)
-                with open(temporary, "rb") as handle:
-                    os.fsync(handle.fileno())
-                copied_size, copied_digest = self._digest_file(Path(temporary))
-                if copied_size != size or copied_digest != digest:
-                    raise SnapshotIntegrityError("backup changed during import")
-                os.replace(temporary, final_path)
-                self._fsync_directory(self.backups_dir)
-                created_at = self._now()
-                self.connection.execute(
-                    """
-                    INSERT INTO backups(
-                        backup_id,scope,volume_id,source_node_id,archive_path,
-                        size_bytes,sha256,created_at
-                    ) VALUES(?,?,?,?,?,?,?,?)
-                    """,
-                    (
-                        backup_id, scope, manifest["volume_id"], manifest["source_node_id"],
-                        str(final_path), size, digest, created_at,
-                    ),
+        encrypted = is_encrypted_backup(source)
+        encryption_key_id = None
+        plaintext_temporary = None
+        manifest_source = source
+        try:
+            if encrypted:
+                if self.backup_keyring is None:
+                    raise BackupEncryptionError(
+                        "encrypted backup cannot be imported without its keyring"
+                    )
+                fd, plaintext_temporary = tempfile.mkstemp(
+                    prefix=".backup-decrypt-", suffix=".tar", dir=self.imports_dir
                 )
-            except Exception:
-                Path(temporary).unlink(missing_ok=True)
-                final_path.unlink(missing_ok=True)
-                raise
-            self.prune_backups(scope, manifest["volume_id"], keep_last=self.max_backups_per_volume)
-            return self.get_backup(backup_id)
+                os.close(fd)
+                Path(plaintext_temporary).unlink()
+                encryption_key_id = decrypt_file(
+                    source,
+                    Path(plaintext_temporary),
+                    keyring=self.backup_keyring,
+                    max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+                )
+                manifest_source = Path(plaintext_temporary)
+            elif self.backup_keyring is not None:
+                raise BackupEncryptionError(
+                    "plaintext backups are rejected when backup encryption is enabled"
+                )
+            manifest = self._manifest(manifest_source)
+            if manifest["scope"] != scope:
+                raise SnapshotIntegrityError("backup belongs to a different project scope")
+            with self._lock:
+                self._ensure_open()
+                if self.connection.execute(
+                    "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
+                ).fetchone():
+                    raise VolumeConflictError("backup ID already exists")
+                final_path = self.backups_dir / f"{backup_id}.tar"
+                fd, temporary = tempfile.mkstemp(prefix=".import-", suffix=".tmp", dir=self.backups_dir)
+                os.close(fd)
+                try:
+                    shutil.copyfile(source, temporary)
+                    with open(temporary, "rb") as handle:
+                        os.fsync(handle.fileno())
+                    copied_size, copied_digest = self._digest_file(Path(temporary))
+                    if copied_size != size or copied_digest != digest:
+                        raise SnapshotIntegrityError("backup changed during import")
+                    os.replace(temporary, final_path)
+                    self._fsync_directory(self.backups_dir)
+                    created_at = self._now()
+                    self.connection.execute(
+                        """
+                        INSERT INTO backups(
+                            backup_id,scope,volume_id,source_node_id,archive_path,
+                            size_bytes,sha256,created_at,encryption_key_id
+                        ) VALUES(?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            backup_id, scope, manifest["volume_id"], manifest["source_node_id"],
+                            str(final_path), size, digest, created_at, encryption_key_id,
+                        ),
+                    )
+                except Exception:
+                    Path(temporary).unlink(missing_ok=True)
+                    final_path.unlink(missing_ok=True)
+                    raise
+                self.prune_backups(scope, manifest["volume_id"], keep_last=self.max_backups_per_volume)
+                return self.get_backup(backup_id)
+        finally:
+            if plaintext_temporary is not None:
+                Path(plaintext_temporary).unlink(missing_ok=True)
 
     def import_backup_file(
         self,
