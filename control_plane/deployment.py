@@ -260,7 +260,6 @@ class DeploymentService:
         self.artifact_exporter = artifact_exporter
         self.artifact_distributor = artifact_distributor
         self.overlay_network_provider = overlay_network_provider
-        self.overlay_network_provider = overlay_network_provider
         self.artifact_distribution_available = artifact_distribution_available
         self.placement_scheduler = placement_scheduler
 
