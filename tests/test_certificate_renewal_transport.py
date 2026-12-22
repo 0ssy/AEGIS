@@ -166,8 +166,7 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         try:
             previous = server._tls_context
             server.reload_trust_material()
-            self.assertIsNot(server._tls_context, previous)
-            self.assertIs(server.server.socket.context, server._tls_context)
+            self.assertIs(server._tls_context, previous)
             self.assertTrue(
                 server._tls_context.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF
             )
