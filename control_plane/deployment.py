@@ -273,8 +273,6 @@ class DeploymentService:
             or controller_epoch < 1
         ):
             raise DeploymentError("deployment requires a valid active controller identity and epoch")
-        target_node_id, placement_key, new_reservation = self._select_target_node(request)
-        remote_target = target_node_id != self.local_node_id
         secret_refs = request.config.get("secret_refs", {})
         if secret_refs:
             if self.secret_validator is None:
@@ -287,6 +285,8 @@ class DeploymentService:
                 raise DeploymentError(
                     "deployment references a missing or unavailable project secret version"
                 ) from exc
+        target_node_id, placement_key, new_reservation = self._select_target_node(request)
+        remote_target = target_node_id != self.local_node_id
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             if new_reservation and placement_key and self.placement_scheduler is not None:
