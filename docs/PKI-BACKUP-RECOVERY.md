@@ -116,7 +116,7 @@ sudo systemctl start aegis-pki-backup.service
 sudo journalctl -u aegis-pki-backup.service --since today
 ```
 
-The unit uses systemd credentials, a restricted filesystem view, a dedicated service account, and a private temporary directory. If SFTP is required, add the five `--sftp-*` arguments to a systemd drop-in and expose the SSH identity and known-hosts files read-only to the service account.
+The unit uses systemd credentials, a restricted filesystem view, a dedicated service account, and a private temporary directory. Create `/var/lib/aegis/enrollment` before enabling the timer, make it writable only by the `aegis` account, and point the running `NodeEnrollmentService` at `/var/lib/aegis/enrollment/enrollment.sqlite`. If SFTP is required, add the five `--sftp-*` arguments to a systemd drop-in and expose the SSH identity and known-hosts files read-only to the service account.
 
 ### Windows Scheduled Task
 
@@ -133,7 +133,7 @@ Run PowerShell as the task account (elevated if required) from the repository ro
   -EnrollmentDatabasePath "C:\ProgramData\AEGIS\enrollment.sqlite"
 ```
 
-The script registers a daily task, ignores overlapping instances, and restricts the secret-file and backup-directory ACLs to the task identity and SYSTEM. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
+Create a dedicated enrollment directory and place the database there. The script registers a daily task, ignores overlapping instances, and restricts the secret-file, enrollment database/directory, and backup-directory ACLs to the task identity and SYSTEM. The enrollment directory must remain writable by the task identity so SQLite can create its journal/WAL sidecar files. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
 
 ### Optional OpenSSH SFTP replication
 
@@ -142,7 +142,7 @@ Pass all five options to `backup-once` (or configure them in the scheduler):
 ```sh
 python -m control_plane.pki_backup_cli backup-once \
   --pki-dir /var/lib/aegis/pki \
-  --enrollment-db /var/lib/aegis/enrollment.sqlite \
+  --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite \
   --backup-dir /var/backups/aegis/pki \
   --ca-passphrase-file /etc/aegis/secrets/ca-passphrase \
   --backup-passphrase-file /etc/aegis/secrets/backup-passphrase \
