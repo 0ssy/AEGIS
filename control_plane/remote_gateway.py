@@ -5,7 +5,8 @@ from dataclasses import dataclass
 import threading
 from typing import Any, Callable, Optional
 
-from .artifact_transfer import NodeArtifactHTTPClient\nfrom .fleet import (
+from .artifact_transfer import NodeArtifactHTTPClient
+from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
     NodeFleetMonitor,
 )
