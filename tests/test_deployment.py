@@ -3,6 +3,7 @@ import hashlib
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import Mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -105,6 +106,38 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 build=build,workload_id="web",node_id="node-a",generation=1,
                 config={"restart_policy":[]},
             )
+
+    def test_overlay_network_request_is_normalized_and_provider_runs_before_build(self):
+        provider = SimpleNamespace(ensure_project_network=Mock())
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            overlay_network_provider=provider,
+        )
+        request = self.request(config={
+            "network_mode": "overlay",
+            "ports": [{
+                "container_port": 8080,
+                "host_port": 8080,
+                "host_ip": "0.0.0.0",
+            }],
+        })
+        self.assertEqual(request.config["network_mode"], "overlay")
+        self.assertEqual(request.config["ports"][0]["host_ip"], "0.0.0.0")
+        service.deploy(request)
+        provider.ensure_project_network.assert_called_once_with("project-a")
+        self.assertTrue(self.runner.calls)
+
+    def test_overlay_network_requires_provider_before_build(self):
+        request = self.request(config={"network_mode": "overlay"})
+        with self.assertRaisesRegex(DeploymentError, "overlay network provider"):
+            self.service.deploy(request)
+        self.assertEqual(self.runner.calls, [])
 
     def test_ephemeral_storage_request_is_normalized_and_validated(self):
         request = self.request(config={"ephemeral_storage_mb": 512})
