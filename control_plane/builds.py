@@ -472,6 +472,8 @@ class LocalOCIBuilder:
                 "--network=none",
                 "--pull=false",
                 "--progress=plain",
+                "--label", "io.aegis.managed=true",
+                "--label", f"io.aegis.build-id={request.build_id}",
                 "--iidfile", iidfile,
                 "--file", str(relative_dockerfile),
                 "--tag", tag,
