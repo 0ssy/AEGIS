@@ -709,7 +709,7 @@ def _validate_resource_usage(value: Any) -> None:
     allowed = {
         "cpu_count", "cpu_load_1m", "memory_total_mb",
         "memory_available_mb", "disk_total_gb", "disk_available_gb",
-        "observed_at",
+        "observed_at", "workloads",
     }
     if set(value) - allowed:
         raise ValueError("resource_usage contains unsupported fields")
@@ -749,6 +749,50 @@ def _validate_resource_usage(value: Any) -> None:
     timestamp = datetime.fromisoformat(observed_at)
     if timestamp.tzinfo is None:
         raise ValueError("resource_usage observed_at must include timezone")
+    workloads = value.get("workloads")
+    if workloads is not None:
+        if not isinstance(workloads, list) or len(workloads) > 1024:
+            raise ValueError("resource_usage workloads must be a bounded list or null")
+        for item in workloads:
+            if not isinstance(item, Mapping):
+                raise ValueError("each workload resource sample must be an object")
+            required = {
+                "container_id", "node_id", "scope", "workload_id", "generation",
+                "cpu_percent", "memory_used_bytes", "memory_limit_bytes", "pids",
+                "block_read_bytes", "block_write_bytes",
+            }
+            if set(item) != required:
+                raise ValueError("workload resource sample has unsupported fields")
+            limits = {"container_id": 128, "node_id": 256, "workload_id": 256}
+            for key, maximum in limits.items():
+                if (
+                    not isinstance(item.get(key), str) or not item[key].strip()
+                    or len(item[key]) > maximum
+                ):
+                    raise ValueError(f"workload resource {key} must be a bounded non-empty string")
+            scope = item.get("scope")
+            if scope is not None and (
+                not isinstance(scope, str) or not scope.strip() or len(scope) > 256
+            ):
+                raise ValueError("workload resource scope must be a bounded non-empty string or null")
+            generation = item.get("generation")
+            if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+                raise ValueError("workload resource generation must be a positive integer")
+            cpu_percent = item.get("cpu_percent")
+            if (
+                isinstance(cpu_percent, bool) or not isinstance(cpu_percent, (int, float))
+                or not math.isfinite(cpu_percent) or cpu_percent < 0
+            ):
+                raise ValueError("workload cpu_percent must be finite and non-negative")
+            for key in (
+                "memory_used_bytes", "memory_limit_bytes", "pids",
+                "block_read_bytes", "block_write_bytes",
+            ):
+                number = item.get(key)
+                if not isinstance(number, int) or isinstance(number, bool) or number < 0:
+                    raise ValueError(f"workload resource {key} must be a non-negative integer")
+            if item["memory_limit_bytes"] and item["memory_used_bytes"] > item["memory_limit_bytes"]:
+                raise ValueError("workload memory usage exceeds its configured limit")
 
 
 class HeartbeatEnvelopeSigner:
@@ -875,6 +919,9 @@ class NodeHeartbeatReceiver:
         resource_usage = (heartbeat.health or {}).get("resource_usage")
         if resource_usage is not None:
             _validate_resource_usage(resource_usage)
+            for workload_sample in resource_usage.get("workloads") or ():
+                if workload_sample["node_id"] != heartbeat.node_id:
+                    raise ValueError("workload resource node_id does not match heartbeat identity")
         if not isinstance(heartbeat.actual_states, tuple):
             raise ValueError("heartbeat actual_states must be a tuple")
         if not self.signer.verify(envelope, credential):

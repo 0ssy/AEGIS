@@ -109,9 +109,9 @@ not overcommit nodes under concurrent deployment requests.
 
 - A versioned workload resource contract that includes disk, ephemeral
   storage, and runtime-specific constraints as well as CPU and memory.
-- Per-container CPU/memory/block-I/O attribution and workload-level resource
-  usage reporting.
-- Disk capacity reservation, ephemeral storage quotas, and bounded cleanup of
+- Per-container counters are observable but not yet integrated into predictive
+  placement, throttling or automated scaling.
+- Disk capacity reservation, per-container disk accounting, ephemeral storage quotas, and bounded cleanup of
   abandoned build/artifact data. Current disk admission uses a host free-space
   safety threshold, not a per-workload quota.
 - Explicit workload lifecycle coordination for stop, replacement, failed

@@ -188,6 +188,119 @@ class DockerCLIAdapter:
         except (ValueError, IndexError, TypeError) as exc:
             raise RuntimeExecutionError("Malformed OCI inspect response") from exc
 
+    @staticmethod
+    def _parse_size_bytes(value: str) -> int:
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*", str(value))
+        if not match:
+            raise RuntimeExecutionError("Malformed OCI resource size")
+        unit = (match.group(2) or "B").lower()
+        multipliers = {
+            "b": 1, "kb": 1000, "kib": 1024,
+            "mb": 1000 ** 2, "mib": 1024 ** 2,
+            "gb": 1000 ** 3, "gib": 1024 ** 3,
+            "tb": 1000 ** 4, "tib": 1024 ** 4,
+        }
+        if unit not in multipliers:
+            raise RuntimeExecutionError("Unsupported OCI resource size unit")
+        return int(float(match.group(1)) * multipliers[unit])
+
+    @classmethod
+    def _parse_block_io(cls, value: str) -> tuple[int, int]:
+        parts = value.split("/")
+        if len(parts) != 2:
+            raise RuntimeExecutionError("Malformed OCI block I/O statistic")
+        return cls._parse_size_bytes(parts[0]), cls._parse_size_bytes(parts[1])
+
+    def resource_usage(self) -> list[dict[str, Any]]:
+        """Return current resource counters for AEGIS-owned running containers."""
+        listed = self._run(
+            ["ps", "--quiet", "--filter", "label=io.aegis.managed=true"],
+            check=False,
+        )
+        if listed.returncode:
+            raise RuntimeExecutionError(
+                (listed.stderr or "OCI container listing failed")[:2000]
+            )
+        container_ids = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+        if not container_ids:
+            return []
+        if len(container_ids) > 1024:
+            raise RuntimeExecutionError("Managed OCI container count exceeds telemetry limit")
+        stats_result = self._run(
+            ["stats", "--no-stream", "--format", "{{json .}}", *container_ids],
+            check=False,
+        )
+        if stats_result.returncode:
+            raise RuntimeExecutionError(
+                (stats_result.stderr or "OCI resource sampling failed")[:2000]
+            )
+        by_prefix = {container_id[:12]: container_id for container_id in container_ids}
+        samples = []
+        for line in stats_result.stdout.splitlines():
+            if not line.strip():
+                continue
+            try:
+                stats = json.loads(line)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeExecutionError("Malformed OCI resource statistics") from exc
+            short_id = str(stats.get("ID") or stats.get("Container") or "")[:12]
+            container_id = by_prefix.get(short_id)
+            if container_id is None:
+                raise RuntimeExecutionError("OCI resource sample references an unknown container")
+            inspected = self._inspect(container_id)
+            if inspected is None or not (inspected.get("State") or {}).get("Running"):
+                continue
+            config = inspected.get("Config") or {}
+            labels = config.get("Labels") or {}
+            if labels.get("io.aegis.managed") != "true":
+                continue
+            node_id = labels.get("io.aegis.node")
+            workload_id = labels.get("io.aegis.workload")
+            generation = labels.get("io.aegis.generation")
+            if not node_id or not workload_id:
+                raise RuntimeExecutionError("Managed OCI container is missing ownership labels")
+            try:
+                generation_value = int(generation)
+                expected_name = self._name(
+                    node_id, workload_id, generation_value, labels.get("io.aegis.scope")
+                )
+                actual_name = str(inspected.get("Name") or "").lstrip("/")
+                if actual_name != expected_name:
+                    raise RuntimeExecutionError(
+                        "Managed OCI container labels do not match its deterministic identity"
+                    )
+                cpu_percent = float(str(stats.get("CPUPerc", "0%")).rstrip("%"))
+                memory_parts = str(stats.get("MemUsage", "")).split("/")
+                if len(memory_parts) != 2:
+                    raise ValueError("invalid memory usage")
+                memory_used = self._parse_size_bytes(memory_parts[0])
+                memory_limit = self._parse_size_bytes(memory_parts[1])
+                block_read, block_write = self._parse_block_io(
+                    str(stats.get("BlockIO", "0B / 0B"))
+                )
+                pids = int(stats.get("PIDs", "0"))
+            except (TypeError, ValueError) as exc:
+                raise RuntimeExecutionError("Malformed OCI resource statistics") from exc
+            if (
+                generation_value < 1 or cpu_percent < 0 or not math.isfinite(cpu_percent)
+                or memory_used < 0 or memory_limit < 0 or pids < 0
+            ):
+                raise RuntimeExecutionError("OCI resource statistics are out of range")
+            samples.append({
+                "container_id": container_id,
+                "node_id": node_id,
+                "scope": labels.get("io.aegis.scope"),
+                "workload_id": workload_id,
+                "generation": generation_value,
+                "cpu_percent": cpu_percent,
+                "memory_used_bytes": memory_used,
+                "memory_limit_bytes": memory_limit,
+                "pids": pids,
+                "block_read_bytes": block_read,
+                "block_write_bytes": block_write,
+            })
+        return sorted(samples, key=lambda item: (item["scope"] or "", item["workload_id"]))
+
     def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None:
         self._start(node_id, workload_id, generation, payload, scope=payload.get("scope"))
 

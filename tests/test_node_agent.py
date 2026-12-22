@@ -291,6 +291,93 @@ class TestDockerCLIAdapter(unittest.TestCase):
         self.runner=Mock()
         self.runner.return_value=subprocess.CompletedProcess([],0,stdout="id",stderr="")
         self.adapter=DockerCLIAdapter(executable="/usr/bin/docker",runner=self.runner)
+    def test_resource_usage_reports_only_aegis_owned_container_counters(self):
+        full_id = "abcdef1234567890"
+        labels = {
+            "io.aegis.managed": "true",
+            "io.aegis.node": "node-a",
+            "io.aegis.scope": "project-a",
+            "io.aegis.workload": "web",
+            "io.aegis.generation": "3",
+        }
+        inspected = {
+            "Name": "/" + DockerCLIAdapter._name("node-a", "web", 3, "project-a"),
+            "Config": {"Labels": labels},
+            "State": {"Running": True},
+        }
+        stats = {
+            "ID": full_id[:12],
+            "Container": "aegis-web",
+            "CPUPerc": "12.50%",
+            "MemUsage": "64MiB / 512MiB",
+            "BlockIO": "1.5MB / 2MiB",
+            "PIDs": "5",
+        }
+        def runner(command, **kwargs):
+            args = command[1:]
+            if args[:3] == ["ps", "--quiet", "--filter"]:
+                return subprocess.CompletedProcess(command, 0, stdout=full_id + "\n", stderr="")
+            if args and args[0] == "stats":
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(stats) + "\n", stderr="")
+            if args[:2] == ["container", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps([inspected]), stderr="")
+            raise AssertionError(f"unexpected Docker command: {args!r}")
+
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        samples = adapter.resource_usage()
+        self.assertEqual(len(samples), 1)
+        sample = samples[0]
+        self.assertEqual(sample["node_id"], "node-a")
+        self.assertEqual(sample["scope"], "project-a")
+        self.assertEqual(sample["workload_id"], "web")
+        self.assertEqual(sample["generation"], 3)
+        self.assertEqual(sample["cpu_percent"], 12.5)
+        self.assertEqual(sample["memory_used_bytes"], 64 * 1024**2)
+        self.assertEqual(sample["memory_limit_bytes"], 512 * 1024**2)
+        self.assertEqual(sample["pids"], 5)
+        self.assertEqual(sample["block_read_bytes"], 1_500_000)
+        self.assertEqual(sample["block_write_bytes"], 2 * 1024**2)
+
+    def test_resource_usage_rejects_container_with_forged_ownership_labels(self):
+        full_id = "abcdef1234567890"
+        labels = {
+            "io.aegis.managed": "true",
+            "io.aegis.node": "node-a",
+            "io.aegis.scope": "project-a",
+            "io.aegis.workload": "web",
+            "io.aegis.generation": "3",
+        }
+        stats = {
+            "ID": full_id[:12], "CPUPerc": "1%", "MemUsage": "1MiB / 512MiB",
+            "BlockIO": "0B / 0B", "PIDs": "1",
+        }
+        def runner(command, **kwargs):
+            args = command[1:]
+            if args[0] == "ps":
+                return subprocess.CompletedProcess(command, 0, stdout=full_id + "\n", stderr="")
+            if args[0] == "stats":
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(stats) + "\n", stderr="")
+            if args[:2] == ["container", "inspect"]:
+                return subprocess.CompletedProcess(
+                    command, 0,
+                    stdout=json.dumps([{"Name": "/foreign-container", "Config": {"Labels": labels}, "State": {"Running": True}}]),
+                    stderr="",
+                )
+            raise AssertionError(args)
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        with self.assertRaisesRegex(RuntimeExecutionError, "deterministic identity"):
+            adapter.resource_usage()
+
+    def test_resource_usage_returns_empty_when_no_managed_containers_exist(self):
+        def runner(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        self.assertEqual(adapter.resource_usage(), [])
+
+    def test_resource_size_parser_rejects_unknown_units(self):
+        with self.assertRaisesRegex(RuntimeExecutionError, "Unsupported OCI resource size unit"):
+            DockerCLIAdapter._parse_size_bytes("10XB")
+
     def test_create_uses_hardened_flags_without_shell(self):
         missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
         image=subprocess.CompletedProcess([],0,stdout="[]",stderr="")
