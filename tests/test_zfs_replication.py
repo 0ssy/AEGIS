@@ -21,6 +21,7 @@ class ZFSRunner:
     def __init__(self):
         self.calls = []
         self.powered_off = True
+        self.allow_power_off = True
         self.readonly = "on"
         self.mounted = "no"
         self.keystatus = "available"
@@ -76,7 +77,8 @@ class ZFSRunner:
                 value = "Chassis Power is off" if self.powered_off else "Chassis Power is on"
                 return subprocess.CompletedProcess(command, 0, value, "")
             if command[-2:] == ["power", "off"]:
-                self.powered_off = True
+                if self.allow_power_off:
+                    self.powered_off = True
                 return subprocess.CompletedProcess(command, 0, "", "")
         raise AssertionError(command)
 
@@ -219,6 +221,7 @@ class TestIPMIStonithFencer(unittest.TestCase):
 
     def test_refuses_fencing_when_bmc_does_not_confirm_power_off(self):
         self.runner.powered_off = False
+        self.runner.allow_power_off = False
         with self.assertRaisesRegex(VolumeReplicationError, "did not confirm"):
             self.fencer(self.policy)
 
