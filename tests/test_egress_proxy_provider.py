@@ -12,6 +12,7 @@ class FakeRunner:
     def __init__(self):
         self.calls = []
         self.container = None
+        self.image_id = "sha256:" + "a" * 64
 
     def __call__(self, args, **kwargs):
         self.calls.append(args)
@@ -24,7 +25,7 @@ class FakeRunner:
             }]
             return SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
         if command == ["image", "inspect"]:
-            value = [{"Id": "sha256:" + "a" * 64}]
+            value = [{"Id": self.image_id}]
             return SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
         if command == ["container", "inspect"]:
             if self.container is None:
@@ -32,7 +33,7 @@ class FakeRunner:
             return SimpleNamespace(returncode=0, stdout=json.dumps([self.container]), stderr="")
         if command == ["run", "--detach"]:
             self.container = {
-                "Image": "sha256:" + "a" * 64,
+                "Image": self.image_id,
                 "Config": {"Labels": {
                     "io.aegis.managed": "true", "io.aegis.scope": "project-a",
                     "io.aegis.component": "egress-proxy",
@@ -79,7 +80,7 @@ class TestDockerEgressProxyProvider(unittest.TestCase):
         self.assertEqual(self.runner.calls[-2][1:3], ["network", "connect"])
 
     def test_rejects_unpinned_local_image(self):
-        self.runner.__call__ = lambda *a, **k: None
+        self.runner.image_id = "sha256:" + "a" * 64
         bad = DockerEgressProxyProvider(
             FakeOverlay(), image="aegis-egress:latest",
             expected_image_id="sha256:" + "b" * 64,
