@@ -68,6 +68,7 @@ class NodeCertificateRenewalAgent:
         self.identity_dir = Path(identity_dir).expanduser().resolve()
         self.generations_dir = self.identity_dir / "generations"
         self.current_link = self.identity_dir / "current"
+        self.reload_marker = self.identity_dir / "reload-required"
         self.renewal_url = renewal_url
         self.server_ca = str(Path(server_ca).expanduser().resolve(strict=True))
         self.key_passphrase = key_passphrase
@@ -135,6 +136,7 @@ class NodeCertificateRenewalAgent:
             raise RenewalAgentError("a certificate renewal is already in progress")
         try:
             self._validate_layout()
+            self._retry_pending_reload()
             now = self.clock()
             if now.tzinfo is None:
                 raise ValueError("renewal clock must be timezone-aware")
@@ -163,14 +165,16 @@ class NodeCertificateRenewalAgent:
                 raise RenewalAgentError("renewal server returned a different node identity")
             self._validate_replacement(result.certificate_pem, csr, old_cert)
             generation = self._stage_generation(result.certificate_pem, new_key)
+            # Persist reload intent before publishing the new generation. If
+            # the process crashes at any point, a restarted agent can retry the
+            # callback against whichever generation is currently active.
+            self._write_file(self.reload_marker, generation.name.encode("ascii"))
+            self._fsync_dir(self.identity_dir)
             temporary = self.identity_dir / (".current-" + secrets.token_hex(8))
             os.symlink(str(Path("generations") / generation.name), temporary)
             os.replace(temporary, self.current_link)
             self._fsync_dir(self.identity_dir)
-            if self.on_identity_rotated is not None:
-                # The old serial is already revoked. A reload failure must be
-                # recovered by restarting/reloading with the new durable pair.
-                self.on_identity_rotated(str(self.certificate_path), str(self.private_key_path))
+            self._retry_pending_reload()
             return RenewalAgentStatus.RENEWED
         finally:
             self._lock.release()
@@ -198,6 +202,15 @@ class NodeCertificateRenewalAgent:
                     on_error(exc)
                 delay = backoff
             stop_event.wait(max(.1, min(float(max_backoff_seconds), delay)))
+
+    def _retry_pending_reload(self):
+        if not self.reload_marker.exists() or self.on_identity_rotated is None:
+            return
+        self.on_identity_rotated(
+            str(self.certificate_path), str(self.private_key_path)
+        )
+        self.reload_marker.unlink()
+        self._fsync_dir(self.identity_dir)
 
     def _validate_replacement(self, certificate_pem: bytes, csr_pem: bytes, old_cert: x509.Certificate):
         try:
