@@ -29,9 +29,18 @@ survive workload replacement and control-plane restarts.
 - Snapshots and backups have independent retention limits. Defaults are 20
   snapshots and 100 backups per volume.
 - The provider reserves declared capacity during admission and checks actual
-  usage when attaching and snapshotting. A plain directory does **not** enforce
-  a hard per-volume write quota. Do not treat `capacity_bytes` as a kernel
-  quota or a guarantee that a workload cannot fill the host filesystem.
+  usage when attaching and snapshotting. Admission-only directories do **not**
+  enforce a hard per-volume write or inode quota. Do not treat
+  `capacity_bytes` as a kernel quota unless a supported kernel quota backend
+  is configured and its reported hard limit is verified.
+- On Linux, `XFSProjectQuotaBackend` can enforce both hard block and inode
+  limits on an XFS mount with project quotas enabled (`prjquota` or
+  `pquota`). It assigns a unique project ID per volume, verifies the reported
+  hard limits, and rolls back partial setup. An optional `inode_limit` is
+  accepted only when this backend is active; otherwise provisioning fails
+  closed. Existing admission-only volumes are not silently upgraded when the
+  quota backend is enabled: they remain inaccessible until migrated through an
+  explicit, verified procedure.
 - The current filesystem provider does not encrypt volume contents or backup
   archives. Protect the node's storage filesystem with OS-level disk encryption
   and restrict access to the provider root. Encrypted remote backup storage is
@@ -51,7 +60,8 @@ Content-Type: application/json
 {
   "scope": "project-a",
   "volume_id": "database",
-  "capacity_bytes": 10737418240
+  "capacity_bytes": 10737418240,
+  "inode_limit": 200000
 }
 ```
 
@@ -215,3 +225,18 @@ Other work still required before treating storage as production-grade:
 The current implementation provides durable local volumes and a tested,
 integrity-checked portable restore path. It does not claim replicated or
 high-availability block storage.
+
+## Kernel quota deployment notes
+
+The XFS backend is opt-in and Linux-specific. Format and mount a dedicated XFS
+filesystem with project quota support, ensure `xfs_quota` and `findmnt` are
+installed, and configure the storage root on that mount. For example, a mount
+entry may use `prjquota` in its options. Run the service with the privileges
+required to assign XFS project IDs and limits. Do not enable the backend on
+ext4, btrfs, overlay filesystems, or a mount where quota accounting/enforcement
+is off; preflight rejects those configurations. The hard block quota is rounded
+down to whole KiB so enforcement never exceeds the requested byte limit.
+The inode quota is a separate hard count and is reported as
+`inode_quota_enforced` in volume records. Without this backend, leave
+`inode_limit` unset; admission checks alone are not a kernel enforcement
+boundary.

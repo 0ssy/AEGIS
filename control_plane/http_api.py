@@ -402,10 +402,17 @@ class AegisHTTPAPI:
                             return
                         if method == "POST":
                             payload = self._body()
-                            if set(payload) != {"scope", "volume_id", "capacity_bytes"}:
-                                raise APIError(400, "volume creation requires exactly scope, volume_id, and capacity_bytes")
+                            allowed = {"scope", "volume_id", "capacity_bytes", "inode_limit"}
+                            required = {"scope", "volume_id", "capacity_bytes"}
+                            if not required.issubset(payload) or not set(payload).issubset(allowed):
+                                raise APIError(400, "volume creation requires scope, volume_id, capacity_bytes, and optional inode_limit")
+                            provision_options = (
+                                {"inode_limit": payload["inode_limit"]}
+                                if "inode_limit" in payload else {}
+                            )
                             volume = api.volume_provider.provision(
-                                payload["scope"], payload["volume_id"], payload["capacity_bytes"]
+                                payload["scope"], payload["volume_id"],
+                                payload["capacity_bytes"], **provision_options
                             )
                             self._send(201, {"volume": _storage_value(volume)})
                             return

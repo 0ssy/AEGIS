@@ -131,8 +131,27 @@ class XFSProjectQuotaBackend:
             self.xfs_quota_executable, "-x", "-c", command, str(mountpoint)
         ])
 
-    def apply(self, path: Path, project_id: int, capacity_bytes: int) -> None:
+    @classmethod
+    def _validate_inode_limit(cls, inode_limit: Optional[int]) -> Optional[int]:
+        if inode_limit is None:
+            return None
+        if (
+            not isinstance(inode_limit, int) or isinstance(inode_limit, bool)
+            or not 1 <= inode_limit <= cls.MAX_PROJECT_ID
+        ):
+            raise ValueError("inode_limit must be a positive 31-bit integer")
+        return inode_limit
+
+    def apply(
+        self,
+        path: Path,
+        project_id: int,
+        capacity_bytes: int,
+        *,
+        inode_limit: Optional[int] = None,
+    ) -> None:
         limit_kib = self._validate_project(project_id, capacity_bytes)
+        inode_limit = self._validate_inode_limit(inode_limit)
         project_path = self._resolve_project_path(Path(path), strict=True)
         try:
             self._project_command(project_path, project_id, "-s")
@@ -141,8 +160,17 @@ class XFSProjectQuotaBackend:
                 f"limit -p bhard={limit_kib}k {project_id}",
                 str(self._require_mount()),
             ])
-            if not self.verify(project_path, project_id, capacity_bytes):
-                raise XFSQuotaError("XFS did not report the requested hard project quota")
+            if inode_limit is not None:
+                self._run([
+                    self.xfs_quota_executable, "-x", "-c",
+                    f"limit -p ihard={inode_limit} {project_id}",
+                    str(self._require_mount()),
+                ])
+            if not self.verify(
+                project_path, project_id, capacity_bytes,
+                inode_limit=inode_limit,
+            ):
+                raise XFSQuotaError("XFS did not report the requested hard project quotas")
         except Exception:
             # A partial setup must not leave an untracked project ID or quota.
             try:
@@ -153,28 +181,44 @@ class XFSProjectQuotaBackend:
                 ) from cleanup_error
             raise
 
-    def verify(self, path: Path, project_id: int, capacity_bytes: int) -> bool:
-        limit_kib = self._validate_project(project_id, capacity_bytes)
-        path_check = self._project_command(Path(path), project_id, "-c")
-        if path_check.stdout.strip():
-            return False
+    def _reported_hard_limit(self, project_id: int, *, inode: bool) -> Optional[int]:
+        command = "report -p -i -n" if inode else "report -p -n"
         report = self._run([
-            self.xfs_quota_executable, "-x", "-c", "report -p -n",
+            self.xfs_quota_executable, "-x", "-c", command,
             str(self._require_mount()),
         ])
         for line in report.stdout.splitlines():
             fields = line.split()
             if len(fields) < 4:
                 continue
-            project_field = fields[0].lstrip("#")
-            if project_field != str(project_id):
+            if fields[0].lstrip("#") != str(project_id):
                 continue
             try:
-                hard_limit_kib = int(fields[3])
+                return int(fields[3])
             except ValueError:
-                return False
-            return hard_limit_kib == limit_kib
-        return False
+                return None
+        return None
+
+    def verify(
+        self,
+        path: Path,
+        project_id: int,
+        capacity_bytes: int,
+        *,
+        inode_limit: Optional[int] = None,
+    ) -> bool:
+        limit_kib = self._validate_project(project_id, capacity_bytes)
+        inode_limit = self._validate_inode_limit(inode_limit)
+        path_check = self._project_command(Path(path), project_id, "-c")
+        if path_check.stdout.strip():
+            return False
+        if self._reported_hard_limit(project_id, inode=False) != limit_kib:
+            return False
+        if inode_limit is not None and self._reported_hard_limit(
+            project_id, inode=True
+        ) != inode_limit:
+            return False
+        return True
 
     def remove(self, path: Path, project_id: int) -> None:
         mountpoint = self._require_mount()
@@ -184,4 +228,8 @@ class XFSProjectQuotaBackend:
         self._run([
             self.xfs_quota_executable, "-x", "-c",
             f"limit -p bhard=0 {project_id}", str(mountpoint),
+        ])
+        self._run([
+            self.xfs_quota_executable, "-x", "-c",
+            f"limit -p ihard=0 {project_id}", str(mountpoint),
         ])

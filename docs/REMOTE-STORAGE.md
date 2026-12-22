@@ -30,7 +30,7 @@ Content-Type: application/json
 Supported action payloads:
 
 ```json
-{"action":"provision","scope":"project-a","volume_id":"database","capacity_bytes":1073741824}
+{"action":"provision","scope":"project-a","volume_id":"database","capacity_bytes":1073741824,"inode_limit":200000}
 {"action":"inspect","scope":"project-a","volume_id":"database"}
 {"action":"delete","scope":"project-a","volume_id":"database"}
 {"action":"snapshot","scope":"project-a","volume_id":"database"}
@@ -138,3 +138,10 @@ including authenticated backup export/import and controller-mediated backup
 replication between trusted nodes. It does not continuously replicate live
 volume contents, provide application-consistent online snapshots, or
 automatically fail over workloads.
+
+An optional `inode_limit` on the `provision` action requests a kernel hard
+inode quota. The node accepts it only when its local provider is configured
+with a quota backend capable of enforcement; otherwise the command fails
+rather than treating an admission-only estimate as a quota. The node's
+acknowledgement reports `inode_limit` and `inode_quota_enforced` so the
+controller can distinguish a configured limit from a verified one.

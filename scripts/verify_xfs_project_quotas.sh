@@ -76,6 +76,36 @@ try:
         f"observed {current.used_bytes} bytes before EDQUOT."
     )
     provider.delete("acceptance", "hard-limit")
+
+    inode_volume = provider.provision(
+        "acceptance", "inode-limit", 1024 * 1024, inode_limit=64
+    )
+    assert inode_volume.quota_enforced is True
+    assert inode_volume.inode_quota_enforced is True
+    assert inode_volume.inode_limit == 64
+    inode_denied = False
+    for index in range(256):
+        try:
+            (Path(inode_volume.path) / f"inode-{index:04d}.dat").touch(
+                exist_ok=False
+            )
+        except OSError as exc:
+            if exc.errno != errno.EDQUOT:
+                raise
+            inode_denied = True
+            break
+    if not inode_denied:
+        raise SystemExit(
+            "FAIL: XFS did not return EDQUOT after the 64-inode volume limit"
+        )
+    verified = provider.get_volume("acceptance", "inode-limit")
+    if verified.inode_limit != 64 or not verified.inode_quota_enforced:
+        raise SystemExit("FAIL: inode quota metadata is not verified on read")
+    print(
+        "PASS: XFS kernel enforced the 64-inode project quota; "
+        f"created {index} files before EDQUOT."
+    )
+    provider.delete("acceptance", "inode-limit")
 finally:
     provider.close()
 PY

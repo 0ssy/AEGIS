@@ -1132,8 +1132,13 @@ class NodeAgent:
             raise RuntimeExecutionError("node persistent volume provider is unavailable")
         action = payload["action"]
         if action == "provision":
+            provision_options = (
+                {"inode_limit": payload["inode_limit"]}
+                if "inode_limit" in payload else {}
+            )
             record = provider.provision(
-                payload["scope"], payload["volume_id"], payload["capacity_bytes"]
+                payload["scope"], payload["volume_id"],
+                payload["capacity_bytes"], **provision_options
             )
             return {"volume": self._storage_record(record)}
         if action == "inspect":

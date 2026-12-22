@@ -64,6 +64,8 @@ class VolumeRecord:
     used_bytes: int
     quota_enforced: bool = False
     at_rest_encryption_enforced: bool = False
+    inode_limit: Optional[int] = None
+    inode_quota_enforced: bool = False
 
 
 @dataclass(frozen=True)
@@ -270,6 +272,8 @@ class LocalFilesystemVolumeProvider:
         }
         if "project_id" not in volume_columns:
             self.connection.execute("ALTER TABLE volumes ADD COLUMN project_id INTEGER")
+        if "inode_limit" not in volume_columns:
+            self.connection.execute("ALTER TABLE volumes ADD COLUMN inode_limit INTEGER")
         if "at_rest_encryption_enforced" not in volume_columns:
             self.connection.execute(
                 "ALTER TABLE volumes ADD COLUMN at_rest_encryption_enforced "
@@ -404,7 +408,10 @@ class LocalFilesystemVolumeProvider:
                 total += info.st_size
         return total
 
-    def provision(self, scope: str, volume_id: str, capacity_bytes: int) -> VolumeRecord:
+    def provision(
+        self, scope: str, volume_id: str, capacity_bytes: int,
+        *, inode_limit: Optional[int] = None,
+    ) -> VolumeRecord:
         scope = self._scope(scope)
         volume_id = self._component(volume_id, "volume_id")
         if (
@@ -414,6 +421,14 @@ class LocalFilesystemVolumeProvider:
             raise ValueError("capacity_bytes must be between 1 byte and 1 TiB")
         if self.quota_backend is not None and capacity_bytes < 1024:
             raise ValueError("hard XFS quotas require capacity_bytes of at least 1024")
+        if inode_limit is not None:
+            if (
+                not isinstance(inode_limit, int) or isinstance(inode_limit, bool)
+                or not 1 <= inode_limit <= 2_147_483_647
+            ):
+                raise ValueError("inode_limit must be a positive 31-bit integer")
+            if self.quota_backend is None:
+                raise ValueError("inode_limit requires a kernel-enforcing quota backend")
         with self._lock:
             self._ensure_open()
             path = self._volume_path(scope, volume_id)
@@ -446,21 +461,32 @@ class LocalFilesystemVolumeProvider:
                 path.mkdir(mode=0o700)
                 self._fsync_directory(path.parent)
                 if self.quota_backend is not None:
-                    self.quota_backend.apply(path, project_id, capacity_bytes)
+                    if inode_limit is None:
+                        self.quota_backend.apply(path, project_id, capacity_bytes)
+                        verified = self.quota_backend.verify(
+                            path, project_id, capacity_bytes
+                        )
+                    else:
+                        self.quota_backend.apply(
+                            path, project_id, capacity_bytes, inode_limit=inode_limit
+                        )
+                        verified = self.quota_backend.verify(
+                            path, project_id, capacity_bytes, inode_limit=inode_limit
+                        )
                     quota_applied = True
-                    if not self.quota_backend.verify(path, project_id, capacity_bytes):
+                    if not verified:
                         raise StorageError("hard filesystem quota could not be verified")
                 self.connection.execute(
                     """
                     INSERT INTO volumes(
                         scope,volume_id,node_id,path,capacity_bytes,created_at,project_id,
-                        at_rest_encryption_enforced
-                    ) VALUES(?,?,?,?,?,?,?,?)
+                        at_rest_encryption_enforced,inode_limit
+                    ) VALUES(?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         scope, volume_id, self.node_id, str(path),
                         capacity_bytes, self._now(), project_id,
-                        int(self.at_rest_encryption_enforced),
+                        int(self.at_rest_encryption_enforced), inode_limit,
                     ),
                 )
                 self.connection.execute("COMMIT")
@@ -499,9 +525,17 @@ class LocalFilesystemVolumeProvider:
             project_id = row["project_id"]
             if project_id is None:
                 raise StorageError("volume has no kernel-enforced quota; refusing access")
-            if not self.quota_backend.verify(
-                path, int(project_id), int(row["capacity_bytes"])
-            ):
+            inode_limit = row["inode_limit"]
+            if inode_limit is None:
+                verified = self.quota_backend.verify(
+                    path, int(project_id), int(row["capacity_bytes"])
+                )
+            else:
+                verified = self.quota_backend.verify(
+                    path, int(project_id), int(row["capacity_bytes"]),
+                    inode_limit=int(inode_limit),
+                )
+            if not verified:
                 raise StorageError("kernel-enforced volume quota is missing or incorrect")
         return row
 
@@ -523,6 +557,8 @@ class LocalFilesystemVolumeProvider:
                 int(attachment["generation"]) if attachment and attachment["generation"] is not None else None,
                 used, row["project_id"] is not None,
                 bool(row["at_rest_encryption_enforced"]),
+                int(row["inode_limit"]) if row["inode_limit"] is not None else None,
+                row["project_id"] is not None and row["inode_limit"] is not None,
             )
 
     def list_volumes(self, scope: str) -> tuple[VolumeRecord, ...]:
