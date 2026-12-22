@@ -149,7 +149,7 @@ class TestDockerImageGarbageCollectionAdapter(unittest.TestCase):
             runner=lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "", ""),
         )
         with self.assertRaisesRegex(ValueError, "only validated"):
-            adapter.remove_managed_image_tag("external:tag")
+            adapter.remove_managed_image_tag("external:tag", expected_image_id=IMAGE_A)
 
 
 if __name__ == "__main__":
