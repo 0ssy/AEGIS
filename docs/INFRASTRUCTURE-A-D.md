@@ -51,21 +51,15 @@ developer workflows are deliberately outside this effort.
   one-time bootstrap tokens, certificate issuance, revocation records, signed
   CRLs, bootstrap-token certificate rotation, and optional mTLS peer
   identity/CRL enforcement.
-- An authenticated renewal primitive and a separate mTLS renewal HTTP
-  transport issue a replacement node certificate only when the caller
-  presents the certificate actually authenticated by the TLS handshake. The
-  server validates identity, validity and revocation, validates the replacement
-  CSR, issues the new certificate, and then revokes the prior serial. The
-  gateway supervises the mTLS listener separately from bootstrap enrollment.
-  The node client verifies the returned CA pin, signature, identity, validity
-  and CSR public key. Automatic node-side scheduling, atomic key/certificate
-  installation, and coordinated live TLS/CRL context reload remain open.
-- Authenticated node certificate renewal without a second bootstrap token;
-  the renewal service verifies the current mTLS peer identity, validates the
-  replacement CSR, then revokes the previous serial. This is a PKI primitive;
-  automated expiry scheduling, transport endpoint wiring, and coordinated
-  TLS/CRL reload remain release gates. See [authenticated certificate
-  renewal](PKI-CERTIFICATE-RENEWAL.md).
+- Authenticated node certificate renewal over a dedicated mTLS HTTP
+  transport (PR #77). The server derives node identity from the TLS handshake,
+  validates the current certificate and live revocation state, validates the
+  replacement CSR, issues the new certificate, and then revokes the prior
+  serial. The client verifies the returned CA pin, certificate signature,
+  identity, validity, and CSR public key. The real local mTLS integration test
+  covers successful renewal and rejection of old-certificate replay. See
+  [PKI certificate renewal](PKI-CERTIFICATE-RENEWAL.md). Exact-head CI passed
+  all 633 tests.
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
@@ -337,4 +331,9 @@ Docker-daemon acceptance remains a separate operator validation.
   kernel acceptance gate.
   PR #69 adds node-side readiness-gated generation promotion; exact-head commit
   `35212c6` passed all 566 tests, including failure-injection coverage for
-  unhealthy, timed-out, and missing-healthcheck candidates.
+  unhealthy, timed-out, and missing-healthcheck candidates. PR #74 adds
+  AES-256-GCM snapshot archive encryption and journaled snapshot-key rotation
+  (616 tests). PR #75 adds fail-closed LUKS live-volume encryption verification
+  and enforcement (627 tests). PR #76 adds authenticated certificate renewal
+  without a second bootstrap token (632 tests). PR #77 adds the mTLS renewal
+  HTTP transport and real client/server integration coverage (633 tests).
