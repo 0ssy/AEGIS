@@ -28,6 +28,7 @@ from .remote_agent_transport import NodeHeartbeat
 from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
+from .storage import LocalFilesystemVolumeProvider
 
 
 class LocalRuntimeError(RuntimeError):
@@ -50,6 +51,7 @@ class LocalControlPlaneRuntime:
         builder: Any = None,
         workload_runtime: Any = None,
         overlay_network_provider: Any = None,
+        volume_provider: Any = None,
         resource_monitor: Any = None,
         controller_id: Optional[str] = None,
         reconciliation_interval_seconds: float = 5.0,
@@ -74,6 +76,16 @@ class LocalControlPlaneRuntime:
         self.controller_id = f"{controller_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._owns_volume_provider = volume_provider is None
+        self.volume_provider = (
+            volume_provider
+            if volume_provider is not None
+            else LocalFilesystemVolumeProvider(
+                root_dir=str(self.data_dir / "storage"),
+                node_id=node_id,
+                clock=clock,
+            )
+        )
         self.resource_monitor = resource_monitor or HostResourceMonitor(
             disk_path=str(self.data_dir)
         )
@@ -100,6 +112,7 @@ class LocalControlPlaneRuntime:
             executable=oci_executable,
             secret_tmp_dir=self.secret_tmp_dir,
             overlay_network_provider=overlay_network_provider,
+            volume_provider=self.volume_provider,
         )
         self.overlay_network_provider = overlay_network_provider or getattr(
             self.workload_runtime, "overlay_network_provider", None
@@ -227,6 +240,7 @@ class LocalControlPlaneRuntime:
             artifact_exporter=getattr(self.builder, "export_artifact", None),
             artifact_distributor=self._distribute_remote_artifact,
             overlay_network_provider=self.overlay_network_provider,
+            volume_provider=self.volume_provider,
             artifact_distribution_available=lambda: self.remote_gateway is not None,
         )
         self.api = AegisHTTPAPI(
@@ -234,6 +248,7 @@ class LocalControlPlaneRuntime:
             deployment_service=self.deployment_service,
             bearer_token=api_token,
             secret_store=self.secret_store,
+            volume_provider=self.volume_provider,
             host="127.0.0.1",
             port=api_port,
         )
@@ -406,6 +421,8 @@ class LocalControlPlaneRuntime:
             if self.remote_gateway is not None:
                 self.remote_gateway.close()
             self.inbox.close()
+            if self._owns_volume_provider:
+                self.volume_provider.close()
             if self.secret_store is not None:
                 self.secret_store.close()
             self.scheduler.close()
