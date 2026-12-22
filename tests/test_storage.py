@@ -248,7 +248,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
                 self.provider.create_snapshot("project-a", "data", "interrupted")
         self.assertEqual(self.provider.list_snapshots("project-a", "data"), ())
         self.assertEqual(list(self.provider.snapshots_dir.glob("*.tar")), [])
-        self.assertEqual(list(self.provider.snapshots_dir.glob(".snapshot-*.tmp")), ())
+        self.assertEqual(list(self.provider.snapshots_dir.glob(".snapshot-*.tmp")), [])
 
     def test_snapshot_can_be_deleted_without_deleting_volume(self):
         self.create_volume()
@@ -361,7 +361,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
                 self.provider.create_backup(snapshot.snapshot_id, "interrupted-backup")
         self.assertEqual(self.provider.list_backups("project-a", "data"), ())
         self.assertEqual(list(self.provider.backups_dir.glob("*.tar")), [])
-        self.assertEqual(list(self.provider.backups_dir.glob(".backup-*.tmp")), ())
+        self.assertEqual(list(self.provider.backups_dir.glob(".backup-*.tmp")), [])
 
     def test_backup_retention_keeps_only_configured_count(self):
         provider = LocalFilesystemVolumeProvider(
