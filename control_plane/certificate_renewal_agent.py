@@ -168,7 +168,9 @@ class NodeCertificateRenewalAgent:
             # Persist reload intent before publishing the new generation. If
             # the process crashes at any point, a restarted agent can retry the
             # callback against whichever generation is currently active.
-            self._write_file(self.reload_marker, generation.name.encode("ascii"))
+            marker_temp = self.identity_dir / (".reload-required-" + secrets.token_hex(8))
+            self._write_file(marker_temp, generation.name.encode("ascii"))
+            os.replace(marker_temp, self.reload_marker)
             self._fsync_dir(self.identity_dir)
             temporary = self.identity_dir / (".current-" + secrets.token_hex(8))
             os.symlink(str(Path("generations") / generation.name), temporary)
