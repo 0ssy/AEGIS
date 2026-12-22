@@ -675,7 +675,9 @@ class TestNodeAgentLeaseFencing(unittest.TestCase):
             on_error=lambda component, exc: reports.append((component, str(exc))),
         )
         service.tick()
+        service.tick()
         agent.run_once.assert_not_called()
+        self.assertEqual(service.fence_action.call_count, 2)
         self.assertIn(("lease-fence", "docker stop failed"), reports)
         self.assertTrue(service._fenced)
         self.assertFalse(service._fence_confirmed)
