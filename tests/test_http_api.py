@@ -70,10 +70,12 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.secret_store.close()
         self.repository.close()
 
-    def request(self,path,*,method="GET",body=None,token=TOKEN):
+    def request(self,path,*,method="GET",body=None,token=TOKEN,idempotency_key=None):
         headers={}
         if token is not None:
             headers["Authorization"]="Bearer "+token
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
         data=None
         if body is not None:
             data=json.dumps(body).encode()
@@ -204,11 +206,25 @@ class TestAegisHTTPAPI(unittest.TestCase):
             "volume_id": "database", "capacity_bytes": 8192,
         }
         status, body = self.request(
-            "/v1/nodes/node-b/storage", method="POST", body=payload
+            "/v1/nodes/node-b/storage", method="POST", body=payload,
+            idempotency_key="create-database-1",
         )
         self.assertEqual(status, 202)
         self.assertEqual(body["command"]["command_id"], "command-remote-1")
         self.assertEqual(calls, [("node-b", payload)])
+
+    def test_remote_storage_endpoint_requires_idempotency_key(self):
+        self.api.remote_gateway = SimpleNamespace(
+            manage_remote_storage=lambda *args, **kwargs: self.fail(
+                "gateway must not be called without an idempotency key"
+            )
+        )
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST",
+            body={"action": "list_volumes", "scope": "project-a"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Idempotency-Key", body["error"])
 
     def test_remote_storage_command_status_reports_pending_outbox_state(self):
         self.repository.outbox_records = lambda scope: ({
