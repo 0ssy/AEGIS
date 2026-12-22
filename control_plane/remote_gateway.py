@@ -14,7 +14,7 @@ from .agent_commands import AgentCommand, AgentOperation
 from .outbox import OutboxDispatcher
 
 from .artifact_transfer import NodeArtifactHTTPClient
-from .backup_transfer import NodeBackupHTTPClient
+from .backup_transfer import BackupTransferError, NodeBackupHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
@@ -456,6 +456,10 @@ class RemoteTransportGateway:
             source_receipt = self.export_remote_backup(
                 source_node_id, backup_id, scope, str(archive)
             )
+            if not source_receipt.encryption_key_id:
+                raise BackupTransferError(
+                    "remote-to-remote backup replication requires an encrypted source archive"
+                )
             destination_client = self._backup_client_for(destination_node_id)
             return destination_client.push(
                 destination_node_id,
