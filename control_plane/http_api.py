@@ -45,6 +45,15 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def _storage_value(value: Any) -> Any:
+    """Serialize storage records without disclosing host filesystem paths."""
+    result = _json_value(value)
+    if isinstance(result, dict):
+        result.pop("path", None)
+        result.pop("archive_path", None)
+    return result
+
+
 def _redact_spec(spec_value: Mapping[str, Any]) -> dict[str, Any]:
     spec = dict(spec_value)
     config = spec.get("config")
@@ -203,7 +212,7 @@ class AegisHTTPAPI:
                             if len(scopes) != 1 or not scopes[0]:
                                 raise APIError(400, "exactly one scope query parameter is required")
                             volumes = api.volume_provider.list_volumes(scopes[0])
-                            self._send(200, {"volumes": [_json_value(item) for item in volumes]})
+                            self._send(200, {"volumes": [_storage_value(item) for item in volumes]})
                             return
                         if method == "POST":
                             payload = self._body()
@@ -212,7 +221,7 @@ class AegisHTTPAPI:
                             volume = api.volume_provider.provision(
                                 payload["scope"], payload["volume_id"], payload["capacity_bytes"]
                             )
-                            self._send(201, {"volume": _json_value(volume)})
+                            self._send(201, {"volume": _storage_value(volume)})
                             return
 
                     if path.startswith("/v1/volumes/"):
@@ -229,7 +238,7 @@ class AegisHTTPAPI:
                             snapshot = api.volume_provider.create_snapshot(
                                 payload["scope"], volume_id, payload.get("snapshot_id")
                             )
-                            self._send(201, {"snapshot": _json_value(snapshot)})
+                            self._send(201, {"snapshot": _storage_value(snapshot)})
                             return
                         if suffix and "/" not in suffix and method in {"GET", "DELETE"}:
                             volume_id = unquote(suffix)
@@ -258,7 +267,7 @@ class AegisHTTPAPI:
                         snapshots = api.volume_provider.list_snapshots(
                             scopes[0], volume_ids[0] if volume_ids else None
                         )
-                        self._send(200, {"snapshots": [_json_value(item) for item in snapshots]})
+                        self._send(200, {"snapshots": [_storage_value(item) for item in snapshots]})
                         return
 
                     if path.startswith("/v1/snapshots/"):
@@ -288,7 +297,7 @@ class AegisHTTPAPI:
                             backup = api.volume_provider.create_backup(
                                 snapshot_id, payload.get("backup_id")
                             )
-                            self._send(201, {"backup": _json_value(backup)})
+                            self._send(201, {"backup": _storage_value(backup)})
                             return
                         if suffix and "/" not in suffix and method == "DELETE":
                             snapshot_id = unquote(suffix)
@@ -309,7 +318,7 @@ class AegisHTTPAPI:
                         backups = api.volume_provider.list_backups(
                             scopes[0], volume_ids[0] if volume_ids else None
                         )
-                        self._send(200, {"backups": [_json_value(item) for item in backups]})
+                        self._send(200, {"backups": [_storage_value(item) for item in backups]})
                         return
 
                     if path == "/v1/backups/import" and method == "POST":
