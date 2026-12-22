@@ -15,8 +15,13 @@ heartbeat paths. It reports:
 - `disk_total_gb` and `disk_available_gb`: filesystem capacity for the
   configured node data path.
 - `observed_at`: timezone-aware UTC timestamp.
+- `workloads`: optional per-container counters for AEGIS-owned running OCI
+  containers: scope/workload/generation identity, CPU percent, memory used and
+  limit, PIDs, and block read/write bytes.
 
-Unsupported measurements are `null`, never fabricated as zero. The heartbeat
+Unsupported measurements are `null`, never fabricated as zero. If Docker
+container sampling fails, the host sample is still sent and `workloads` is
+reported as `null`; the node error callback records the sampling failure. The heartbeat
 health object is covered by the existing HMAC signature and is persisted by
 the control plane. The fleet stores the latest accepted sample in the node
 record metadata under `resource_usage`.
@@ -45,12 +50,16 @@ filesystem-wide and is not a per-workload quota.
 
 ## Current limitations
 
-- Per-container CPU, memory, block I/O, and process metrics are not yet
-  collected or attributed to individual workloads.
-- Disk capacity is observed but not reserved per workload.
+- Per-container CPU, memory, block I/O, and process metrics are collected for
+  observability but are not yet used for predictive placement or automated
+  throttling.
+- Disk capacity is observed at host/filesystem level, not attributed to each
+  container or reserved per workload.
 - Ephemeral storage quotas and bounded artifact/build cache eviction remain
   outstanding.
 - Scheduler decisions do not yet forecast future demand or migrate workloads.
+- GPU/accelerator metrics, per-container disk usage, and cgroup-level throttling
+  telemetry remain outstanding.
 - The monitor does not require psutil, a paid agent, or a cloud telemetry API.
 
 ## Validation
