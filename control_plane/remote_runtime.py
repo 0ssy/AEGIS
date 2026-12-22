@@ -1,0 +1,268 @@
+"""Standalone mTLS node-agent runtime for remote AEGIS execution nodes.
+
+This composes the existing authenticated command receiver, durable inbox,
+fenced execution agent, acknowledgement client, heartbeat client, and OCI
+runtime into one supervisor-neutral node process.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import os
+import threading
+from typing import Any, Callable, Optional
+
+from .agent_commands import AgentCommandInbox
+from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
+from .remote_agent_transport import (
+    ControlPlaneAcknowledgementHTTPServer,
+    NodeAcknowledgementHTTPClient,
+    NodeCommandHTTPServer,
+    NodeCommandReceiver,
+    NodeHeartbeatHTTPClient,
+    SQLiteControllerFenceStore,
+    SQLiteSequenceStore,
+)
+from .secure_transport import (
+    AgentCredential,
+    InMemoryCredentialProvider,
+    SQLiteReplayGuard,
+)
+
+
+class RemoteNodeRuntimeError(RuntimeError):
+    """A remote AEGIS node runtime cannot be started or stopped safely."""
+
+
+class RemoteNodeAgentRuntime:
+    """Compose a remote node's secure command endpoint and local executor.
+
+    The controller HMAC credential authenticates inbound commands. The node
+    credential signs outbound heartbeat and terminal-acknowledgement traffic.
+    Mutual TLS independently authenticates both transport peers.
+    """
+
+    def __init__(
+        self,
+        *,
+        node_id: str,
+        data_dir: str,
+        controller_id: str,
+        controller_key_id: str,
+        controller_secret: bytes,
+        node_key_id: str,
+        node_secret: bytes,
+        control_plane_url: str,
+        control_plane_ca: str,
+        node_client_cert: str,
+        node_client_key: str,
+        node_server_cert: str,
+        node_server_key: str,
+        controller_client_ca: str,
+        listen_host: str = "0.0.0.0",
+        listen_port: int = 9443,
+        oci_executable: str = "docker",
+        poll_interval_seconds: float = 2.0,
+        heartbeat_interval_seconds: float = 15.0,
+        capabilities: tuple[str, ...] = ("oci",),
+        workload_runtime: Any = None,
+        on_error: Optional[Callable[[str, Exception], None]] = None,
+    ):
+        required = {
+            "node_id": node_id,
+            "controller_id": controller_id,
+            "controller_key_id": controller_key_id,
+            "node_key_id": node_key_id,
+            "control_plane_url": control_plane_url,
+            "control_plane_ca": control_plane_ca,
+            "node_client_cert": node_client_cert,
+            "node_client_key": node_client_key,
+            "node_server_cert": node_server_cert,
+            "node_server_key": node_server_key,
+            "controller_client_ca": controller_client_ca,
+            "listen_host": listen_host,
+        }
+        if any(not isinstance(value, str) or not value.strip() for value in required.values()):
+            raise ValueError("all remote-node identity, endpoint, and certificate fields are required")
+        if not isinstance(controller_secret, bytes) or not controller_secret:
+            raise ValueError("controller_secret must be non-empty bytes")
+        if not isinstance(node_secret, bytes) or not node_secret:
+            raise ValueError("node_secret must be non-empty bytes")
+        if not isinstance(listen_port, int) or isinstance(listen_port, bool) or not 0 <= listen_port <= 65535:
+            raise ValueError("listen_port must be between 0 and 65535")
+        if not isinstance(capabilities, tuple) or any(
+            not isinstance(item, str) or not item.strip() for item in capabilities
+        ):
+            raise ValueError("capabilities must be a tuple of non-empty strings")
+        if on_error is not None and not callable(on_error):
+            raise ValueError("on_error must be callable")
+
+        self.node_id = node_id
+        self.data_dir = Path(data_dir).expanduser().resolve()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.data_dir, 0o700)
+        except OSError:
+            pass
+
+        self.inbox = AgentCommandInbox(
+            str(self.data_dir / "command-inbox.sqlite"),
+            local_node_id=node_id,
+        )
+        self.fence_store = SQLiteControllerFenceStore(
+            str(self.data_dir / "controller-fence.sqlite")
+        )
+        self.command_replay_guard = SQLiteReplayGuard(
+            str(self.data_dir / "command-replay.sqlite")
+        )
+        self.credentials = InMemoryCredentialProvider()
+        self.credentials.put(
+            AgentCredential(controller_id, controller_key_id, controller_secret)
+        )
+        self.command_receiver = NodeCommandReceiver(
+            node_id=node_id,
+            inbox=self.inbox,
+            credentials=self.credentials,
+            fence_store=self.fence_store,
+            replay_guard=self.command_replay_guard,
+        )
+        self.command_server = NodeCommandHTTPServer(
+            self.command_receiver,
+            host=listen_host,
+            port=listen_port,
+            server_cert=node_server_cert,
+            server_key=node_server_key,
+            client_ca=controller_client_ca,
+        )
+
+        self.sequence_store = SQLiteSequenceStore(
+            str(self.data_dir / "outbound-sequences.sqlite")
+        )
+        self.node_credential = AgentCredential(
+            node_id, node_key_id, node_secret
+        )
+        self.acknowledgement_client = NodeAcknowledgementHTTPClient(
+            control_plane_url,
+            server_ca=control_plane_ca,
+            client_cert=node_client_cert,
+            client_key=node_client_key,
+            credential=self.node_credential,
+            sequence_store=self.sequence_store,
+        )
+        self.heartbeat_client = NodeHeartbeatHTTPClient(
+            control_plane_url,
+            server_ca=control_plane_ca,
+            client_cert=node_client_cert,
+            client_key=node_client_key,
+            credential=self.node_credential,
+            sequence_store=self.sequence_store,
+        )
+        self.workload_runtime = workload_runtime or DockerCLIAdapter(
+            executable=oci_executable,
+            secret_tmp_dir=str(self.data_dir / "tmp"),
+        )
+        self.agent = NodeAgent(
+            node_id=node_id,
+            inbox=self.inbox,
+            runtime=self.workload_runtime,
+            current_controller=self.fence_store.current,
+            desired_generation=lambda workload_id: None,
+            acknowledgement_sink=self.acknowledgement_client.send,
+        )
+        self.agent_service = NodeAgentService(
+            agent=self.agent,
+            heartbeat_sink=self.heartbeat_client.send,
+            poll_interval_seconds=poll_interval_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            capabilities=capabilities,
+            health_provider=lambda: {
+                "node_agent": "running",
+                "runtime": "oci",
+            },
+            on_error=on_error,
+        )
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._started = False
+        self._closed = False
+        self._lock = threading.RLock()
+
+    @property
+    def address(self) -> tuple[str, int]:
+        host, port = self.command_server.address[:2]
+        return str(host), int(port)
+
+    def start(self) -> None:
+        with self._lock:
+            if self._closed:
+                raise RemoteNodeRuntimeError("remote node runtime has already been closed")
+            if self._started:
+                return
+            self._threads = [
+                threading.Thread(
+                    target=self.command_server.serve_forever,
+                    name=f"aegis-command-server-{self.node_id}",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self.agent_service.run_forever,
+                    args=(self._stop,),
+                    name=f"aegis-node-agent-{self.node_id}",
+                    daemon=True,
+                ),
+            ]
+            started = []
+            try:
+                for thread in self._threads:
+                    thread.start()
+                    started.append(thread)
+            except Exception:
+                self._stop.set()
+                try:
+                    self.command_server.shutdown()
+                except Exception:
+                    pass
+                for thread in started:
+                    thread.join(timeout=10)
+                raise
+            self._started = True
+
+    def wait(self, stop_event: Optional[threading.Event] = None) -> None:
+        self.start()
+        event = stop_event or self._stop
+        try:
+            while not event.wait(0.5):
+                if self._stop.is_set():
+                    break
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._stop.set()
+            if self._started:
+                self.command_server.shutdown()
+            else:
+                # The HTTP server has bound its socket during construction,
+                # even if its serve loop was never started.
+                self.command_server.server.server_close()
+            for thread in self._threads:
+                thread.join(timeout=15)
+            alive = [thread.name for thread in self._threads if thread.is_alive()]
+            if alive:
+                raise RemoteNodeRuntimeError(
+                    "remote node workers did not stop cleanly: " + ", ".join(alive)
+                )
+            self.command_replay_guard.close()
+            self.sequence_store.close()
+            self.fence_store.close()
+            self.inbox.close()
+            self._closed = True
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
