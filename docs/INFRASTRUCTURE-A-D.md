@@ -51,6 +51,11 @@ developer workflows are deliberately outside this effort.
   signed commands route only to their target node, signed OCI archives import
   on both nodes, and each accepted command executes through that node's
   NodeAgent with controller-fence and scoped desired-generation checks.
+- Full single-node RemoteNodeAgentRuntime lifecycle integration over real
+  mTLS: authenticated heartbeat moves the node ONLINE, signed OCI artifact
+  transfer imports the image, the NodeAgentService executes a scoped command,
+  and the terminal acknowledgement is persisted by the control-plane SQLite
+  repository.
 
 ### Still required
 
@@ -59,10 +64,11 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Full RemoteNodeAgentRuntime lifecycle tests across separate node processes,
-  including heartbeat/acknowledgement delivery, disconnect, restart, reconnect,
-  and stale command delivery. The current two-node integration uses independent
-  HTTP server threads and NodeAgent instances in one test process.
+- Full two-node RemoteNodeAgentRuntime lifecycle tests across separate OS
+  processes, including simultaneous heartbeat/acknowledgement delivery,
+  disconnect, restart, reconnect, and stale command delivery. Current tests
+  cover a complete one-node runtime loop plus two independent remote endpoints
+  and per-node NodeAgent execution within a single test process.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -205,6 +211,7 @@ node-local data without an explicit supported data-movement operation.
   capacity-aware placement, project-isolated local networking, encrypted
   project secrets, and the merged self-hosted PKI foundation. Added end-to-end
   mTLS identity-binding tests, an HTTPS node CSR enrollment endpoint supervised
-  by the remote gateway, and two-node command/artifact/NodeAgent execution
-  integration evidence. Full process-level reconnect/failure validation and
-  A–D remain in progress.
+  by the remote gateway, two-node command/artifact/NodeAgent execution evidence,
+  and a full single-node RemoteNodeAgentRuntime heartbeat/artifact/execute/ack
+  integration test. Multi-process reconnect/failure validation and A–D remain
+  in progress.
