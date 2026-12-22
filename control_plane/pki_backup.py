@@ -6,7 +6,6 @@ Restore is deliberately non-destructive: the destination must not exist.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +20,8 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .pki import NodeCertificateAuthority, PKIError
 
@@ -186,11 +187,11 @@ def restore_ca_backup(
                 certificate = restored._certificate
                 if certificate.subject != certificate.issuer:
                     raise PKIBackupError("restored CA certificate is not self-signed")
-                crl = __import__("cryptography").x509.load_pem_x509_crl(restored.crl_pem)
+                crl = x509.load_pem_x509_crl(restored.crl_pem)
                 certificate.public_key().verify(
                     crl.signature,
                     crl.tbs_certlist_bytes,
-                    __import__("cryptography").hazmat.primitives.asymmetric.ec.ECDSA(
+                    ec.ECDSA(
                         crl.signature_hash_algorithm
                     ),
                 )
