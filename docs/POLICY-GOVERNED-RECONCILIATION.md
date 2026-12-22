@@ -23,7 +23,7 @@ Status: implemented as a local planning and enqueue layer that connects persiste
 - NOT_READY: wait without restarting when a required OCI healthcheck is absent, still starting, or has no healthy result. A readiness wait is not treated as a crash.
 - IN_SYNC: no action.
 
-A changed workload starts as a new generation. A stopped or healthcheck-unhealthy workload can be restarted in place after explicit policy approval. A running workload with a required but not-yet-healthy OCI healthcheck remains in a non-mutating WAIT_READINESS state. This is not yet a complete rollout controller: health verification, traffic shifting, rollback, and old-generation cleanup after successful rollout remain future work.
+A changed workload starts as a new generation. A stopped or healthcheck-unhealthy workload can be restarted in place after explicit policy approval. A running workload with a required but not-yet-healthy OCI healthcheck remains in a non-mutating WAIT_READINESS state. The node runtime now performs a bounded OCI healthcheck wait for a candidate generation, removes failed candidates while preserving the previous generation, and retires older same-node generations only after the candidate reports healthy. This is not yet a complete rollout controller: traffic shifting, operator-visible rollout history, post-promotion health rollback, and volume-aware cross-node rollout remain future work.
 
 ## Idempotency and stale-state protection
 
