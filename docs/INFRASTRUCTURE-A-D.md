@@ -178,7 +178,7 @@ conflicting routes.
 
 ### Current status
 
-<badge>Implemented foundation</badge>
+**Implemented foundation**
 
 The node-local persistent-storage foundation is implemented on the D branch:
 
