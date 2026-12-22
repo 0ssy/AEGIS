@@ -89,7 +89,7 @@ class RemoteStorageCommandTests(unittest.TestCase):
         self.assertEqual(self.generation_calls, [])
         row = self.inbox.get(accepted.command_id)
         self.assertNotIn("/private/node/path", row["ack_detail"])
-        self.assertIn('"quota_enforced":true', row["acknowledgement_detail"])
+        self.assertIn('"quota_enforced":true', row["ack_detail"])
 
     def test_storage_commands_do_not_poison_workload_generation_fences(self):
         self.submit({
