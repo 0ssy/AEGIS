@@ -160,7 +160,7 @@ class NodeCertificateRenewalAgent:
                 client_cert=str(self.certificate_path), client_key=str(self.private_key_path),
                 client_key_password=self.key_passphrase,
             )
-            result = client.renew(self.node_id, csr)
+            result = client.renew(self.node_id, csr, valid_days=self.valid_days)
             if getattr(result, "node_id", None) != self.node_id:
                 raise RenewalAgentError("renewal server returned a different node identity")
             self._validate_replacement(result.certificate_pem, csr, old_cert)
