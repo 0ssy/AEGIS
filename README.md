@@ -24,7 +24,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Persistent node-fleet membership with explicit PENDING/TRUSTED/REVOKED lifecycle, capability declarations, HMAC credential-fingerprint binding, trust-gated heartbeat/acknowledgement ingestion, and stale-node liveness monitoring.
 - Versioned declarative node-agent commands with a durable SQLite inbox, controller fencing, deadlines, idempotency, persisted acknowledgements, and cross-process worker leases with crash recovery.
 - A local and standalone remote node-agent runtime with execution-time controller/generation checks, serialized durable SQLite command inboxes, project-scoped monotonic generation fences, SQLite-backed command claims, and a hardened Docker CLI adapter for immutable OCI images.
-- Local workload networking defaults to isolation; deployments can opt into internal per-project bridge networks with workload aliases and explicit loopback-only host port mappings.
+- Local workload networking defaults to isolation; deployments can opt into per-project internal bridge networks or encrypted Docker Swarm overlays, with workload aliases and explicit ingress host bindings (loopback by default).
 - Scope-aware workload generation checks and OCI container identities: projects may reuse workload IDs without cross-project commands selecting or stopping the wrong container.
 - A bounded local OCI build pipeline with allowed-root context validation, relative Dockerfile enforcement, network-disabled/no-pull builds, immutable image-ID verification, and durable SQLite build records with leased worker claims, crash recovery, attempt limits, and stale-worker fencing.
 - A build-to-deployment service that updates only the target workload in desired state, applies policy-governed reconciliation, and dispatches to local or trusted remote node agents. Remote deployment requires signed streaming OCI artifact transfer and a matching import receipt before desired state changes; progressive rollout and rollback remain outstanding.
@@ -58,7 +58,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Automated certificate renewal, unattended key rotation, online CRL reload, protected CA backup/restore, multi-CA federation, and managed credential lifecycle. The self-hosted PKI and identity-to-message binding foundations exist, but operators still provision certificate files and HMAC credentials.
 - Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
 - Remote/production build workers, remote source contexts, an OCI artifact registry, signed build provenance, SBOM/security scanning, multi-architecture builds, progressive rollout promotion, rollback, and old-generation cleanup. Remote OCI artifact distribution is implemented through authenticated signed streaming transfer; builds still run on the configured local builder.
-- Cross-node overlay networking, cross-node service discovery/DNS, network policy enforcement, controlled egress, ingress gateways, TLS termination, load balancing, and provider-backed networking. Current project bridges are node-local.
+- Real multi-node container connectivity acceptance tests, automated Swarm membership and manager recovery, network-policy enforcement, controlled egress, AEGIS-managed ingress gateways, TLS termination, load balancing, and alternative overlay providers. Project bridges remain node-local; the Docker Swarm overlay adapter and project-local overlay DNS aliases are implemented.
 - AEGIS-managed persistent volumes, volume attach/detach, snapshots, backups, restore, storage replication, and provider-backed storage adapters. Container writable layers are not persistent-volume support.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
 - Complete developer dashboard, public API, SDKs, project/environment workflows, and packaged CLI distribution. A local authenticated API and Python CLI client now exist, but they are not yet a complete developer platform.
@@ -193,7 +193,7 @@ The A–D infrastructure work is still in progress. Current limitations include:
 - Multi-node capacity-aware placement, workload claims, node-loss rescheduling, and reconnect reconciliation.
 - Production PKI enrollment, certificate-to-node identity binding, credential rotation, and revocation distribution.
 - Full compute resource accounting, runtime health supervision, and supported isolation/resource guarantees.
-- Cross-node networking, service discovery, ingress, TLS lifecycle, and network policy.
+- Real multi-node connectivity verification, managed ingress/TLS/load balancing, network policy, controlled egress, and Swarm membership recovery.
 - Persistent volume provisioning, snapshots, backups, restore, and storage recovery.
 - Integrated multi-node failure, security, portability, and recovery validation.
 
