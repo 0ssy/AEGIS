@@ -41,12 +41,12 @@ AEGIS is actively under development. The repository contains working foundations
 - HMAC-signed agent message envelopes, credential expiry/revocation checks, and bounded replay protection. An in-memory replay guard is available for tests; an optional SQLite replay guard persists nonce, message-ID, and monotonic-sequence replay state across restarts. These are protocol-level foundations, not a network server, mutual TLS deployment, or production credential-management system.
 - Deterministic capacity-aware placement for new workloads across trusted ONLINE remote nodes, with capability checks, serialized CPU/memory reservations, and reservation reconstruction from desired state. Automatic node-loss migration remains disabled.
 - SQLite controller epochs, workload leases, fencing, and dispatch records. A file-backed database can persist local coordination state; the default in-memory configuration is for tests and development.
-- A self-hosted ECDSA node/controller certificate authority, identity-bound SPIFFE URI SANs, hashed one-time node bootstrap tokens, short-lived certificate issuance, persistent revocation records, signed CRLs, controlled certificate rotation, and optional mTLS peer-identity/CRL enforcement. Enrollment does not itself approve node trust.
+- A self-hosted ECDSA node/controller certificate authority, identity-bound SPIFFE URI SANs, hashed one-time node bootstrap tokens, HTTPS CSR enrollment transport supervised by the remote gateway, short-lived certificate issuance, persistent revocation records, signed CRLs, controlled certificate rotation, and optional mTLS peer-identity/CRL enforcement. Enrollment does not itself approve node trust; token issuance remains an operator-controlled action.
 - GitHub Actions compilation and unit-test workflow.
 
 ### Not yet implemented as production capabilities
 
-- OS-specific node-agent service packaging and installation, an operator-facing remote enrollment/bootstrap workflow, automated certificate renewal, coordinated CRL reload, node auto-updates, and process-supervisor integration.
+- OS-specific node-agent service packaging and installation, an operator-facing bootstrap-token issuance workflow, automated certificate renewal, coordinated CRL reload, node auto-updates, and process-supervisor integration. The HTTPS CSR exchange is implemented and can be enabled on the remote gateway.
 - Distributed consensus or production multi-host scheduler failover.
 - Automated certificate renewal, unattended key rotation, online CRL reload, protected CA backup/restore, multi-CA federation, and managed credential lifecycle. The self-hosted PKI and identity-to-message binding foundations exist, but operators still provision certificate files and HMAC credentials.
 - Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
