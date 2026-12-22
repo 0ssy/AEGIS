@@ -177,8 +177,8 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
 
     def _relay(self, upstream: socket.socket):
         client = self.request
-        client.setblocking(False)
-        upstream.setblocking(False)
+        client.settimeout(self.server.idle_timeout)
+        upstream.settimeout(self.server.idle_timeout)
         peers = (client, upstream)
         while True:
             readable, _, exceptional = select.select(
@@ -215,6 +215,7 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
             self._reply(431, "Request Header Fields Too Large")
             return
         header, remainder = bytes(received).split(b"\r\n\r\n", 1)
+        upstream = None
         try:
             lines = header.decode("iso-8859-1").split("\r\n")
             method, target, version = lines[0].split(" ", 2)
@@ -252,7 +253,7 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                     has_host = True
                 outgoing.append(line)
             if not has_host:
-                outgoing.append(f"Host: {host}")
+                outgoing.append(f"Host: {host}" if port == 80 else f"Host: {host}:{port}")
             upstream.sendall(("\r\n".join(outgoing) + "\r\n\r\n").encode("iso-8859-1"))
             if remainder:
                 upstream.sendall(remainder)
@@ -267,6 +268,12 @@ class _ProxyHandler(socketserver.BaseRequestHandler):
                 self._reply(502, "Bad Gateway")
             except OSError:
                 pass
+        finally:
+            if upstream is not None:
+                try:
+                    upstream.close()
+                except OSError:
+                    pass
 
 
 class EgressProxyServer:
@@ -319,6 +326,8 @@ class EgressProxyServer:
         )
         try:
             value = json.loads(raw)
+            if not isinstance(value, dict):
+                raise ValueError("policy must be an object")
             scope = value.pop("scope")
             policy = ProjectEgressPolicy.from_config(scope, value)
             port = int(os.environ.get("AEGIS_EGRESS_PORT", "3128"))
