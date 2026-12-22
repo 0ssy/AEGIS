@@ -12,6 +12,7 @@ from .agent_commands import AgentCommand, AgentOperation
 from .outbox import OutboxDispatcher
 
 from .artifact_transfer import NodeArtifactHTTPClient
+from .backup_transfer import NodeBackupHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
@@ -192,6 +193,7 @@ class RemoteTransportGateway:
 
         self.remote_inboxes = {}
         self.artifact_clients = {}
+        self.backup_clients = {}
         for endpoint in remote_nodes:
             client = NodeCommandHTTPClient(
                 endpoint.base_url,
@@ -212,6 +214,15 @@ class RemoteTransportGateway:
                 client_cert=controller_client_cert,
                 client_key=controller_client_key,
                 credential=controller_credential,
+                sequence_store=self.sequence_store,
+            )
+            self.backup_clients[endpoint.node_id] = NodeBackupHTTPClient(
+                endpoint.base_url,
+                server_ca=endpoint.server_ca,
+                client_cert=controller_client_cert,
+                client_key=controller_client_key,
+                controller_credential=controller_credential,
+                node_credentials=credentials,
                 sequence_store=self.sequence_store,
             )
 
@@ -395,6 +406,22 @@ class RemoteTransportGateway:
             "node_status": acceptance.acknowledgement.status.value if acceptance else "UNKNOWN",
             "correlation_id": command.correlation_id,
         }
+
+    def export_remote_backup(
+        self, node_id: str, backup_id: str, scope: str, destination: str,
+    ):
+        """Fetch and authenticate a backup archive from a trusted online node."""
+        from .nodes import NodeHealth, NodeTrustState
+
+        client = self.backup_clients.get(node_id)
+        if client is None:
+            raise KeyError(f"no backup export transport is configured for node {node_id!r}")
+        record = self.fleet.get(node_id)
+        if record.trust_state != NodeTrustState.TRUSTED:
+            raise PermissionError("remote backup source node is not trusted")
+        if record.health != NodeHealth.ONLINE:
+            raise PermissionError("remote backup source node is not online")
+        return client.fetch(node_id, backup_id, scope, destination)
 
     def distribute_artifact(
         self, node_id: str, artifact_id: str, archive_path: str,
