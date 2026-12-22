@@ -970,7 +970,8 @@ class NodeAgentService:
         try:
             self.lease_guard()
         except Exception as exc:
-            if not self._fenced:
+            first_fence_attempt = not self._fenced
+            if not self._fenced or not self._fence_confirmed:
                 try:
                     self.fence_action()
                     self._fence_confirmed = True
@@ -978,6 +979,7 @@ class NodeAgentService:
                     self._fence_confirmed = False
                     self._report("lease-fence", fence_error)
                 self._fenced = True
+            if first_fence_attempt:
                 self._report("controller-lease", exc)
             return ()
         self._fenced = False
