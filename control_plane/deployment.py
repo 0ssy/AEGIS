@@ -52,6 +52,7 @@ class DeploymentRequest:
     generation: int
     config: Mapping[str, Any]
     readiness_probe: Optional[str] = None
+    resource_contract_version: str = "1.0"
 
     def __post_init__(self):
         if not isinstance(self.build, BuildRequest):
@@ -67,6 +68,8 @@ class DeploymentRequest:
             raise ValueError("generation must be a positive integer")
         if not isinstance(self.config, Mapping):
             raise ValueError("config must be an object")
+        if self.resource_contract_version != "1.0":
+            raise ValueError("unsupported workload resource contract version")
         if self.readiness_probe is not None and (
             not isinstance(self.readiness_probe, str)
             or self.readiness_probe != "oci_healthcheck"
@@ -431,6 +434,7 @@ class DeploymentService:
         spec: dict[str, Any] = {
             "generation": request.generation,
             "runtime": "oci",
+            "resource_contract_version": request.resource_contract_version,
             "artifact_id": build.artifact_id,
             "config": dict(request.config),
         }
@@ -451,6 +455,7 @@ class DeploymentService:
                 memory_mb=request.config.get("memory_mb", 512),
                 ephemeral_storage_mb=request.config.get("ephemeral_storage_mb", 0),
                 runtimes=("oci",),
+                contract_version=request.resource_contract_version,
             )
             try:
                 self.placement_scheduler.commit_reservation(
