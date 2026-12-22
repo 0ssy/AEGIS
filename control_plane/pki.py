@@ -11,6 +11,7 @@ import threading
 from typing import Optional
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
@@ -251,7 +252,7 @@ class NodeCertificateAuthority:
             if expected_uri not in uris:
                 return False
             return not self.is_revoked(cert.serial_number)
-        except (ValueError, x509.ExtensionNotFound, TypeError):
+        except (ValueError, x509.ExtensionNotFound, TypeError, InvalidSignature):
             return False
 
     def is_revoked(self, serial_number: int) -> bool:
@@ -354,28 +355,35 @@ class NodeEnrollmentService:
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         now = datetime.now(timezone.utc)
         with self._lock:
-            row = self._db.execute(
-                """SELECT node_id,expires_at,consumed_at FROM enrollment_token
-                   WHERE token_hash=?""",
-                (token_hash,),
-            ).fetchone()
-            if row is None or row[0] != node_id or row[2] is not None:
-                raise PermissionError("bootstrap token is invalid or already consumed")
-            expires = datetime.fromisoformat(row[1])
-            if expires.tzinfo is None or expires.astimezone(timezone.utc) <= now:
-                raise PermissionError("bootstrap token has expired")
-            record = self.fleet.get(node_id)
-            if record.trust_state == NodeTrustState.REVOKED:
-                raise PermissionError("revoked nodes cannot enroll")
-            certificate = self.authority.issue_from_csr(
-                "node", node_id, csr_pem, valid_days=valid_days,
-            )
-            self._db.execute(
-                "UPDATE enrollment_token SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL",
-                (now.isoformat(), token_hash),
-            )
-            self._db.commit()
-            return certificate
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    """SELECT node_id,expires_at,consumed_at FROM enrollment_token
+                       WHERE token_hash=?""",
+                    (token_hash,),
+                ).fetchone()
+                if row is None or row[0] != node_id or row[2] is not None:
+                    raise PermissionError("bootstrap token is invalid or already consumed")
+                expires = datetime.fromisoformat(row[1])
+                if expires.tzinfo is None or expires.astimezone(timezone.utc) <= now:
+                    raise PermissionError("bootstrap token has expired")
+                record = self.fleet.get(node_id)
+                if record.trust_state == NodeTrustState.REVOKED:
+                    raise PermissionError("revoked nodes cannot enroll")
+                certificate = self.authority.issue_from_csr(
+                    "node", node_id, csr_pem, valid_days=valid_days,
+                )
+                cursor = self._db.execute(
+                    "UPDATE enrollment_token SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL",
+                    (now.isoformat(), token_hash),
+                )
+                if cursor.rowcount != 1:
+                    raise PermissionError("bootstrap token was consumed concurrently")
+                self._db.commit()
+                return certificate
+            except Exception:
+                self._db.rollback()
+                raise
 
     def close(self) -> None:
         with self._lock:
