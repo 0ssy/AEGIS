@@ -515,6 +515,8 @@ class NodeAcknowledgementHTTPClient:
     def __init__(
         self, base_url: str, *, server_ca: str, client_cert: str, client_key: str,
         credential: AgentCredential, sequence_store: SQLiteSequenceStore,
+        client_key_password: str | bytes | None = None,
+        client_key_password: str | bytes | None = None,
         timeout_seconds: float = 10.0,
         signer: Optional[AcknowledgementEnvelopeSigner] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -528,15 +530,20 @@ class NodeAcknowledgementHTTPClient:
         self.timeout_seconds, self.signer, self.clock = timeout_seconds, signer or AcknowledgementEnvelopeSigner(), clock
         self.context = ssl.create_default_context(cafile=server_ca)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(client_cert, client_key)
+        self.context.load_cert_chain(client_cert, client_key, password=client_key_password)
 
-    def reload_identity(self, certificate_path: str, private_key_path: str) -> None:
+    def reload_identity(
+        self, certificate_path: str, private_key_path: str, *,
+        private_key_password: str | bytes | None = None,
+    ) -> None:
         """Reload the mTLS client identity for subsequent acknowledgement requests."""
         if not isinstance(certificate_path, str) or not certificate_path.strip():
             raise ValueError("certificate_path is required")
         if not isinstance(private_key_path, str) or not private_key_path.strip():
             raise ValueError("private_key_path is required")
-        self.context.load_cert_chain(certificate_path, private_key_path)
+        self.context.load_cert_chain(
+            certificate_path, private_key_path, password=private_key_password
+        )
 
     def send(self, ack: AgentCommandAcknowledgement) -> AcknowledgementReceipt:
         envelope = self.signer.sign(
@@ -592,7 +599,7 @@ class ControlPlaneAcknowledgementHTTPServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
+        context.load_cert_chain(server_cert, server_key, password=server_key_password)
         self._tls_context = context
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
@@ -1014,15 +1021,20 @@ class NodeHeartbeatHTTPClient:
         self.timeout_seconds, self.signer = timeout_seconds, signer or HeartbeatEnvelopeSigner()
         self.context = ssl.create_default_context(cafile=server_ca)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(client_cert, client_key)
+        self.context.load_cert_chain(client_cert, client_key, password=client_key_password)
 
-    def reload_identity(self, certificate_path: str, private_key_path: str) -> None:
+    def reload_identity(
+        self, certificate_path: str, private_key_path: str, *,
+        private_key_password: str | bytes | None = None,
+    ) -> None:
         """Reload the mTLS client identity for subsequent heartbeat requests."""
         if not isinstance(certificate_path, str) or not certificate_path.strip():
             raise ValueError("certificate_path is required")
         if not isinstance(private_key_path, str) or not private_key_path.strip():
             raise ValueError("private_key_path is required")
-        self.context.load_cert_chain(certificate_path, private_key_path)
+        self.context.load_cert_chain(
+            certificate_path, private_key_path, password=private_key_password
+        )
 
     def send(self, heartbeat: NodeHeartbeat) -> HeartbeatReceipt:
         envelope = self.signer.sign(
@@ -1246,6 +1258,7 @@ class NodeCommandHTTPServer:
         server_cert: str,
         server_key: str,
         client_ca: str,
+        server_key_password: str | bytes | None = None,
         max_body_bytes: int = 1024 * 1024,
         artifact_receiver: Any = None,
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
@@ -1367,7 +1380,10 @@ class NodeCommandHTTPServer:
         self.server.shutdown()
         self.server.server_close()
 
-    def reload_tls_identity(self, certificate_path: str, private_key_path: str) -> None:
+    def reload_tls_identity(
+        self, certificate_path: str, private_key_path: str, *,
+        private_key_password: str | bytes | None = None,
+    ) -> None:
         """Reload the server identity for new TLS handshakes on the existing listener."""
         if not isinstance(certificate_path, str) or not certificate_path.strip():
             raise ValueError("certificate_path is required")
@@ -1376,7 +1392,9 @@ class NodeCommandHTTPServer:
         # The listening SSLSocket retains this SSLContext object. Updating its
         # certificate chain affects new handshakes without dropping accepted
         # connections or rebinding the node command port.
-        self._tls_context.load_cert_chain(certificate_path, private_key_path)
+        self._tls_context.load_cert_chain(
+            certificate_path, private_key_path, password=private_key_password
+        )
 
 
     def _verify_peer_identity(
