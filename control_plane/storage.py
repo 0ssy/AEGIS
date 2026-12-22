@@ -268,7 +268,7 @@ class LocalFilesystemVolumeProvider:
                 "ALTER TABLE volumes ADD COLUMN at_rest_encryption_enforced "
                 "INTEGER NOT NULL DEFAULT 0"
             )
-        if self.require_encrypted_storage:
+        if self.at_rest_encryption_enforced:
             self.connection.execute(
                 "UPDATE volumes SET at_rest_encryption_enforced=1"
             )
