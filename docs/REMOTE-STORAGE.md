@@ -79,6 +79,42 @@ backup is encrypted, the local provider must have the matching backup key in
 its keyring. Repeating an import with the same local backup ID and identical
 archive content returns the existing record; conflicting content is rejected.
 
+## Replicate a backup between remote nodes
+
+To copy an existing backup from one remote node to another through the
+controller, call:
+
+```http
+POST /v1/nodes/{source_node_id}/storage/backups/{source_backup_id}/replicate
+Authorization: Bearer <local-control-plane-token>
+Content-Type: application/json
+
+{
+  "scope": "project-a",
+  "destination_node_id": "node-b",
+  "destination_backup_id": "replica-2026-12-22"
+}
+```
+
+`destination_backup_id` is optional; when omitted, the source backup ID is
+reused. Both nodes must be TRUSTED and ONLINE. The controller downloads the
+source archive into a private temporary directory, verifies the source node's
+signed receipt and archive checksum, then streams the archive to the
+destination over mTLS. The destination verifies a controller-signed request
+that binds the backup ID, scope, byte count, SHA-256, and encryption key ID;
+it checks the archive bytes and returns a node-signed import receipt.
+
+Remote-to-remote replication requires an encrypted source archive so the
+controller's temporary staging file contains ciphertext, not plaintext. The
+destination provider must have the matching encryption key. Repeating the same
+replication to the same destination backup ID with identical content is idempotent. Conflicting content is
+rejected. The controller's temporary staging file is removed after the
+operation.
+
+This is an explicit backup copy, not continuous replication or automatic
+failover. A replicated backup must still be restored through the destination
+node's storage workflow before a workload can use it.
+
 ## Safety properties
 
 - The target node must be TRUSTED and ONLINE at submission time.
@@ -98,6 +134,7 @@ archive content returns the existing record; conflicting content is rejected.
 ## Limitations
 
 This provides remote management of node-local volumes, snapshots, and backups,
-including authenticated backup export/import. It does not replicate live
+including authenticated backup export/import and controller-mediated backup
+replication between trusted nodes. It does not continuously replicate live
 volume contents, provide application-consistent online snapshots, or
-automatically fail over volumes.
+automatically fail over workloads.
