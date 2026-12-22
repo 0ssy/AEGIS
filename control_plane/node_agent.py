@@ -248,7 +248,7 @@ class DockerCLIAdapter:
             if container_id is None:
                 raise RuntimeExecutionError("OCI resource sample references an unknown container")
             inspected = self._inspect(container_id)
-            if inspected is None:
+            if inspected is None or not (inspected.get("State") or {}).get("Running"):
                 continue
             config = inspected.get("Config") or {}
             labels = config.get("Labels") or {}
