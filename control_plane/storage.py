@@ -1,0 +1,863 @@
+"""Node-affine persistent volumes with safe snapshots and portable backups.
+
+The filesystem provider reserves capacity for admission, but does not pretend
+that a plain directory is a hard filesystem quota. Snapshots require a detached
+volume so their contents are crash-consistent and stable during archive creation.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import sqlite3
+import stat
+import tarfile
+import tempfile
+import threading
+import uuid
+from typing import Any, Optional
+
+
+class StorageError(RuntimeError):
+    """Base class for storage-provider failures."""
+
+
+class VolumeNotFoundError(StorageError):
+    pass
+
+
+class VolumeConflictError(StorageError):
+    pass
+
+
+class StorageCapacityError(StorageError):
+    pass
+
+
+class SnapshotIntegrityError(StorageError):
+    pass
+
+
+@dataclass(frozen=True)
+class VolumeRecord:
+    scope: str
+    volume_id: str
+    node_id: str
+    path: str
+    capacity_bytes: int
+    created_at: str
+    attached_to: Optional[str]
+    used_bytes: int
+
+
+@dataclass(frozen=True)
+class SnapshotRecord:
+    snapshot_id: str
+    scope: str
+    volume_id: str
+    source_node_id: str
+    archive_path: str
+    size_bytes: int
+    sha256: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class BackupRecord:
+    backup_id: str
+    scope: str
+    volume_id: str
+    source_node_id: str
+    archive_path: str
+    size_bytes: int
+    sha256: str
+    created_at: str
+
+
+class LocalFilesystemVolumeProvider:
+    """A node-local, single-writer volume provider with portable tar backups."""
+
+    FORMAT_VERSION = 1
+    MANIFEST_NAME = "AEGIS-MANIFEST.json"
+    MAX_MANIFEST_BYTES = 64 * 1024
+    MAX_ARCHIVE_ENTRIES = 100_000
+    MAX_ARCHIVE_BYTES = 1 * 1024 * 1024 * 1024 * 1024
+    COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+    def __init__(
+        self,
+        *,
+        root_dir: str,
+        node_id: str,
+        database_path: Optional[str] = None,
+        max_snapshots_per_volume: int = 20,
+        clock=lambda: datetime.now(timezone.utc),
+    ):
+        if not isinstance(root_dir, str) or not root_dir.strip():
+            raise ValueError("root_dir is required")
+        if not isinstance(node_id, str) or not node_id.strip() or len(node_id) > 128:
+            raise ValueError("node_id is required and must be bounded")
+        if (
+            not isinstance(max_snapshots_per_volume, int)
+            or isinstance(max_snapshots_per_volume, bool)
+            or max_snapshots_per_volume < 1
+        ):
+            raise ValueError("max_snapshots_per_volume must be a positive integer")
+        if not callable(clock):
+            raise ValueError("clock must be callable")
+        requested_root = Path(root_dir).expanduser().absolute()
+        if requested_root.exists() and requested_root.is_symlink():
+            raise ValueError("storage root must not be a symlink")
+        requested_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(requested_root, 0o700)
+        except OSError:
+            pass
+        self.root = requested_root.resolve(strict=True)
+        self.node_id = node_id
+        self.volumes_dir = self.root / "volumes"
+        self.snapshots_dir = self.root / "snapshots"
+        self.backups_dir = self.root / "backups"
+        self.imports_dir = self.root / "imports"
+        for directory in (
+            self.volumes_dir, self.snapshots_dir, self.backups_dir, self.imports_dir
+        ):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if directory.is_symlink():
+                raise ValueError("storage directories must not be symlinks")
+            try:
+                os.chmod(directory, 0o700)
+            except OSError:
+                pass
+        db_path = Path(database_path).expanduser().absolute() if database_path else self.root / "storage.sqlite"
+        if db_path.exists() and db_path.is_symlink():
+            raise ValueError("storage database must not be a symlink")
+        db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database_path = str(db_path)
+        self.max_snapshots_per_volume = max_snapshots_per_volume
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._closed = False
+        self.connection = sqlite3.connect(
+            self.database_path, timeout=30, isolation_level=None, check_same_thread=False
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA synchronous=FULL")
+        self.connection.execute("PRAGMA foreign_keys=ON")
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS volumes(
+                scope TEXT NOT NULL,
+                volume_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                capacity_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(scope, volume_id)
+            );
+            CREATE TABLE IF NOT EXISTS attachments(
+                scope TEXT NOT NULL,
+                volume_id TEXT NOT NULL,
+                workload_id TEXT NOT NULL,
+                attached_at TEXT NOT NULL,
+                PRIMARY KEY(scope, volume_id),
+                FOREIGN KEY(scope, volume_id) REFERENCES volumes(scope, volume_id)
+                    ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS snapshots(
+                snapshot_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                volume_id TEXT NOT NULL,
+                source_node_id TEXT NOT NULL,
+                archive_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS snapshots_volume_idx
+                ON snapshots(scope, volume_id, created_at);
+            CREATE TABLE IF NOT EXISTS backups(
+                backup_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                volume_id TEXT NOT NULL,
+                source_node_id TEXT NOT NULL,
+                archive_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+
+    @staticmethod
+    def _component(value: str, label: str) -> str:
+        if (
+            not isinstance(value, str) or not value
+            or value in {".", ".."} or not LocalFilesystemVolumeProvider.COMPONENT.fullmatch(value)
+        ):
+            raise ValueError(f"{label} must be a safe 1-128 character identifier")
+        return value
+
+    @staticmethod
+    def _scope(value: str) -> str:
+        if not isinstance(value, str) or not value.strip() or len(value) > 256:
+            raise ValueError("scope must be a bounded non-empty string")
+        if any(char in value for char in ("\x00", "\r", "\n")):
+            raise ValueError("scope contains invalid characters")
+        return value
+
+    def _now(self) -> str:
+        value = self.clock()
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            raise ValueError("storage clock must return a timezone-aware datetime")
+        return value.astimezone(timezone.utc).isoformat()
+
+    @staticmethod
+    def _digest_file(path: Path) -> tuple[int, str]:
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                size += len(chunk)
+                digest.update(chunk)
+        return size, digest.hexdigest()
+
+    def _volume_path(self, scope: str, volume_id: str) -> Path:
+        scope_key = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:32]
+        volume_key = hashlib.sha256(volume_id.encode("utf-8")).hexdigest()[:32]
+        return self.volumes_dir / scope_key / volume_key
+
+    def _assert_within(self, path: Path, parent: Path) -> Path:
+        resolved_parent = parent.resolve(strict=True)
+        resolved = path.resolve(strict=False)
+        try:
+            resolved.relative_to(resolved_parent)
+        except ValueError as exc:
+            raise StorageError("storage path escaped its configured root") from exc
+        return resolved
+
+    @staticmethod
+    def _directory_size(path: Path) -> int:
+        total = 0
+        for root, directories, files in os.walk(path, topdown=True, followlinks=False):
+            root_path = Path(root)
+            for name in list(directories):
+                child = root_path / name
+                info = child.lstat()
+                if not stat.S_ISDIR(info.st_mode):
+                    raise StorageError("volume contains a symlink or unsupported directory entry")
+            for name in files:
+                child = root_path / name
+                info = child.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise StorageError("volume contains a symlink or unsupported file entry")
+                total += info.st_size
+        return total
+
+    def provision(self, scope: str, volume_id: str, capacity_bytes: int) -> VolumeRecord:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        if (
+            not isinstance(capacity_bytes, int) or isinstance(capacity_bytes, bool)
+            or capacity_bytes < 1 or capacity_bytes > self.MAX_ARCHIVE_BYTES
+        ):
+            raise ValueError("capacity_bytes must be between 1 byte and 1 PiB")
+        with self._lock:
+            self._ensure_open()
+            existing = self.connection.execute(
+                "SELECT 1 FROM volumes WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            ).fetchone()
+            if existing is not None:
+                raise VolumeConflictError("volume already exists")
+            reserved = self.connection.execute(
+                "SELECT COALESCE(SUM(capacity_bytes),0) AS total FROM volumes"
+            ).fetchone()["total"]
+            free = shutil.disk_usage(self.root).free
+            if capacity_bytes > max(0, free - int(reserved)):
+                raise StorageCapacityError("insufficient unreserved filesystem capacity")
+            path = self._volume_path(scope, volume_id)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if path.parent.is_symlink() or path.exists() or path.is_symlink():
+                raise VolumeConflictError("volume path already exists or is unsafe")
+            path.mkdir(mode=0o700)
+            try:
+                self.connection.execute(
+                    """
+                    INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
+                    VALUES(?,?,?,?,?,?)
+                    """,
+                    (scope, volume_id, self.node_id, str(path), capacity_bytes, self._now()),
+                )
+            except Exception:
+                shutil.rmtree(path, ignore_errors=True)
+                raise
+            return self.get_volume(scope, volume_id)
+
+    def _volume_row(self, scope: str, volume_id: str):
+        row = self.connection.execute(
+            "SELECT * FROM volumes WHERE scope=? AND volume_id=?",
+            (scope, volume_id),
+        ).fetchone()
+        if row is None:
+            raise VolumeNotFoundError("volume does not exist in this project scope")
+        if row["node_id"] != self.node_id:
+            raise StorageError("volume belongs to a different node")
+        path = Path(row["path"])
+        if path.is_symlink() or not path.is_dir():
+            raise StorageError("volume directory is missing or unsafe")
+        self._assert_within(path, self.volumes_dir)
+        return row
+
+    def get_volume(self, scope: str, volume_id: str) -> VolumeRecord:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        with self._lock:
+            self._ensure_open()
+            row = self._volume_row(scope, volume_id)
+            attachment = self.connection.execute(
+                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            ).fetchone()
+            used = self._directory_size(Path(row["path"]))
+            return VolumeRecord(
+                row["scope"], row["volume_id"], row["node_id"], row["path"],
+                int(row["capacity_bytes"]), row["created_at"],
+                attachment["workload_id"] if attachment else None, used,
+            )
+
+    def list_volumes(self, scope: str) -> tuple[VolumeRecord, ...]:
+        scope = self._scope(scope)
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT volume_id FROM volumes WHERE scope=? ORDER BY volume_id",
+                (scope,),
+            ).fetchall()
+            return tuple(self.get_volume(scope, row["volume_id"]) for row in rows)
+
+    def attach(self, scope: str, volume_id: str, workload_id: str) -> str:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        workload_id = self._component(workload_id, "workload_id")
+        with self._lock:
+            self._ensure_open()
+            row = self._volume_row(scope, volume_id)
+            current = self.connection.execute(
+                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            ).fetchone()
+            if current is not None and current["workload_id"] != workload_id:
+                raise VolumeConflictError("single-writer volume is already attached to another workload")
+            self.connection.execute(
+                """
+                INSERT OR IGNORE INTO attachments(scope,volume_id,workload_id,attached_at)
+                VALUES(?,?,?,?)
+                """,
+                (scope, volume_id, workload_id, self._now()),
+            )
+            return row["path"]
+
+    def detach(self, scope: str, volume_id: str, workload_id: str) -> bool:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        workload_id = self._component(workload_id, "workload_id")
+        with self._lock:
+            self._ensure_open()
+            cursor = self.connection.execute(
+                "DELETE FROM attachments WHERE scope=? AND volume_id=? AND workload_id=?",
+                (scope, volume_id, workload_id),
+            )
+            return cursor.rowcount > 0
+
+    def delete(self, scope: str, volume_id: str) -> bool:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        with self._lock:
+            self._ensure_open()
+            row = self._volume_row(scope, volume_id)
+            attached = self.connection.execute(
+                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            ).fetchone()
+            if attached is not None:
+                raise VolumeConflictError("attached volume cannot be deleted")
+            path = Path(row["path"])
+            shutil.rmtree(path)
+            self.connection.execute(
+                "DELETE FROM volumes WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            )
+            return True
+
+    def _snapshot_row(self, snapshot_id: str):
+        snapshot_id = self._component(snapshot_id, "snapshot_id")
+        row = self.connection.execute(
+            "SELECT * FROM snapshots WHERE snapshot_id=?", (snapshot_id,)
+        ).fetchone()
+        if row is None:
+            raise StorageError("snapshot does not exist")
+        path = Path(row["archive_path"])
+        if path.is_symlink() or not path.is_file():
+            raise SnapshotIntegrityError("snapshot archive is missing or unsafe")
+        self._assert_within(path, self.snapshots_dir)
+        return row
+
+    def create_snapshot(self, scope: str, volume_id: str, snapshot_id: Optional[str] = None) -> SnapshotRecord:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        snapshot_id = self._component(snapshot_id or uuid.uuid4().hex, "snapshot_id")
+        with self._lock:
+            self._ensure_open()
+            volume = self._volume_row(scope, volume_id)
+            attached = self.connection.execute(
+                "SELECT workload_id FROM attachments WHERE scope=? AND volume_id=?",
+                (scope, volume_id),
+            ).fetchone()
+            if attached is not None:
+                raise VolumeConflictError("volume must be detached before snapshot creation")
+            volume_path = Path(volume["path"])
+            used_bytes = self._directory_size(volume_path)
+            if used_bytes > int(volume["capacity_bytes"]):
+                raise StorageCapacityError("volume data exceeds its reserved capacity")
+            created_at = self._now()
+            manifest = {
+                "format_version": self.FORMAT_VERSION,
+                "scope": scope,
+                "volume_id": volume_id,
+                "source_node_id": self.node_id,
+                "capacity_bytes": int(volume["capacity_bytes"]),
+                "used_bytes": used_bytes,
+                "created_at": created_at,
+            }
+            fd, temporary = tempfile.mkstemp(prefix=".snapshot-", suffix=".tmp", dir=self.snapshots_dir)
+            os.close(fd)
+            final_path = self.snapshots_dir / f"{snapshot_id}.tar"
+            if final_path.exists():
+                os.unlink(temporary)
+                raise VolumeConflictError("snapshot ID already exists")
+            try:
+                with tarfile.open(temporary, "w", format=tarfile.PAX_FORMAT) as archive:
+                    raw_manifest = json.dumps(
+                        manifest, sort_keys=True, separators=(",", ":")
+                    ).encode("utf-8")
+                    info = tarfile.TarInfo(self.MANIFEST_NAME)
+                    info.size = len(raw_manifest)
+                    info.mode = 0o600
+                    archive.addfile(info, io.BytesIO(raw_manifest))
+                    for root, directories, files in os.walk(
+                        volume_path, topdown=True, followlinks=False
+                    ):
+                        root_path = Path(root)
+                        for name in sorted(directories):
+                            item = root_path / name
+                            if not stat.S_ISDIR(item.lstat().st_mode):
+                                raise StorageError("snapshot refuses symlink or special directory entries")
+                            archive.add(item, arcname=item.relative_to(volume_path).as_posix(), recursive=False)
+                        for name in sorted(files):
+                            item = root_path / name
+                            if not stat.S_ISREG(item.lstat().st_mode):
+                                raise StorageError("snapshot refuses symlink or special file entries")
+                            archive.add(item, arcname=item.relative_to(volume_path).as_posix(), recursive=False)
+                with open(temporary, "rb") as handle:
+                    os.fsync(handle.fileno())
+                os.replace(temporary, final_path)
+                size_bytes, digest = self._digest_file(final_path)
+                self.connection.execute(
+                    """
+                    INSERT INTO snapshots(
+                        snapshot_id,scope,volume_id,source_node_id,archive_path,
+                        size_bytes,sha256,created_at
+                    ) VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        snapshot_id, scope, volume_id, self.node_id, str(final_path),
+                        size_bytes, digest, created_at,
+                    ),
+                )
+            except Exception:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
+                try:
+                    final_path.unlink()
+                except FileNotFoundError:
+                    pass
+                raise
+            self.prune_snapshots(scope, volume_id, keep_last=self.max_snapshots_per_volume)
+            return self.get_snapshot(snapshot_id)
+
+    def get_snapshot(self, snapshot_id: str) -> SnapshotRecord:
+        with self._lock:
+            self._ensure_open()
+            row = self._snapshot_row(snapshot_id)
+            return SnapshotRecord(
+                row["snapshot_id"], row["scope"], row["volume_id"],
+                row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
+                row["sha256"], row["created_at"],
+            )
+
+    def list_snapshots(self, scope: str, volume_id: Optional[str] = None) -> tuple[SnapshotRecord, ...]:
+        scope = self._scope(scope)
+        with self._lock:
+            self._ensure_open()
+            if volume_id is None:
+                rows = self.connection.execute(
+                    "SELECT snapshot_id FROM snapshots WHERE scope=? ORDER BY created_at DESC",
+                    (scope,),
+                ).fetchall()
+            else:
+                volume_id = self._component(volume_id, "volume_id")
+                rows = self.connection.execute(
+                    """
+                    SELECT snapshot_id FROM snapshots
+                    WHERE scope=? AND volume_id=? ORDER BY created_at DESC
+                    """,
+                    (scope, volume_id),
+                ).fetchall()
+            return tuple(self.get_snapshot(row["snapshot_id"]) for row in rows)
+
+    def prune_snapshots(self, scope: str, volume_id: str, *, keep_last: int) -> int:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        if not isinstance(keep_last, int) or isinstance(keep_last, bool) or keep_last < 1:
+            raise ValueError("keep_last must be a positive integer")
+        with self._lock:
+            rows = self.connection.execute(
+                """
+                SELECT snapshot_id,archive_path FROM snapshots
+                WHERE scope=? AND volume_id=? ORDER BY created_at DESC,snapshot_id DESC
+                """,
+                (scope, volume_id),
+            ).fetchall()
+            removed = 0
+            for row in rows[keep_last:]:
+                path = Path(row["archive_path"])
+                if path.is_symlink():
+                    raise SnapshotIntegrityError("refusing to prune a symlinked snapshot")
+                self._assert_within(path, self.snapshots_dir)
+                path.unlink(missing_ok=True)
+                self.connection.execute(
+                    "DELETE FROM snapshots WHERE snapshot_id=?", (row["snapshot_id"],)
+                )
+                removed += 1
+            return removed
+
+    def _manifest(self, archive_path: Path) -> dict[str, Any]:
+        try:
+            with tarfile.open(archive_path, "r:") as archive:
+                members = archive.getmembers()
+                if not members or members[0].name != self.MANIFEST_NAME:
+                    raise SnapshotIntegrityError("archive manifest is missing or misplaced")
+                manifest_member = members[0]
+                if not manifest_member.isfile() or manifest_member.size > self.MAX_MANIFEST_BYTES:
+                    raise SnapshotIntegrityError("archive manifest is invalid")
+                handle = archive.extractfile(manifest_member)
+                if handle is None:
+                    raise SnapshotIntegrityError("archive manifest cannot be read")
+                manifest = json.loads(handle.read(self.MAX_MANIFEST_BYTES + 1))
+        except (tarfile.TarError, OSError, json.JSONDecodeError) as exc:
+            raise SnapshotIntegrityError("snapshot archive is unreadable") from exc
+        required = {
+            "format_version", "scope", "volume_id", "source_node_id",
+            "capacity_bytes", "used_bytes", "created_at",
+        }
+        if (
+            not isinstance(manifest, dict) or set(manifest) != required
+            or manifest.get("format_version") != self.FORMAT_VERSION
+            or not isinstance(manifest.get("scope"), str)
+            or not isinstance(manifest.get("volume_id"), str)
+            or not isinstance(manifest.get("source_node_id"), str)
+            or not isinstance(manifest.get("capacity_bytes"), int)
+            or isinstance(manifest.get("capacity_bytes"), bool)
+            or not isinstance(manifest.get("used_bytes"), int)
+            or isinstance(manifest.get("used_bytes"), bool)
+            or manifest["capacity_bytes"] < 1
+            or manifest["used_bytes"] < 0
+            or manifest["used_bytes"] > manifest["capacity_bytes"]
+        ):
+            raise SnapshotIntegrityError("snapshot manifest fields are invalid")
+        return manifest
+
+    def _restore_archive(
+        self,
+        archive_path: Path,
+        expected_sha256: str,
+        scope: str,
+        new_volume_id: str,
+        capacity_bytes: Optional[int] = None,
+    ) -> VolumeRecord:
+        scope = self._scope(scope)
+        new_volume_id = self._component(new_volume_id, "volume_id")
+        if archive_path.is_symlink() or not archive_path.is_file():
+            raise SnapshotIntegrityError("backup archive is missing or unsafe")
+        self._assert_within(archive_path, self.root)
+        size, digest = self._digest_file(archive_path)
+        if digest != expected_sha256:
+            raise SnapshotIntegrityError("backup SHA-256 integrity check failed")
+        manifest = self._manifest(archive_path)
+        if manifest["scope"] != scope:
+            raise SnapshotIntegrityError("backup belongs to a different project scope")
+        target_capacity = (
+            manifest["capacity_bytes"] if capacity_bytes is None else capacity_bytes
+        )
+        if (
+            not isinstance(target_capacity, int) or isinstance(target_capacity, bool)
+            or target_capacity < manifest["capacity_bytes"]
+            or target_capacity > self.MAX_ARCHIVE_BYTES
+        ):
+            raise StorageCapacityError("restore capacity must be at least the source volume capacity")
+        with self._lock:
+            self._ensure_open()
+            if self.connection.execute(
+                "SELECT 1 FROM volumes WHERE scope=? AND volume_id=?",
+                (scope, new_volume_id),
+            ).fetchone():
+                raise VolumeConflictError("restore target volume already exists")
+            reserved = self.connection.execute(
+                "SELECT COALESCE(SUM(capacity_bytes),0) AS total FROM volumes"
+            ).fetchone()["total"]
+            free = shutil.disk_usage(self.root).free
+            if target_capacity > max(0, free - int(reserved)):
+                raise StorageCapacityError("insufficient unreserved filesystem capacity for restore")
+            target = self._volume_path(scope, new_volume_id)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if target.exists() or target.is_symlink():
+                raise VolumeConflictError("restore target path already exists")
+            stage = Path(tempfile.mkdtemp(prefix=".restore-", dir=target.parent))
+            try:
+                seen = set()
+                total = 0
+                with tarfile.open(archive_path, "r:") as archive:
+                    members = archive.getmembers()
+                    if len(members) > self.MAX_ARCHIVE_ENTRIES:
+                        raise SnapshotIntegrityError("backup contains too many entries")
+                    for member in members[1:]:
+                        name = member.name
+                        rel = PurePosixPath(name)
+                        if (
+                            not name or "\\" in name or "\x00" in name
+                            or rel.is_absolute() or any(part in {"", ".", ".."} for part in rel.parts)
+                            or name == self.MANIFEST_NAME or name in seen
+                        ):
+                            raise SnapshotIntegrityError("backup contains an unsafe or duplicate path")
+                        seen.add(name)
+                        destination = stage.joinpath(*rel.parts)
+                        self._assert_within(destination, stage)
+                        if member.isdir():
+                            destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            continue
+                        if not member.isfile() or member.size < 0:
+                            raise SnapshotIntegrityError("backup contains a symlink or unsupported file type")
+                        total += member.size
+                        if total > target_capacity or total > self.MAX_ARCHIVE_BYTES:
+                            raise StorageCapacityError("backup contents exceed restore capacity")
+                        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        source = archive.extractfile(member)
+                        if source is None:
+                            raise SnapshotIntegrityError("backup file content is unavailable")
+                        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                        if hasattr(os, "O_NOFOLLOW"):
+                            flags |= os.O_NOFOLLOW
+                        descriptor = os.open(destination, flags, 0o600)
+                        try:
+                            with os.fdopen(descriptor, "wb") as output:
+                                remaining = member.size
+                                while remaining:
+                                    chunk = source.read(min(1024 * 1024, remaining))
+                                    if not chunk:
+                                        raise SnapshotIntegrityError("backup file is truncated")
+                                    output.write(chunk)
+                                    remaining -= len(chunk)
+                                output.flush()
+                                os.fsync(output.fileno())
+                        except Exception:
+                            try:
+                                os.close(descriptor)
+                            except OSError:
+                                pass
+                            raise
+                        safe_mode = 0o600 | (member.mode & 0o111)
+                        os.chmod(destination, safe_mode)
+                if total != manifest["used_bytes"]:
+                    raise SnapshotIntegrityError("backup contents do not match manifest size")
+                os.replace(stage, target)
+                try:
+                    self.connection.execute(
+                        """
+                        INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
+                        VALUES(?,?,?,?,?,?)
+                        """,
+                        (scope, new_volume_id, self.node_id, str(target), target_capacity, self._now()),
+                    )
+                except Exception:
+                    shutil.rmtree(target, ignore_errors=True)
+                    raise
+            except Exception:
+                shutil.rmtree(stage, ignore_errors=True)
+                raise
+            return self.get_volume(scope, new_volume_id)
+
+    def restore_snapshot(
+        self, snapshot_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
+    ) -> VolumeRecord:
+        record = self.get_snapshot(snapshot_id)
+        return self._restore_archive(
+            Path(record.archive_path), record.sha256, record.scope,
+            new_volume_id, capacity_bytes,
+        )
+
+    def create_backup(self, snapshot_id: str, backup_id: Optional[str] = None) -> BackupRecord:
+        backup_id = self._component(backup_id or uuid.uuid4().hex, "backup_id")
+        snapshot = self.get_snapshot(snapshot_id)
+        source = Path(snapshot.archive_path)
+        with self._lock:
+            self._ensure_open()
+            if self.connection.execute(
+                "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
+            ).fetchone():
+                raise VolumeConflictError("backup ID already exists")
+            fd, temporary = tempfile.mkstemp(prefix=".backup-", suffix=".tmp", dir=self.backups_dir)
+            os.close(fd)
+            final_path = self.backups_dir / f"{backup_id}.tar"
+            try:
+                shutil.copyfile(source, temporary)
+                size, digest = self._digest_file(Path(temporary))
+                if digest != snapshot.sha256 or size != snapshot.size_bytes:
+                    raise SnapshotIntegrityError("snapshot changed while creating backup")
+                os.replace(temporary, final_path)
+                created_at = self._now()
+                self.connection.execute(
+                    """
+                    INSERT INTO backups(
+                        backup_id,scope,volume_id,source_node_id,archive_path,
+                        size_bytes,sha256,created_at
+                    ) VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        backup_id, snapshot.scope, snapshot.volume_id,
+                        snapshot.source_node_id, str(final_path), size, digest, created_at,
+                    ),
+                )
+            except Exception:
+                Path(temporary).unlink(missing_ok=True)
+                final_path.unlink(missing_ok=True)
+                raise
+            return self.get_backup(backup_id)
+
+    def get_backup(self, backup_id: str) -> BackupRecord:
+        backup_id = self._component(backup_id, "backup_id")
+        with self._lock:
+            self._ensure_open()
+            row = self.connection.execute(
+                "SELECT * FROM backups WHERE backup_id=?", (backup_id,)
+            ).fetchone()
+            if row is None:
+                raise StorageError("backup does not exist")
+            path = Path(row["archive_path"])
+            if path.is_symlink() or not path.is_file():
+                raise SnapshotIntegrityError("backup archive is missing or unsafe")
+            self._assert_within(path, self.backups_dir)
+            return BackupRecord(
+                row["backup_id"], row["scope"], row["volume_id"],
+                row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
+                row["sha256"], row["created_at"],
+            )
+
+    def import_backup(
+        self,
+        source_path: str,
+        backup_id: str,
+        *,
+        expected_sha256: str,
+        scope: str,
+    ) -> BackupRecord:
+        backup_id = self._component(backup_id, "backup_id")
+        scope = self._scope(scope)
+        if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise ValueError("expected_sha256 must be a lowercase SHA-256 digest")
+        source = Path(source_path).expanduser().absolute()
+        if source.is_symlink() or not source.is_file():
+            raise SnapshotIntegrityError("import source must be a regular non-symlink file")
+        size, digest = self._digest_file(source)
+        if digest != expected_sha256:
+            raise SnapshotIntegrityError("imported backup SHA-256 integrity check failed")
+        manifest = self._manifest(source)
+        if manifest["scope"] != scope:
+            raise SnapshotIntegrityError("backup belongs to a different project scope")
+        with self._lock:
+            self._ensure_open()
+            if self.connection.execute(
+                "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
+            ).fetchone():
+                raise VolumeConflictError("backup ID already exists")
+            final_path = self.backups_dir / f"{backup_id}.tar"
+            fd, temporary = tempfile.mkstemp(prefix=".import-", suffix=".tmp", dir=self.backups_dir)
+            os.close(fd)
+            try:
+                shutil.copyfile(source, temporary)
+                copied_size, copied_digest = self._digest_file(Path(temporary))
+                if copied_size != size or copied_digest != digest:
+                    raise SnapshotIntegrityError("backup changed during import")
+                os.replace(temporary, final_path)
+                created_at = self._now()
+                self.connection.execute(
+                    """
+                    INSERT INTO backups(
+                        backup_id,scope,volume_id,source_node_id,archive_path,
+                        size_bytes,sha256,created_at
+                    ) VALUES(?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        backup_id, scope, manifest["volume_id"], manifest["source_node_id"],
+                        str(final_path), size, digest, created_at,
+                    ),
+                )
+            except Exception:
+                Path(temporary).unlink(missing_ok=True)
+                final_path.unlink(missing_ok=True)
+                raise
+            return self.get_backup(backup_id)
+
+    def restore_backup(
+        self, backup_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
+    ) -> VolumeRecord:
+        backup = self.get_backup(backup_id)
+        return self._restore_archive(
+            Path(backup.archive_path), backup.sha256, backup.scope,
+            new_volume_id, capacity_bytes,
+        )
+
+    def delete_backup(self, backup_id: str) -> bool:
+        backup_id = self._component(backup_id, "backup_id")
+        with self._lock:
+            self._ensure_open()
+            row = self.connection.execute(
+                "SELECT archive_path FROM backups WHERE backup_id=?", (backup_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            path = Path(row["archive_path"])
+            if path.is_symlink():
+                raise SnapshotIntegrityError("refusing to delete a symlinked backup")
+            self._assert_within(path, self.backups_dir)
+            path.unlink(missing_ok=True)
+            self.connection.execute("DELETE FROM backups WHERE backup_id=?", (backup_id,))
+            return True
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise StorageError("storage provider is closed")
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self.connection.close()
+                self._closed = True
