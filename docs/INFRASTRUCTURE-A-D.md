@@ -65,6 +65,13 @@ developer workflows are deliberately outside this effort.
   The gateway registers with the CA and reloads all three listeners after
   every CRL publication, including out-of-band revocation. A live peer
   verifier rejects revoked serials even if a TLS context reload fails.
+- Encrypted CA backup/restore plus scheduled local backup automation
+  (systemd timer and Windows Scheduled Task), process-safe overlap prevention,
+  restore-before-publish verification, local retention, and optional OpenSSH
+  SFTP replication with strict host-key checking and remote SHA-256 verification
+  (PR #91). Failed remote replication preserves the verified local backup and
+  does not prune previous history. The exact-head suite passed 665 tests. See
+  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
 - Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
   two-node renewal, durable revocation, CA/enrollment database recovery, and
   controller renewal-listener restart. PR #88 exercises the real supervised
@@ -108,11 +115,14 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- CA-key recovery, scheduled backup automation, and off-host replication
-  remain open. The encrypted backup/restore primitive is implemented; operators
-  still manage backup cadence, off-host retention, and independent passphrases.
-  See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline
-  procedure.
+- Full controller security-state recovery remains open because the
+  `NodeEnrollmentService` bootstrap-token database is not yet included in the
+  scheduled backup bundle. Implement a consistent encrypted backup/restore of
+  that database with the CA state, then test token replay prevention and full
+  controller disaster recovery. Remote-destination retention and periodic
+  off-host restore drills also remain operator-managed; CA key rotation and
+  multi-CA migration are separate release gates. See
+  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
