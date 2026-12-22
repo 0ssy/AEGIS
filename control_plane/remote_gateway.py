@@ -80,6 +80,7 @@ class RemoteTransportGateway:
         enrollment_service: Optional[Any] = None,
         enrollment_host: str = "127.0.0.1",
         enrollment_port: int = 9446,
+        controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         required = {
             "server_cert": server_cert,
@@ -122,6 +123,7 @@ class RemoteTransportGateway:
         self.credentials = credentials
         self.controller_credential = controller_credential
         self.controller_lease = controller_lease
+        self.controller_lease_provider = controller_lease_provider
         self.local_inbox_for_node = local_inbox_for_node
         self.on_error = on_error
 
