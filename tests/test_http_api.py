@@ -16,6 +16,7 @@ from control_plane.builds import BuildRecord, BuildStatus
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
+from control_plane.rollouts import RolloutStore, RolloutPhase
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 
@@ -58,9 +59,11 @@ class TestAegisHTTPAPI(unittest.TestCase):
         ))
         self.deployment = FakeDeploymentService()
         self.secret_store = SQLiteSecretStore(":memory:",Fernet.generate_key())
+        self.rollout_store = RolloutStore()
         self.api = AegisHTTPAPI(
             repository=self.repository,deployment_service=self.deployment,
-            secret_store=self.secret_store,bearer_token=TOKEN,port=0,
+            secret_store=self.secret_store,rollout_store=self.rollout_store,
+            bearer_token=TOKEN,port=0,
         )
         self.thread = threading.Thread(target=self.api.serve_forever,daemon=True)
         self.thread.start()
@@ -71,6 +74,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.api.server_close()
         self.thread.join(timeout=2)
         self.secret_store.close()
+        self.rollout_store.close()
         self.repository.close()
 
     def request(self,path,*,method="GET",body=None,token=TOKEN,idempotency_key=None):
@@ -89,6 +93,33 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 return response.status,json.loads(response.read())
         except HTTPError as exc:
             return exc.code,json.loads(exc.read())
+
+    def test_rollout_history_endpoints_list_details_and_events(self):
+        record = self.rollout_store.create(
+            scope="project-a", workload_id="web",
+            previous_generation=1, previous_node_id="node-a",
+            target_generation=2, target_node_id="node-b",
+            stateful=False, now=NOW,
+        )
+        self.rollout_store.transition(
+            record.rollout_id,
+            expected_phase=RolloutPhase.PREPARING,
+            phase=RolloutPhase.WAITING_READINESS,
+            now=NOW,
+            detail="candidate dispatched",
+        )
+        status, body = self.request("/v1/rollouts?scope=project-a")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rollouts"][0]["rollout_id"], record.rollout_id)
+        status, detail = self.request("/v1/rollouts/" + record.rollout_id)
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["rollout"]["phase"], "WAITING_READINESS")
+        self.assertEqual(len(detail["events"]), 2)
+
+    def test_rollout_history_endpoints_require_authentication(self):
+        status, body = self.request("/v1/rollouts", token=None)
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"], "unauthorized")
 
     def test_server_does_not_abandon_inflight_handler_threads_on_close(self):
         self.assertFalse(self.api.server.daemon_threads)

@@ -95,6 +95,7 @@ class AegisHTTPAPI:
         secret_store: Any = None,
         volume_provider: Any = None,
         remote_gateway: Any = None,
+        rollout_store: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -116,6 +117,7 @@ class AegisHTTPAPI:
         self.secret_store = secret_store
         self.volume_provider = volume_provider
         self.remote_gateway = remote_gateway
+        self.rollout_store = rollout_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -172,6 +174,38 @@ class AegisHTTPAPI:
                     return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
+                    return
+                if method == "GET" and path == "/v1/rollouts":
+                    if api.rollout_store is None:
+                        self._send(503, {"error": "rollout history is not configured"})
+                        return
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    for key in ("scope", "workload_id"):
+                        if len(query.get(key, [])) > 1:
+                            self._send(400, {"error": f"at most one {key} filter is allowed"})
+                            return
+                    scope = query.get("scope", [None])[0]
+                    workload_id = query.get("workload_id", [None])[0]
+                    records = api.rollout_store.list(scope=scope, workload_id=workload_id)
+                    self._send(200, {"rollouts": [_json_value(item) for item in records]})
+                    return
+                if method == "GET" and path.startswith("/v1/rollouts/"):
+                    if api.rollout_store is None:
+                        self._send(503, {"error": "rollout history is not configured"})
+                        return
+                    rollout_id = unquote(path[len("/v1/rollouts/"):])
+                    if not rollout_id or "/" in rollout_id or len(rollout_id) > 64:
+                        self._send(400, {"error": "rollout ID is invalid"})
+                        return
+                    try:
+                        record = api.rollout_store.get(rollout_id)
+                    except KeyError:
+                        self._send(404, {"error": "rollout not found"})
+                        return
+                    self._send(200, {
+                        "rollout": _json_value(record),
+                        "events": _json_value(api.rollout_store.events(rollout_id)),
+                    })
                     return
                 try:
                     if path == "/v1/secrets":
