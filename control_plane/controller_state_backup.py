@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from .node_store import NodeStateStore, PersistentNodeRegistry
 from .state_store import SQLiteStateRepository
+from .durable_scheduler import DurableSchedulerStore
 
 
 class ControllerStateBackupError(RuntimeError):
@@ -36,7 +37,9 @@ _NONCE_BYTES: Final[int] = 12
 _KEY_BYTES: Final[int] = 32
 _ITERATIONS: Final[int] = 600_000
 _MAX_BACKUP_BYTES: Final[int] = 256 * 1024 * 1024
-_FILES: Final[tuple[str, ...]] = ("nodes.json", "desired-state.sqlite")
+_FILES: Final[tuple[str, ...]] = (
+    "nodes.json", "desired-state.sqlite", "scheduler.sqlite",
+)
 
 
 def _derive_key(passphrase: bytes, salt: bytes) -> bytes:
@@ -63,6 +66,7 @@ def _fsync_directory(path: Path) -> None:
 def create_controller_state_backup(
     node_registry: PersistentNodeRegistry,
     state_repository: SQLiteStateRepository,
+    scheduler_store: DurableSchedulerStore,
     *,
     passphrase: bytes,
 ) -> bytes:
@@ -77,6 +81,8 @@ def create_controller_state_backup(
         raise TypeError("node_registry must be a PersistentNodeRegistry")
     if not isinstance(state_repository, SQLiteStateRepository):
         raise TypeError("state_repository must be a SQLiteStateRepository")
+    if not isinstance(scheduler_store, DurableSchedulerStore):
+        raise TypeError("scheduler_store must be a DurableSchedulerStore")
     if not isinstance(passphrase, bytes) or len(passphrase) < 16:
         raise ValueError("backup passphrase must contain at least 16 bytes")
 
@@ -84,17 +90,28 @@ def create_controller_state_backup(
         root = Path(temporary)
         nodes_path = root / "nodes.json"
         database_path = root / "desired-state.sqlite"
+        scheduler_path = root / "scheduler.sqlite"
         node_store = NodeStateStore(nodes_path)
 
+        # Global backup lock order: fleet registry -> desired-state repository
+        # -> scheduler store. Runtime operations use at most one of these
+        # stores at a time, so the backup does not invert a cross-store lock.
         with node_registry._lock:
             with state_repository._lock:
-                node_store.save(node_registry._registry)
-                destination = sqlite3.connect(str(database_path))
-                try:
-                    state_repository._db.backup(destination)
-                    destination.commit()
-                finally:
-                    destination.close()
+                with scheduler_store._lock:
+                    node_store.save(node_registry._registry)
+                    destination = sqlite3.connect(str(database_path))
+                    try:
+                        state_repository._db.backup(destination)
+                        destination.commit()
+                    finally:
+                        destination.close()
+                    scheduler_destination = sqlite3.connect(str(scheduler_path))
+                    try:
+                        scheduler_store.connection.backup(scheduler_destination)
+                        scheduler_destination.commit()
+                    finally:
+                        scheduler_destination.close()
 
         plaintext_buffer = BytesIO()
         with zipfile.ZipFile(
@@ -232,6 +249,27 @@ def restore_controller_state_backup(
                 )
         finally:
             database.close()
+
+        scheduler_database = sqlite3.connect(str(stage / "scheduler.sqlite"))
+        try:
+            result = scheduler_database.execute("PRAGMA integrity_check").fetchone()
+            if result is None or result[0] != "ok":
+                raise ControllerStateBackupError(
+                    "scheduler database failed its integrity check"
+                )
+            scheduler_tables = {
+                row[0] for row in scheduler_database.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if not {
+                "controller_lease", "workload_lease", "dispatch_record",
+            }.issubset(scheduler_tables):
+                raise ControllerStateBackupError(
+                    "scheduler database is missing required controller tables"
+                )
+        finally:
+            scheduler_database.close()
 
         os.chmod(stage, 0o700)
         _fsync_directory(stage)
