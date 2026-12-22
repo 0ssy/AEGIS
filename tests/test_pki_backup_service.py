@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 import tempfile
 import threading
@@ -148,6 +149,8 @@ class TestSFTPBackupDestination(unittest.TestCase):
         self.identity = self.root / "backup-key"
         self.known_hosts = self.root / "known_hosts"
         self.identity.write_text("test-key-material", encoding="utf-8")
+        if os.name != "nt":
+            self.identity.chmod(0o600)
         self.known_hosts.write_text(
             "backup.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n",
             encoding="utf-8",
