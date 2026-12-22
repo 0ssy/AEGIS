@@ -77,7 +77,7 @@ class DeploymentRequest:
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy",
-            "working_directory", "network_mode", "ports", "secret_refs", "ephemeral_storage_mb", "volumes",
+            "working_directory", "network_mode", "ports", "secret_refs", "ephemeral_storage_mb", "volumes", "egress_policy",
         }
         config = dict(self.config)
         if not set(config).issubset(allowed):
@@ -241,6 +241,11 @@ class DeploymentRequest:
             "network_mode": network_mode,
             "ports": normalized_ports,
         }
+        if "egress_policy" in config:
+            if network_mode != "overlay":
+                raise ValueError("config.egress_policy requires overlay networking")
+            policy = ProjectEgressPolicy.from_config(self.build.scope, config["egress_policy"])
+            normalized["egress_policy"] = policy.to_config()
         if normalized_secret_refs:
             normalized["secret_refs"] = normalized_secret_refs
         if normalized_volumes:
@@ -284,6 +289,7 @@ class DeploymentService:
         volume_provider: Any = None,
         artifact_distribution_available: Optional[Callable[[], bool]] = None,
         placement_scheduler: Any = None,
+        egress_proxy_provider: Any = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -320,6 +326,9 @@ class DeploymentService:
         self.volume_provider = volume_provider
         self.artifact_distribution_available = artifact_distribution_available
         self.placement_scheduler = placement_scheduler
+        if egress_proxy_provider is not None and not callable(getattr(egress_proxy_provider, "ensure_project_proxy", None)):
+            raise ValueError("egress_proxy_provider must expose ensure_project_proxy")
+        self.egress_proxy_provider = egress_proxy_provider
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -331,6 +340,19 @@ class DeploymentService:
                 self.overlay_network_provider.ensure_project_network(request.build.scope)
             except Exception as exc:
                 raise DeploymentError("project overlay network could not be provisioned") from exc
+        egress_proxy_endpoint = None
+        if "egress_policy" in request.config:
+            if self.egress_proxy_provider is None:
+                raise DeploymentError("project egress policy is configured but no egress proxy provider is available")
+            policy = ProjectEgressPolicy.from_config(
+                request.build.scope, request.config["egress_policy"]
+            )
+            try:
+                egress_proxy_endpoint = self.egress_proxy_provider.ensure_project_proxy(
+                    request.build.scope, policy
+                )
+            except Exception as exc:
+                raise DeploymentError("default-deny project egress proxy could not be provisioned") from exc
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
         if (
@@ -431,12 +453,32 @@ class DeploymentService:
             ownership=Ownership.AEGIS,
             metadata={"node_id": target_node_id},
         )
+        runtime_config = {
+            key: value for key, value in request.config.items()
+            if key != "egress_policy"
+        }
+        if egress_proxy_endpoint is not None:
+            environment = dict(runtime_config.get("env", {}))
+            reserved_proxy_names = {
+                "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+                "NO_PROXY", "no_proxy",
+            }
+            if reserved_proxy_names.intersection(environment):
+                raise DeploymentError(
+                    "proxy environment variables are managed by AEGIS egress policy"
+                )
+            environment.update({
+                "HTTP_PROXY": egress_proxy_endpoint,
+                "HTTPS_PROXY": egress_proxy_endpoint,
+                "NO_PROXY": "localhost,127.0.0.1,::1",
+            })
+            runtime_config["env"] = environment
         spec: dict[str, Any] = {
             "generation": request.generation,
             "runtime": "oci",
             "resource_contract_version": request.resource_contract_version,
             "artifact_id": build.artifact_id,
-            "config": dict(request.config),
+            "config": runtime_config,
         }
         if request.readiness_probe is not None:
             spec["readiness_probe"] = request.readiness_probe
