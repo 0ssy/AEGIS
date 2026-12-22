@@ -379,7 +379,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
         def runner(command, **kwargs):
             calls.append(command)
             return subprocess.CompletedProcess(
-                command, 0, stdout="/var/lib/docker\\n", stderr=""
+                command, 0, stdout="/var/lib/docker\n", stderr=""
             )
         adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
         self.assertEqual(adapter.storage_root(), "/var/lib/docker")
