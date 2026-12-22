@@ -115,6 +115,7 @@ class TestZFSBlockReplicationProvider(unittest.TestCase):
             known_hosts_file=str(self.known_hosts),
             destination_mountpoint=lambda policy: "/var/lib/aegis/volumes/vol-1",
             temporary_dir=str(self.root / "streams"),
+            verify_fencing_proof=lambda proof: proof.signature == "verified-by-coordinator",
             runner=self.runner,
             clock=lambda: NOW,
         )
