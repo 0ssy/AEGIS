@@ -122,6 +122,10 @@ class RemoteTransportGateway:
             raise ValueError("on_error must be callable")
         enrollment_authority = None
         if enrollment_service is not None:
+            if peer_identity_verifier is None or not callable(peer_identity_verifier):
+                raise ValueError(
+                    "peer_identity_verifier is required when node certificate renewal is enabled"
+                )
             enrollment_authority = getattr(enrollment_service, "authority", None)
             if enrollment_authority is None or not callable(
                 getattr(enrollment_authority, "register_crl_listener", None)
