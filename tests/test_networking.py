@@ -13,6 +13,7 @@ class DockerSwarmOverlayNetworkProviderTests(unittest.TestCase):
         return {
             "Name": DockerSwarmOverlayNetworkProvider.network_name(scope),
             "Driver": "overlay",
+            "Scope": "swarm",
             "Internal": True,
             "Attachable": True,
             "Labels": {"io.aegis.managed": "true", "io.aegis.scope": scope},
