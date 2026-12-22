@@ -303,6 +303,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
         inspected = {
             "Name": "/" + DockerCLIAdapter._name("node-a", "web", 3, "project-a"),
             "Config": {"Labels": labels},
+            "State": {"Running": True},
         }
         stats = {
             "ID": full_id[:12],
@@ -359,7 +360,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
             if args[:2] == ["container", "inspect"]:
                 return subprocess.CompletedProcess(
                     command, 0,
-                    stdout=json.dumps([{"Name": "/foreign-container", "Config": {"Labels": labels}}]),
+                    stdout=json.dumps([{"Name": "/foreign-container", "Config": {"Labels": labels}, "State": {"Running": True}}]),
                     stderr="",
                 )
             raise AssertionError(args)
