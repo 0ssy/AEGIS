@@ -160,6 +160,39 @@ A restore never overwrites an existing volume. The target node's provider
 assigns the restored volume to its own node identity. The source archive remains
 available until retention or explicit deletion removes it.
 
+## Managing a remote node directly
+
+A remote node's agent has its own provider under that node's configured
+`data_dir/storage`. Until controller-to-node volume-management operations are
+added to the mTLS gateway, an operator can manage that provider on the node
+through SSH using the storage CLI.
+
+For example, after copying a source backup archive into the target node's
+`<data_dir>/storage/imports/database-backup.tar`:
+
+```bash
+python -m control_plane.storage_cli \
+  --root-dir /var/lib/aegis/node-b/storage \
+  --node-id node-b \
+  backup import \
+  --filename database-backup.tar \
+  --backup-id database-backup-from-node-a \
+  --scope project-a \
+  --sha256 <source-backup-sha256>
+
+python -m control_plane.storage_cli \
+  --root-dir /var/lib/aegis/node-b/storage \
+  --node-id node-b \
+  backup restore \
+  --backup-id database-backup-from-node-a \
+  --new-volume-id database-restored
+```
+
+The CLI is also available for local volume provisioning, listing, deletion,
+snapshot creation/listing/restoration, and backup creation/listing/deletion.
+It redacts host paths in its output. The operator must ensure the supplied
+`--node-id` matches the node's configured stable identity.
+
 ## Operational limitations and remaining hardening
 
 The portable archive import/restore path is tested with two independent
