@@ -374,7 +374,13 @@ class NodeEnrollmentService:
         self.fleet = fleet
         self.authority = authority
         self._lock = threading.RLock()
-        self._db = sqlite3.connect(database_path, check_same_thread=False)
+        database = Path(database_path).expanduser().resolve()
+        database.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(database), check_same_thread=False)
+        try:
+            os.chmod(database, 0o600)
+        except OSError:
+            pass
         self._db.execute(
             """CREATE TABLE IF NOT EXISTS enrollment_token (
                 token_hash TEXT PRIMARY KEY,
