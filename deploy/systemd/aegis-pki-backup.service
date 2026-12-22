@@ -13,7 +13,7 @@ UMask=0077
 Environment=PYTHONUNBUFFERED=1
 LoadCredential=ca-passphrase:/etc/aegis/secrets/ca-passphrase
 LoadCredential=backup-passphrase:/etc/aegis/secrets/backup-passphrase
-ExecStart=/opt/aegis/.venv/bin/python -m control_plane.pki_backup_cli backup-once --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment.sqlite --backup-dir /var/backups/aegis/pki --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --retention-count 30
+ExecStart=/opt/aegis/.venv/bin/python -m control_plane.pki_backup_cli backup-once --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite --backup-dir /var/backups/aegis/pki --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --retention-count 30
 
 NoNewPrivileges=yes
 PrivateTmp=yes
