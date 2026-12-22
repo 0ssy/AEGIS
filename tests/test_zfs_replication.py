@@ -36,7 +36,7 @@ class ZFSRunner:
                 if prop == "encryption":
                     return subprocess.CompletedProcess(command, 0, "aes-256-gcm\n", "")
                 if prop == "guid":
-                    value = SOURCE_GUID if "previous" in target else CURRENT_GUID
+                    value = SOURCE_GUID if "20261221" in target else CURRENT_GUID
                     return subprocess.CompletedProcess(command, 0, value + "\n", "")
             if args[0] == "snapshot":
                 return subprocess.CompletedProcess(command, 0, "", "")
@@ -50,10 +50,10 @@ class ZFSRunner:
             if remote.startswith("zfs list"):
                 return subprocess.CompletedProcess(
                     command, 0,
-                    "tank/replica/project/volume@aegis-20261221T120000Z-previous\n", "",
+                    "tank/replica/project/volume@aegis-20261221T120000Z-abcdef12\n", "",
                 )
             if "guid" in remote:
-                value = SOURCE_GUID if "previous" in remote else CURRENT_GUID
+                value = SOURCE_GUID if "20261221" in remote else CURRENT_GUID
                 return subprocess.CompletedProcess(command, 0, value + "\n", "")
             if "readonly" in remote and remote.startswith("zfs get"):
                 return subprocess.CompletedProcess(command, 0, self.readonly + "\n", "")
