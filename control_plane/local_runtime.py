@@ -626,37 +626,66 @@ class LocalControlPlaneRuntime:
         return self.rollout_coordinator
 
     def configure_volume_replication(
-        self, *, remote_gateway: Any,
-        source_online: Callable[[Any], bool],
+        self, *, source_online: Callable[[Any], bool],
+        remote_gateway: Any = None,
+        replication_provider: Any = None,
         fence_source: Any = None,
         verify_fence: Any = None,
         promote_replica: Any = None,
         checkpoint_provider: Any = None,
     ) -> VolumeReplicationCoordinator:
-        """Wire local encrypted checkpoints to signed mTLS replication.
+        """Configure archive replication or a native block-replication provider.
 
-        The default checkpoint provider requires a detached volume and an
-        encrypted backup keyring. Online snapshots and source fencing remain
-        explicit host-specific adapters.
+        The default path uses encrypted local-filesystem checkpoints and the
+        signed mTLS remote gateway. An optional provider may supply native
+        incremental replication and promotion operations (for example, ZFS).
+        Source fencing remains explicitly host-specific and fail-closed.
         """
         if self._started:
             raise RuntimeError("configure volume replication before starting the local runtime")
         if self.volume_replication_coordinator is not None:
             raise RuntimeError("volume replication is already configured")
-        provider = checkpoint_provider or LocalFilesystemCheckpointProvider(
-            self.volume_provider, source_node_id=self.node_id
-        )
-        remote_replicator = RemoteGatewayBackupReplicator(remote_gateway)
+        if not callable(source_online):
+            raise ValueError("source_online must be callable")
+
+        if replication_provider is None:
+            if remote_gateway is None:
+                raise ValueError("remote_gateway or replication_provider is required")
+            provider = checkpoint_provider or LocalFilesystemCheckpointProvider(
+                self.volume_provider, source_node_id=self.node_id
+            )
+            remote_replicator = RemoteGatewayBackupReplicator(remote_gateway)
+            create_checkpoint = provider
+            replicate_checkpoint = remote_replicator.replicate
+            verify_checkpoint = remote_replicator.verify
+            prune_checkpoints = getattr(provider, "prune", None)
+            promotion = promote_replica
+        else:
+            required = (
+                "create_checkpoint", "replicate_checkpoint",
+                "verify_checkpoint", "promote_replica",
+            )
+            if any(not callable(getattr(replication_provider, name, None)) for name in required):
+                raise ValueError("replication_provider does not implement the checkpoint/promotion contract")
+            if remote_gateway is not None:
+                raise ValueError("remote_gateway cannot be combined with replication_provider")
+            provider = replication_provider
+            create_checkpoint = checkpoint_provider or provider.create_checkpoint
+            replicate_checkpoint = provider.replicate_checkpoint
+            verify_checkpoint = provider.verify_checkpoint
+            prune_checkpoints = getattr(provider, "prune", None)
+            promotion = promote_replica or provider.promote_replica
+
         self.volume_replication_coordinator = VolumeReplicationCoordinator(
             self.volume_replication_store,
-            create_checkpoint=provider,
-            replicate_checkpoint=remote_replicator.replicate,
-            verify_checkpoint=remote_replicator.verify,
+            create_checkpoint=create_checkpoint,
+            replicate_checkpoint=replicate_checkpoint,
+            verify_checkpoint=verify_checkpoint,
             source_online=source_online,
-            prune_checkpoints=getattr(provider, "prune", None),
+            prune_checkpoints=prune_checkpoints,
             fence_source=fence_source,
             verify_fence=verify_fence,
-            promote_replica=promote_replica,
+            promote_replica=promotion,
             clock=self.clock,
         )
         return self.volume_replication_coordinator
