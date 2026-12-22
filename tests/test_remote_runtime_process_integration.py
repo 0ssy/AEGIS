@@ -1,5 +1,8 @@
 import json
 import multiprocessing
+import select
+import socketserver
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 import queue
@@ -208,7 +211,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
             "node_key_id": "node-key",
             "node_secret": self.node_credential.secret,
             "acknowledgement_url": f"https://127.0.0.1:{self.ack_port}",
-            "heartbeat_url": f"https://127.0.0.1:{self.heartbeat_port}",
+            "heartbeat_url": info.get("heartbeat_url", f"https://127.0.0.1:{self.heartbeat_port}"),
             "control_plane_ca": str(self.ca_path),
             "node_client_cert": str(self.node_cert),
             "node_client_key": str(self.node_key),
@@ -408,6 +411,61 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class _PartitionProxyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        proxy = self.server.proxy
+        if proxy.blocked:
+            return
+        try:
+            upstream = socket.create_connection(proxy.upstream, timeout=2)
+        except OSError:
+            return
+        sockets = (self.request, upstream)
+        try:
+            while True:
+                readable, _, exceptional = select.select(sockets, [], sockets, 0.2)
+                if exceptional:
+                    return
+                for source in readable:
+                    try:
+                        payload = source.recv(65536)
+                    except OSError:
+                        return
+                    if not payload:
+                        return
+                    target = upstream if source is self.request else self.request
+                    target.sendall(payload)
+        except OSError:
+            return
+        finally:
+            upstream.close()
+
+
+class _PartitionProxyServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+class PartitionableTCPProxy:
+    """Transparent TCP relay that can drop new connections to simulate a partition."""
+    def __init__(self, upstream):
+        self.upstream = upstream
+        self.blocked = False
+        self.server = _PartitionProxyServer(("127.0.0.1", 0), _PartitionProxyHandler)
+        self.server.proxy = self
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def address(self):
+        return self.server.server_address
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
 
 
 class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
@@ -780,6 +838,82 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_live_node_survives_heartbeat_network_partition_and_rejects_stale_epoch_after_recovery(self):
+        proxy = PartitionableTCPProxy(("127.0.0.1", self.heartbeat_port))
+        self.addCleanup(proxy.close)
+        self.nodes["node-a"]["heartbeat_url"] = (
+            f"https://127.0.0.1:{proxy.address[1]}"
+        )
+
+        self._start_node("node-a")
+        self._start_node("node-b")
+        self._wait_for(
+            lambda: all(
+                self.fleet.get(node_id).health == NodeHealth.ONLINE
+                for node_id in self.nodes
+            ),
+            "both nodes authenticate before partition",
+        )
+
+        artifact = self.root / "partition-image.tar"
+        artifact.write_bytes(b"network-partition OCI fixture")
+        artifact_id = "sha256:" + "e" * 64
+        for node_id in self.nodes:
+            self.assertTrue(
+                self.gateway.distribute_artifact(
+                    node_id, artifact_id, str(artifact)
+                ).imported
+            )
+
+        proxy.blocked = True
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
+            "heartbeat loss marks node-a offline",
+            timeout=8,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+
+        # The node process and its command endpoint remain alive during the
+        # partition. The controller advances its epoch while node-a is isolated.
+        self.controller_epoch = 2
+        self.lease_until = (
+            datetime.now(timezone.utc) + timedelta(hours=1)
+        ).isoformat()
+        proxy.blocked = False
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node-a heartbeat recovers through the restored network path",
+            timeout=10,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+
+        stale, stale_now = self._command(
+            "node-a", "stale-after-partition", 1,
+            "partition-stale-epoch-command", 1,
+        )
+        with self.assertRaises(PermissionError):
+            self._send("node-a", stale, stale_now, 2)
+        self.assertEqual(self._execution_records("node-a"), [])
+
+        fresh, fresh_now = self._command(
+            "node-a", "recovered-workload", 1,
+            "partition-recovered-epoch-command", 2,
+        )
+        self.assertTrue(self._send("node-a", fresh, fresh_now, 2).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-a")) == 1
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 1,
+            "new-epoch workload executes after network recovery",
+        )
+        self.assertEqual(
+            self._execution_records("node-a")[0]["workload_id"],
+            "recovered-workload",
+        )
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+        self.assertEqual(self._drain_node_errors("node-b"), [])
 
 
 if __name__ == "__main__":
