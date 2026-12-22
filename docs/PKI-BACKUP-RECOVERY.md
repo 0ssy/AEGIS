@@ -178,6 +178,66 @@ restart the service. For restore, use
 [paired recovery-set documentation](PAIRED-RECOVERY-SETS.md); restore publishes
 both PKI and controller state under one new directory.
 
+### Scheduled paired recovery sets
+
+For unattended full-controller backups, use the paired service rather than the
+older CA-only timer. The paired runner records whether the controller service
+was active, stops it before snapshotting, waits for the durable controller
+lease to expire, creates and restore-verifies the paired recovery set, performs
+configured SFTP replication, and restarts the service in a finally path.
+If the service was already stopped, the runner leaves it stopped.
+
+#### Linux systemd
+
+Install the paired unit and timer, then disable the older CA-only timer to
+avoid redundant backup jobs:
+
+```sh
+sudo install -m 0644 deploy/systemd/aegis-paired-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/aegis-paired-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl disable --now aegis-pki-backup.timer
+sudo systemctl enable --now aegis-paired-backup.timer
+systemctl list-timers aegis-paired-backup.timer
+sudo systemctl start aegis-paired-backup.service
+sudo journalctl -u aegis-paired-backup.service --since today
+```
+
+The unit runs as root because it must stop and restart the controller service.
+It uses systemd credentials for both passphrases and filesystem restrictions
+for the AEGIS state and backup directories. Review and adjust the service name,
+paths, SSH options, and ReadWritePaths to match the host. The wrapper waits
+up to 300 seconds for the old controller lease to expire and fails closed if
+it remains live. A failed backup still attempts to restore the service to its
+previous running state.
+
+#### Windows Scheduled Task
+
+Register or update the task with all three controller stores. Run PowerShell
+elevated under the account that will own the task:
+
+```powershell
+.\scripts\register-aegis-pki-backup-task.ps1 `
+  -RepoRoot "C:\AEGIS" `
+  -PythonExecutable "C:\Python313\python.exe" `
+  -PkiDirectory "C:\ProgramData\AEGIS\pki" `
+  -BackupDirectory "D:\AEGIS-Backups\controller" `
+  -CaPassphraseFile "C:\ProgramData\AEGIS\secrets\ca.pass" `
+  -BackupPassphraseFile "C:\ProgramData\AEGIS\secrets\backup.pass" `
+  -EnrollmentDatabasePath "C:\ProgramData\AEGIS\enrollment.sqlite" `
+  -NodeRegistryPath "C:\ProgramData\AEGIS\nodes.json" `
+  -DesiredStateDatabasePath "C:\ProgramData\AEGIS\state.sqlite" `
+  -SchedulerDatabasePath "C:\ProgramData\AEGIS\scheduler.sqlite" `
+  -ControllerServiceName "AEGIS"
+```
+
+The task must run with highest privileges and the task identity must be allowed
+to stop/start the named Windows service and access the controller stores. The
+runner leaves a service that was already stopped in the stopped state. If any
+controller-store path is supplied, all three are required and the paired
+workflow is selected; without them, the registration script retains its
+legacy CA-only mode.
+
 ### Optional OpenSSH SFTP replication
 
 Pass all five options to `backup-once` (or configure them in the scheduler):

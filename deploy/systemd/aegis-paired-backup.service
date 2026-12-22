@@ -1,0 +1,30 @@
+[Unit]
+Description=Create, verify, and replicate a paired AEGIS controller recovery set
+Documentation=file:/opt/aegis/docs/RECOVERY-DRILLS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/aegis
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+LoadCredential=ca-passphrase:/etc/aegis/secrets/ca-passphrase
+LoadCredential=backup-passphrase:/etc/aegis/secrets/backup-passphrase
+ExecStart=/opt/aegis/.venv/bin/python /opt/aegis/scripts/run_paired_backup.py --controller-service aegis.service --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite --backup-dir /var/backups/aegis/controller --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --node-registry /var/lib/aegis/nodes.json --desired-state-db /var/lib/aegis/state.sqlite --scheduler-db /var/lib/aegis/scheduler.sqlite --retention-count 30
+
+TimeoutStartSec=15min
+KillSignal=SIGINT
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/aegis /var/backups/aegis/controller

@@ -132,16 +132,16 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- PR #102 adds paired recovery-set packaging, staged atomic restore,
-  scheduler retention, and off-host replication. The operator CLI now wires
-  the live controller-state stores into the scheduler when supplied with the
-  three store paths and the explicit `--controller-runtime-stopped`
-  acknowledgement; it also refuses a still-live controller lease. The CLI
-  requires the operator to stop the controller and all remote listeners before
-  the backup. Node-local command inboxes, runtime state, OCI images, and volume
-  data remain outside this recovery set and need separate node/storage recovery
-  procedures. The isolated restore-drill command (`python -m scripts.verify_recovery_set`)
-  now restores a recovery set into a private temporary directory, reopens the CA,
+- Paired recovery-set packaging, staged atomic restore, local retention, and
+  strict-host-key SFTP replication are implemented. The scheduled paired
+  runner stops the controller service when it is active, waits for the durable
+  controller lease to expire, creates and restore-verifies the recovery set,
+  replicates it, and restores the service to its prior running state. Linux
+  systemd and Windows Scheduled Task configurations are documented. Node-local
+  command inboxes, runtime state, OCI images, and volume data remain outside
+  this recovery set and need separate node/storage recovery procedures. The
+  isolated restore-drill command (`python -m scripts.verify_recovery_set`)
+  restores a recovery set into a private temporary directory, reopens the CA,
   validates the node registry, and checks both SQLite stores without touching
   active data. A monthly drill against a copy fetched from the off-host
   destination remains an operator acceptance gate; CA key rotation and multi-CA
@@ -165,7 +165,9 @@ separately from enrollment, place workloads on eligible nodes, transfer and
 verify immutable artifacts, execute commands remotely, ingest authenticated
 heartbeats and acknowledgements, reject revoked/mismatched identities, and
 recover safely after a node disconnect/reconnect. Capacity reservations must
-not overcommit nodes under concurrent deployment requests.
+not overcommit nodes under concurrent deployment requests. Paired recovery
+acceptance must additionally restore a copy fetched from the off-host
+destination in an isolated environment and retain the drill report and digest.
 
 ## B — Compute and workload runtime
 
