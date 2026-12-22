@@ -84,6 +84,7 @@ class NodeCertificateAuthority:
         self.crl_path = self.storage_dir / "ca-crl.pem"
         self._passphrase = passphrase
         self._lock = threading.RLock()
+        self._crl_listeners: dict[str, Callable[[str], None]] = {}
         self._db = sqlite3.connect(
             str(self.storage_dir / "revocations.sqlite"),
             check_same_thread=False,
@@ -109,6 +110,24 @@ class NodeCertificateAuthority:
         else:
             self._create_ca()
         self.generate_crl()
+
+    def register_crl_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Register a TLS trust-store reload callback for each newly written CRL.
+
+        The callback receives the path to the atomically published CRL file.
+        The returned function unregisters the callback and is safe to call
+        more than once.
+        """
+        if not callable(listener):
+            raise ValueError("CRL listener must be callable")
+        listener_id = secrets.token_hex(16)
+        with self._lock:
+            self._crl_listeners[listener_id] = listener
+
+        def unregister():
+            with self._lock:
+                self._crl_listeners.pop(listener_id, None)
+        return unregister
 
     @property
     def certificate_pem(self) -> bytes:
@@ -336,6 +355,17 @@ class NodeCertificateAuthority:
                 os.chmod(self.crl_path, 0o644)
             except OSError:
                 pass
+            listeners = tuple(self._crl_listeners.values())
+            failures = []
+            for listener in listeners:
+                try:
+                    listener(str(self.crl_path))
+                except Exception as exc:
+                    failures.append(exc)
+            if failures:
+                raise PKIError(
+                    f"CRL was written but {len(failures)} TLS listener(s) failed to reload"
+                ) from failures[0]
             return pem
 
 
