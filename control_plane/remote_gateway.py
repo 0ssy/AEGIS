@@ -6,6 +6,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from .artifact_transfer import NodeArtifactHTTPClient
+from .enrollment_transport import NodeEnrollmentHTTPServer
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
     NodeFleetMonitor,
@@ -76,6 +77,9 @@ class RemoteTransportGateway:
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         node_client_crl: Optional[str] = None,
+        enrollment_service: Optional[Any] = None,
+        enrollment_host: str = "127.0.0.1",
+        enrollment_port: int = 9446,
     ):
         required = {
             "server_cert": server_cert,
@@ -166,6 +170,16 @@ class RemoteTransportGateway:
             peer_identity_verifier=peer_identity_verifier,
             client_crl=node_client_crl,
         )
+        self.enrollment_server = (
+            NodeEnrollmentHTTPServer(
+                enrollment_service,
+                host=enrollment_host,
+                port=enrollment_port,
+                server_cert=server_cert,
+                server_key=server_key,
+            )
+            if enrollment_service is not None else None
+        )
 
         self.remote_inboxes = {}
         self.artifact_clients = {}
@@ -212,6 +226,13 @@ class RemoteTransportGateway:
     @property
     def heartbeat_address(self) -> tuple[str, int]:
         host, port = self.heartbeat_server.address[:2]
+        return str(host), int(port)
+
+    @property
+    def enrollment_address(self) -> Optional[tuple[str, int]]:
+        if self.enrollment_server is None:
+            return None
+        host, port = self.enrollment_server.address[:2]
         return str(host), int(port)
 
     def inbox_for_node(self, node_id: str):
@@ -282,6 +303,12 @@ class RemoteTransportGateway:
                     daemon=True,
                 ),
             ]
+            if self.enrollment_server is not None:
+                self._threads.insert(2, threading.Thread(
+                    target=self.enrollment_server.serve_forever,
+                    name="aegis-node-enrollment",
+                    daemon=True,
+                ))
             started = []
             try:
                 for thread in self._threads:
@@ -289,7 +316,10 @@ class RemoteTransportGateway:
                     started.append(thread)
             except Exception:
                 self._stop.set()
-                for server in (self.acknowledgement_server, self.heartbeat_server):
+                servers = [self.acknowledgement_server, self.heartbeat_server]
+                if self.enrollment_server is not None:
+                    servers.append(self.enrollment_server)
+                for server in servers:
                     try:
                         server.shutdown()
                     except Exception:
@@ -304,12 +334,15 @@ class RemoteTransportGateway:
             if self._closed:
                 return
             self._stop.set()
+            servers = [self.acknowledgement_server, self.heartbeat_server]
+            if self.enrollment_server is not None:
+                servers.append(self.enrollment_server)
             if self._started:
-                self.acknowledgement_server.shutdown()
-                self.heartbeat_server.shutdown()
+                for server in servers:
+                    server.shutdown()
             else:
-                self.acknowledgement_server.server.server_close()
-                self.heartbeat_server.server.server_close()
+                for server in servers:
+                    server.server.server_close()
             for thread in self._threads:
                 thread.join(timeout=15)
             alive = [thread.name for thread in self._threads if thread.is_alive()]
