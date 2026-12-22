@@ -140,9 +140,13 @@ developer workflows are deliberately outside this effort.
   requires the operator to stop the controller and all remote listeners before
   the backup. Node-local command inboxes, runtime state, OCI images, and volume
   data remain outside this recovery set and need separate node/storage recovery
-  procedures. Periodic off-host restore drills remain an operator acceptance
-  gate; CA key rotation and multi-CA migration are separate release gates.
-  See [paired recovery sets](PAIRED-RECOVERY-SETS.md),
+  procedures. The isolated restore-drill command (`python -m scripts.verify_recovery_set`)
+  now restores a recovery set into a private temporary directory, reopens the CA,
+  validates the node registry, and checks both SQLite stores without touching
+  active data. A monthly drill against a copy fetched from the off-host
+  destination remains an operator acceptance gate; CA key rotation and multi-CA
+  migration are separate release gates. See [recovery drills](RECOVERY-DRILLS.md),
+  [paired recovery sets](PAIRED-RECOVERY-SETS.md),
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Durable reconciliation and placement behavior across control-plane
