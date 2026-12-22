@@ -74,8 +74,9 @@ class SQLiteControllerFenceStore:
             raise ValueError("controller identity and positive epoch are required")
         if until <= current:
             raise PermissionError("controller lease has expired")
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            try:
             row = self.connection.execute(
                 "SELECT * FROM controller_fence WHERE singleton=1"
             ).fetchone()
@@ -102,18 +103,19 @@ class SQLiteControllerFenceStore:
                 (controller_id, epoch, until.isoformat()),
             )
             self.connection.execute("COMMIT")
-        except Exception:
-            self.connection.execute("ROLLBACK")
-            raise
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
 
     def current(self, *, now: Optional[datetime] = None) -> tuple[str, int]:
         current = self._now(now)
-        row = self.connection.execute(
-            "SELECT * FROM controller_fence WHERE singleton=1"
-        ).fetchone()
-        if row is None or self._parse(row["lease_until"]) <= current:
-            raise PermissionError("no live authenticated controller lease")
-        return row["controller_id"], int(row["epoch"])
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT * FROM controller_fence WHERE singleton=1"
+            ).fetchone()
+            if row is None or self._parse(row["lease_until"]) <= current:
+                raise PermissionError("no live authenticated controller lease")
+            return row["controller_id"], int(row["epoch"])
 
     @staticmethod
     def _now(value: Optional[datetime]) -> datetime:
