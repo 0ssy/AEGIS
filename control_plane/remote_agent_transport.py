@@ -578,17 +578,13 @@ class ControlPlaneAcknowledgementHTTPServer:
         max_body_bytes: int = 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        server_key_password: Any = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
-        context.load_verify_locations(cafile=client_ca)
-        if client_crl:
-            context.load_verify_locations(cafile=client_crl)
-            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context = _build_mtls_server_context(
+            server_cert, server_key, client_ca, client_crl, server_key_password
+        )
         self.peer_identity_verifier = peer_identity_verifier
         outer = self
 
@@ -647,6 +643,38 @@ class ControlPlaneAcknowledgementHTTPServer:
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self._tls_context = context
+        self.server_cert = server_cert
+        self.server_key = server_key
+        self.server_key_password = server_key_password
+        self.client_ca = client_ca
+        self.client_crl = client_crl
+
+    def reload_tls_credentials(
+        self, *, server_cert: Optional[str] = None,
+        server_key: Optional[str] = None,
+        server_key_password: Any = None,
+        client_ca: Optional[str] = None,
+        client_crl: Optional[str] = None,
+    ) -> None:
+        if server_cert is not None:
+            self.server_cert = server_cert
+        if server_key is not None:
+            self.server_key = server_key
+        if server_key_password is not None:
+            self.server_key_password = server_key_password
+        if client_ca is not None:
+            self.client_ca = client_ca
+        if client_crl is not None:
+            self.client_crl = client_crl
+        context = _build_mtls_server_context(
+            self.server_cert, self.server_key, self.client_ca,
+            self.client_crl, self.server_key_password,
+        )
+        # SSLSocket.context is replaceable: future handshakes use the new
+        # certificate/key and CRL while established connections finish.
+        self.server.socket.context = context
+        self._tls_context = context
 
     @property
     def address(self):
@@ -1053,18 +1081,14 @@ class ControlPlaneHeartbeatHTTPServer:
         max_body_bytes: int = 4 * 1024 * 1024,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        server_key_password: Any = None,
         controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
-        context.load_verify_locations(cafile=client_ca)
-        if client_crl:
-            context.load_verify_locations(cafile=client_crl)
-            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context = _build_mtls_server_context(
+            server_cert, server_key, client_ca, client_crl, server_key_password
+        )
         self.peer_identity_verifier = peer_identity_verifier
         self.controller_lease_provider = controller_lease_provider
         outer = self
@@ -1131,6 +1155,38 @@ class ControlPlaneHeartbeatHTTPServer:
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self._tls_context = context
+        self.server_cert = server_cert
+        self.server_key = server_key
+        self.server_key_password = server_key_password
+        self.client_ca = client_ca
+        self.client_crl = client_crl
+
+    def reload_tls_credentials(
+        self, *, server_cert: Optional[str] = None,
+        server_key: Optional[str] = None,
+        server_key_password: Any = None,
+        client_ca: Optional[str] = None,
+        client_crl: Optional[str] = None,
+    ) -> None:
+        if server_cert is not None:
+            self.server_cert = server_cert
+        if server_key is not None:
+            self.server_key = server_key
+        if server_key_password is not None:
+            self.server_key_password = server_key_password
+        if client_ca is not None:
+            self.client_ca = client_ca
+        if client_crl is not None:
+            self.client_crl = client_crl
+        context = _build_mtls_server_context(
+            self.server_cert, self.server_key, self.client_ca,
+            self.client_crl, self.server_key_password,
+        )
+        # SSLSocket.context is replaceable: future handshakes use the new
+        # certificate/key and CRL while established connections finish.
+        self.server.socket.context = context
+        self._tls_context = context
 
     @property
     def address(self):
@@ -1217,6 +1273,21 @@ class ControlPlaneHeartbeatHTTPServer:
         )
 
 
+def _build_mtls_server_context(
+    server_cert: str, server_key: str, client_ca: str,
+    client_crl: Optional[str] = None, server_key_password: Any = None,
+) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(server_cert, server_key, password=server_key_password)
+    context.load_verify_locations(cafile=client_ca)
+    if client_crl:
+        context.load_verify_locations(cafile=client_crl)
+        context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+    return context
+
+
 class NodeCommandHTTPServer:
     """HTTPS endpoint requiring a client certificate signed by a trusted CA."""
 
@@ -1235,6 +1306,7 @@ class NodeCommandHTTPServer:
         artifact_timeout_seconds: float = 60.0,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        server_key_password: Any = None,
         backup_provider: Any = None,
         node_credential: Optional[AgentCredential] = None,
         max_backup_bytes: int = 1024 * 1024 * 1024 * 1024,
@@ -1245,14 +1317,9 @@ class NodeCommandHTTPServer:
             or artifact_timeout_seconds <= 0 or max_backup_bytes < 1
         ):
             raise ValueError("HTTP body limits and artifact timeout must be positive")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.load_cert_chain(server_cert, server_key)
-        context.load_verify_locations(cafile=client_ca)
-        if client_crl:
-            context.load_verify_locations(cafile=client_crl)
-            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context = _build_mtls_server_context(
+            server_cert, server_key, client_ca, client_crl, server_key_password
+        )
         self.max_body_bytes = max_body_bytes
         self.max_artifact_bytes = max_artifact_bytes
         self.artifact_timeout_seconds = float(artifact_timeout_seconds)
@@ -1338,6 +1405,38 @@ class NodeCommandHTTPServer:
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self._tls_context = context
+        self.server_cert = server_cert
+        self.server_key = server_key
+        self.server_key_password = server_key_password
+        self.client_ca = client_ca
+        self.client_crl = client_crl
+
+    def reload_tls_credentials(
+        self, *, server_cert: Optional[str] = None,
+        server_key: Optional[str] = None,
+        server_key_password: Any = None,
+        client_ca: Optional[str] = None,
+        client_crl: Optional[str] = None,
+    ) -> None:
+        if server_cert is not None:
+            self.server_cert = server_cert
+        if server_key is not None:
+            self.server_key = server_key
+        if server_key_password is not None:
+            self.server_key_password = server_key_password
+        if client_ca is not None:
+            self.client_ca = client_ca
+        if client_crl is not None:
+            self.client_crl = client_crl
+        context = _build_mtls_server_context(
+            self.server_cert, self.server_key, self.client_ca,
+            self.client_crl, self.server_key_password,
+        )
+        # SSLSocket.context is replaceable: future handshakes use the new
+        # certificate/key and CRL while established connections finish.
+        self.server.socket.context = context
+        self._tls_context = context
 
     @property
     def address(self):
