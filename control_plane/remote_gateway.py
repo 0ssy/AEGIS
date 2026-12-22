@@ -318,6 +318,7 @@ class RemoteTransportGateway:
             self.reload_pki_trust()
         except Exception as exc:
             self._report("pki-crl-reload", exc)
+            raise
 
     def inbox_for_node(self, node_id: str):
         remote = self.remote_inboxes.get(node_id)
