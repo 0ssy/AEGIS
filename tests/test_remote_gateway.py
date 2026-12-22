@@ -71,6 +71,27 @@ class TestRemoteTransportGateway(unittest.TestCase):
             controller_lease_provider=controller_lease_provider,
         )
 
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_node_crl_reload_updates_both_controller_mtls_listeners(
+        self, acknowledgement_server_cls, heartbeat_server_cls,
+    ):
+        gateway = self._gateway()
+        gateway.node_client_ca = "/certs/node-ca.pem"
+        gateway.node_client_crl = "/certs/node-ca.crl"
+        gateway.renewal_server = unittest.mock.Mock()
+        gateway.reload_node_crl()
+        gateway.acknowledgement_server.reload_tls_credentials.assert_called_once_with(
+            client_ca="/certs/node-ca.pem",
+            client_crl="/certs/node-ca.crl",
+        )
+        gateway.heartbeat_server.reload_tls_credentials.assert_called_once_with(
+            client_ca="/certs/node-ca.pem",
+            client_crl="/certs/node-ca.crl",
+        )
+        gateway.renewal_server.reload_tls_credentials.assert_called_once_with()
+        gateway.close()
+
     @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
