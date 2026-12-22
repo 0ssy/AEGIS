@@ -825,11 +825,11 @@ class QuiescedCheckpointProvider:
             result = self.create_checkpoint(policy)
             if not isinstance(result, Mapping):
                 raise VolumeReplicationError("checkpoint provider returned an invalid record")
-        except BaseException as exc:
+        except Exception as exc:
             checkpoint_error = exc
         try:
             self.resume(policy, token)
-        except BaseException as resume_error:
+        except Exception as resume_error:
             if checkpoint_error is not None:
                 raise VolumeReplicationError(
                     f"checkpoint failed ({checkpoint_error}); application resume also failed ({resume_error})"
