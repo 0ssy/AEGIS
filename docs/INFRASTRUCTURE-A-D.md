@@ -410,12 +410,7 @@ The node-local persistent-storage foundation is now part of `main`:
   verifier or an operator-supplied verifier. Snapshot archives and portable
   backups separately support optional AES-256-GCM encryption with durable
   rotation journals and runtime keyring injection (PR #74).
-- Continuous block-level replication and application-consistent online
-  snapshots remain unimplemented. PR #111 provides periodic verified
-  checkpoint orchestration, but the built-in local filesystem provider only
-  snapshots detached volumes. A storage-native online snapshot provider (for
-  example, validated LVM thin snapshots with application quiescence) is still
-  required for non-disruptive replication.
+- Continuous block-level replication remains unimplemented. PR #111 provides periodic verified checkpoint orchestration; the quiesced-checkpoint adapter coordinates application pause/flush and resume, and refuses to publish a checkpoint if resume fails. The built-in local filesystem provider still snapshots detached volumes only. A storage-native online snapshot provider and host-validated application adapter remain required for non-disruptive application-consistent checkpoints.
 - Production automatic failover remains disabled until a real source-fencing
   provider (STONITH, storage reservation, or equivalent), cryptographic proof
   verifier, and destination volume-promotion adapter are installed and
@@ -499,3 +494,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added supervised recovery for expired RUNNING build leases and safe startup cleanup of stale node artifact-transfer archives. Recovery never claims QUEUED builds, avoiding a race with synchronous deployment requests; cleanup ignores symlinks, fresh transfers, and unrelated files.
+
+
+- 2026-12-22: Added D's reusable application-quiescence checkpoint wrapper. It resumes applications after snapshot errors and refuses to publish a checkpoint if resume fails; storage-native online snapshot support and continuous block replication remain provider/host acceptance gates.

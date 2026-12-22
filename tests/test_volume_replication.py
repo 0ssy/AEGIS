@@ -267,5 +267,55 @@ class TestVolumeReplicationCoordinator(unittest.TestCase):
         self.assertGreaterEqual(len(self.store.events(self.policy.replication_id)), 2)
 
 
+
+
+class TestQuiescedCheckpointProvider(unittest.TestCase):
+    def test_checkpoint_runs_inside_quiesce_window_and_resumes_before_publish(self):
+        from control_plane.volume_replication import QuiescedCheckpointProvider
+        events = []
+        provider = QuiescedCheckpointProvider(
+            lambda policy: (events.append("snapshot") or {"backup_id": "b1"}),
+            quiesce=lambda policy: (events.append("quiesce") or "lock-token"),
+            resume=lambda policy, token: events.append(("resume", token)),
+        )
+        result = provider(type("Policy", (), {})())
+        self.assertEqual(result["backup_id"], "b1")
+        self.assertEqual(events, ["quiesce", "snapshot", ("resume", "lock-token")])
+
+    def test_checkpoint_failure_still_resumes_application(self):
+        from control_plane.volume_replication import QuiescedCheckpointProvider
+        events = []
+        provider = QuiescedCheckpointProvider(
+            lambda policy: (_ for _ in ()).throw(RuntimeError("snapshot failed")),
+            quiesce=lambda policy: "token",
+            resume=lambda policy, token: events.append(token),
+        )
+        with self.assertRaisesRegex(RuntimeError, "snapshot failed"):
+            provider(type("Policy", (), {})())
+        self.assertEqual(events, ["token"])
+
+    def test_resume_failure_prevents_checkpoint_publication(self):
+        from control_plane.volume_replication import QuiescedCheckpointProvider
+        provider = QuiescedCheckpointProvider(
+            lambda policy: {"backup_id": "must-not-publish"},
+            quiesce=lambda policy: "token",
+            resume=lambda policy, token: (_ for _ in ()).throw(RuntimeError("unlock failed")),
+        )
+        with self.assertRaisesRegex(VolumeReplicationError, "was not published"):
+            provider(type("Policy", (), {})())
+
+    def test_missing_quiesce_token_fails_before_snapshot(self):
+        from control_plane.volume_replication import QuiescedCheckpointProvider
+        snapshots = []
+        provider = QuiescedCheckpointProvider(
+            lambda policy: snapshots.append(True),
+            quiesce=lambda policy: None,
+            resume=lambda policy, token: None,
+        )
+        with self.assertRaisesRegex(VolumeReplicationError, "release token"):
+            provider(type("Policy", (), {})())
+        self.assertEqual(snapshots, [])
+
+
 if __name__ == "__main__":
     unittest.main()
