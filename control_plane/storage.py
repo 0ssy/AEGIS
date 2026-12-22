@@ -792,12 +792,16 @@ class LocalFilesystemVolumeProvider:
             or target_capacity > self.MAX_ARCHIVE_BYTES
         ):
             raise StorageCapacityError("restore capacity must be at least the source volume capacity")
+        if self.quota_backend is not None and target_capacity < 1024:
+            raise ValueError("hard XFS quotas require restore capacity of at least 1024")
         with self._lock:
             self._ensure_open()
+            self.connection.execute("BEGIN IMMEDIATE")
             if self.connection.execute(
                 "SELECT 1 FROM volumes WHERE scope=? AND volume_id=?",
                 (scope, new_volume_id),
             ).fetchone():
+                self.connection.execute("ROLLBACK")
                 raise VolumeConflictError("restore target volume already exists")
             reserved = self.connection.execute(
                 "SELECT COALESCE(SUM(capacity_bytes),0) AS total FROM volumes"
@@ -814,6 +818,17 @@ class LocalFilesystemVolumeProvider:
                 raise VolumeConflictError("restore target path already exists")
             stage = Path(tempfile.mkdtemp(prefix=".restore-", dir=target.parent))
             published = False
+            quota_applied = False
+            project_id = None
+            if self.quota_backend is not None:
+                current_id = self.connection.execute(
+                    "SELECT COALESCE(MAX(project_id),9999)+1 AS next_id FROM volumes"
+                ).fetchone()["next_id"]
+                if current_id > 2_147_483_647:
+                    self.connection.execute("ROLLBACK")
+                    shutil.rmtree(stage, ignore_errors=True)
+                    raise StorageCapacityError("XFS project ID space is exhausted")
+                project_id = int(current_id)
             try:
                 seen = set()
                 total = 0
@@ -872,17 +887,32 @@ class LocalFilesystemVolumeProvider:
                     raise SnapshotIntegrityError("backup contents do not match manifest size")
                 for directory_root, _, _ in os.walk(stage, topdown=False):
                     self._fsync_directory(Path(directory_root))
+                if self.quota_backend is not None:
+                    self.quota_backend.apply(stage, project_id, target_capacity)
+                    quota_applied = True
+                    if not self.quota_backend.verify(stage, project_id, target_capacity):
+                        raise StorageError("restored volume hard quota could not be verified")
                 os.replace(stage, target)
                 published = True
                 self._fsync_directory(target.parent)
                 self.connection.execute(
                     """
-                    INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
-                    VALUES(?,?,?,?,?,?)
+                    INSERT INTO volumes(
+                        scope,volume_id,node_id,path,capacity_bytes,created_at,project_id
+                    ) VALUES(?,?,?,?,?,?,?)
                     """,
-                    (scope, new_volume_id, self.node_id, str(target), target_capacity, self._now()),
+                    (
+                        scope, new_volume_id, self.node_id, str(target),
+                        target_capacity, self._now(), project_id,
+                    ),
                 )
+                self.connection.execute("COMMIT")
             except Exception:
+                self.connection.execute("ROLLBACK")
+                if quota_applied and self.quota_backend is not None and project_id is not None:
+                    quota_path = target if published else stage
+                    if quota_path.exists():
+                        self.quota_backend.remove(quota_path, project_id)
                 if published:
                     shutil.rmtree(target, ignore_errors=True)
                 else:
