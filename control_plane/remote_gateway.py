@@ -75,6 +75,7 @@ class RemoteTransportGateway:
         on_offline: Optional[Callable[[str], None]] = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
+        node_client_crl: Optional[str] = None,
     ):
         required = {
             "server_cert": server_cert,
@@ -153,6 +154,7 @@ class RemoteTransportGateway:
             server_key=server_key,
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
+            client_crl=node_client_crl,
         )
         self.heartbeat_server = ControlPlaneHeartbeatHTTPServer(
             self.heartbeat_receiver,
