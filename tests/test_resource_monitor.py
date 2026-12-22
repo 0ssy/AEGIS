@@ -1,9 +1,9 @@
 import tempfile
+from types import SimpleNamespace
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
-from shutil import disk_usage
 
 from control_plane.resource_monitor import HostResourceMonitor
 
@@ -27,7 +27,7 @@ class HostResourceMonitorTests(unittest.TestCase):
                 "control_plane.resource_monitor.os.getloadavg", return_value=(2.0, 1.5, 1.0)
             ), patch(
                 "control_plane.resource_monitor.shutil.disk_usage",
-                return_value=disk_usage((100 * 1024**3, 60 * 1024**3, 40 * 1024**3)),
+                return_value=SimpleNamespace(total=100 * 1024**3, used=60 * 1024**3, free=40 * 1024**3),
             ):
                 sample = monitor.sample()
         self.assertEqual(sample["cpu_count"], 8)
