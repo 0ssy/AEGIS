@@ -267,8 +267,6 @@ class TestVolumeReplicationCoordinator(unittest.TestCase):
         self.assertGreaterEqual(len(self.store.events(self.policy.replication_id)), 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestQuiescedCheckpointProvider(unittest.TestCase):
@@ -317,3 +315,7 @@ class TestQuiescedCheckpointProvider(unittest.TestCase):
         with self.assertRaisesRegex(VolumeReplicationError, "release token"):
             provider(type("Policy", (), {})())
         self.assertEqual(snapshots, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
