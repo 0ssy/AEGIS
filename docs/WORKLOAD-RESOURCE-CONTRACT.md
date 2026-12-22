@@ -48,8 +48,14 @@ declared when the volume is provisioned, not inferred from the mount request.
 
 ## Enforcement boundaries
 
-- Placement is a reservation/admission decision; it is not a prediction of
-  future usage and does not dynamically scale a workload.
+- Placement combines declared reservations and fresh host telemetry with
+  per-container OCI counters. It rejects a node when any managed container is
+  near its memory limit, exceeds the configured CPU-pressure ceiling, or nears
+  the runtime PID ceiling; malformed or explicitly unavailable container
+  counters fail closed. The current default thresholds are 95% of a container
+  memory limit, 200% CPU for an individual container, and 115 PIDs.
+- This is a conservative placement safety gate, not a prediction of future
+  usage and not dynamic throttling or autoscaling.
 - CPU, memory, and ephemeral writable-layer limits are applied by the OCI
   runtime. Unsupported storage-driver quota options fail the create operation
   rather than being silently ignored.
