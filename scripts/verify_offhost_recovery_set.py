@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,7 +19,7 @@ def _secret(path_value: str, label: str) -> bytes:
         raise ValueError(f"{label} must be an existing regular file, not a symlink")
     if os.name != "nt" and path.stat().st_mode & 0o077:
         raise ValueError(f"{label} permissions must be owner-only (0600)")
-    value = path.read_bytes().rstrip(b"\\r\\n")
+    value = path.read_bytes().rstrip(bytes((13, 10)))
     if len(value) < 16:
         raise ValueError(f"{label} must contain at least 16 bytes")
     return value
@@ -40,7 +39,7 @@ def _write_report(path_value: str, report: dict) -> None:
             os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(report, stream, sort_keys=True, indent=2)
-            stream.write("\\n")
+            stream.write(chr(10))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
