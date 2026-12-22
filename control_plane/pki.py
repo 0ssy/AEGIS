@@ -447,6 +447,7 @@ class NodeEnrollmentService:
         self.authority.revoke(old_certificate.serial_number, reason="rotated")
         return replacement
 
+
     def close(self) -> None:
         with self._lock:
             self._db.close()
