@@ -230,6 +230,19 @@ class LocalFilesystemVolumeProvider:
         return value.astimezone(timezone.utc).isoformat()
 
     @staticmethod
+    def _fsync_directory(path: Path) -> None:
+        if os.name == "nt":
+            return
+        flags = os.O_RDONLY
+        if hasattr(os, "O_DIRECTORY"):
+            flags |= os.O_DIRECTORY
+        descriptor = os.open(path, flags)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    @staticmethod
     def _digest_file(path: Path) -> tuple[int, str]:
         digest = hashlib.sha256()
         size = 0
@@ -298,6 +311,7 @@ class LocalFilesystemVolumeProvider:
             if path.parent.is_symlink() or path.exists() or path.is_symlink():
                 raise VolumeConflictError("volume path already exists or is unsafe")
             path.mkdir(mode=0o700)
+            self._fsync_directory(path.parent)
             try:
                 self.connection.execute(
                     """
@@ -519,6 +533,7 @@ class LocalFilesystemVolumeProvider:
                 with open(temporary, "rb") as handle:
                     os.fsync(handle.fileno())
                 os.replace(temporary, final_path)
+                self._fsync_directory(self.snapshots_dir)
                 size_bytes, digest = self._digest_file(final_path)
                 self.connection.execute(
                     """
@@ -765,7 +780,10 @@ class LocalFilesystemVolumeProvider:
                         os.chmod(destination, safe_mode)
                 if total != manifest["used_bytes"]:
                     raise SnapshotIntegrityError("backup contents do not match manifest size")
+                for directory_root, _, _ in os.walk(stage, topdown=False):
+                    self._fsync_directory(Path(directory_root))
                 os.replace(stage, target)
+                self._fsync_directory(target.parent)
                 try:
                     self.connection.execute(
                         """
@@ -806,10 +824,13 @@ class LocalFilesystemVolumeProvider:
             final_path = self.backups_dir / f"{backup_id}.tar"
             try:
                 shutil.copyfile(source, temporary)
+                with open(temporary, "rb") as handle:
+                    os.fsync(handle.fileno())
                 size, digest = self._digest_file(Path(temporary))
                 if digest != snapshot.sha256 or size != snapshot.size_bytes:
                     raise SnapshotIntegrityError("snapshot changed while creating backup")
                 os.replace(temporary, final_path)
+                self._fsync_directory(self.backups_dir)
                 created_at = self._now()
                 self.connection.execute(
                     """
@@ -905,10 +926,13 @@ class LocalFilesystemVolumeProvider:
             os.close(fd)
             try:
                 shutil.copyfile(source, temporary)
+                with open(temporary, "rb") as handle:
+                    os.fsync(handle.fileno())
                 copied_size, copied_digest = self._digest_file(Path(temporary))
                 if copied_size != size or copied_digest != digest:
                     raise SnapshotIntegrityError("backup changed during import")
                 os.replace(temporary, final_path)
+                self._fsync_directory(self.backups_dir)
                 created_at = self._now()
                 self.connection.execute(
                     """
