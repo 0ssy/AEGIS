@@ -426,5 +426,23 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(self.runner.calls, [])
 
 
+    def test_remote_deployment_rejects_unavailable_gateway_before_build(self):
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            artifact_exporter=lambda artifact_id, destination: {},
+            artifact_distributor=lambda node_id, artifact_id, path: None,
+            artifact_distribution_available=lambda: False,
+        )
+        with self.assertRaisesRegex(DeploymentError, "artifact export"):
+            service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
