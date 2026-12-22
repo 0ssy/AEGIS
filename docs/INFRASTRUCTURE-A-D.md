@@ -73,7 +73,7 @@ developer workflows are deliberately outside this effort.
   leaving the isolated node process and command endpoint alive. It verifies
   offline detection, peer continuity, heartbeat recovery, higher-epoch renewal,
   stale-epoch rejection at the node receiver, and successful new-epoch work.
-  The exact-head run for commit `b5ffed2` passed all 549 tests.
+  The exact-head run for commit `b5ffed2` passed all 549 tests. PR #67 adds encrypted, authenticated offline CA backup and staged non-destructive restore, with seven focused recovery tests covering revocation preservation, wrong passphrases, ciphertext tampering, overwrite and symlink refusal, and invalid CA credentials. Exact-head commit `9c77ebc` passed all 556 repository tests.
 
 ### Still required
 
@@ -81,10 +81,7 @@ developer workflows are deliberately outside this effort.
   through a trusted out-of-band channel; the HTTPS CSR exchange is implemented,
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
-- Protected CA backup/restore and explicit CA-key recovery procedures.
-- Automated certificate renewal, coordinated certificate/CRL reload,
-  protected CA backup/restore, and explicit CA-key recovery procedures remain
-  open.
+- Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -266,8 +263,10 @@ Docker-daemon acceptance remains a separate operator validation.
   generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
   respectively. PR #66 adds two independent node processes and live heartbeat
   partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
-  tests. The remaining A–D release gates are still tracked above: automated
-  PKI operations and controller recovery, complete readiness-gated rollout
-  coordination, live two-node Swarm validation and managed ingress/policy,
-  hard persistent-volume quotas, encrypted storage/key rotation, remote mTLS
-  volume management, and live Docker storage validation.
+  tests. PR #67 adds encrypted offline CA backup and staged non-destructive
+  recovery; its exact-head commit `9c77ebc` passed all 556 tests, including
+  seven focused backup/recovery tests. Remaining A–D release gates are tracked
+  above: automated PKI renewal/reload and controller recovery, complete
+  readiness-gated rollout coordination, live two-node Swarm validation and
+  managed ingress/policy, hard persistent-volume quotas, encrypted storage/key
+  rotation, remote mTLS volume management, and live Docker storage validation.
