@@ -66,7 +66,8 @@ developer workflows are deliberately outside this effort.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
-  coordination if multiple control-plane replicas are supported.
+  coordination if multiple control-plane replicas are supported. Lease expiry
+  intentionally blocks new commands but does not stop healthy running workloads.
 - Safe node-loss recovery. Automatic migration remains disabled until storage
   ownership, fencing, and recovery semantics make duplicate stateful execution
   impossible.
