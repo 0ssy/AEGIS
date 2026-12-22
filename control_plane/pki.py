@@ -9,7 +9,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import threading
-from typing import Optional
+from typing import Callable, Optional
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
