@@ -60,6 +60,10 @@ developer workflows are deliberately outside this effort.
   terminated cleanly and relaunched against the same durable data directory;
   the persisted controller fencing epoch is recovered and the node
   re-establishes an authenticated heartbeat over mTLS.
+- Separate-process workload lifecycle coverage: a real child node process
+  authenticates over mTLS, imports a signed OCI artifact, executes a scoped
+  command, and reports a durable acknowledgement. After process restart, the
+  persisted inbox rejects a replay without executing the workload twice.
 
 ### Still required
 
@@ -69,11 +73,11 @@ developer workflows are deliberately outside this effort.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
 - Full two-node RemoteNodeAgentRuntime lifecycle tests across separate OS
-  processes, including simultaneous heartbeat/acknowledgement delivery,
-  disconnect, restart, reconnect, and stale command delivery. Current tests
-  cover a complete one-node runtime loop, a separate-process restart with
-  durable controller-fence recovery, plus two independent remote endpoints
-  and per-node NodeAgent execution within a single test process.
+  processes across two distinct nodes, including simultaneous heartbeat and
+  acknowledgement delivery, network partition, restart, reconnect, and stale
+  command delivery. Current tests cover a full single-node process lifecycle,
+  durable controller-fence recovery, and two independent remote endpoints with
+  per-node NodeAgent execution within one test process.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
