@@ -248,7 +248,7 @@ class AegisHTTPAPI:
                                 "node_id": node_id,
                                 "status": outbox["status"],
                                 "attempts": outbox["attempts"],
-                                "last_error": outbox["last_error"],
+                                "error_present": bool(outbox["last_error"]),
                                 "delivered_at": outbox["delivered_at"],
                             }})
                         return
