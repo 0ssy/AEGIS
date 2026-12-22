@@ -105,13 +105,15 @@ this layout before enabling the agent.
 
 ## Remaining integration work
 
-The agent and transport are available but are not yet supervised by the
-standard node runtime. A production rollout still needs lifecycle wiring into
-the remote node service, a concrete callback that reloads each live TLS
-client/listener, coordinated CRL reload across all control-plane and node
-TLS contexts, and multi-node recovery tests. The renewal listener loads the
-CRL into its TLS context at startup; application-level verification checks the
-live revocation database for every renewal request, but other long-lived TLS
-listeners still need coordinated reload. Until those pieces are integrated,
-the agent must be started by an external supervisor and the process may need
-restart after a successful rotation.
+The remote node runtime can supervise the agent and reload the node command
+listener plus its outbound heartbeat and acknowledgement TLS clients after
+rotation. It requires the active generation to match the configured client and
+server identity pairs and accepts the key passphrase without persisting an
+unencrypted key. See [remote runtime certificate renewal](REMOTE-RUNTIME-CERTIFICATE-RENEWAL.md).
+
+Remaining work includes coordinated CRL reload across control-plane TLS
+listeners, controller-side certificate renewal, and multi-node recovery tests.
+The renewal listener loads the CRL into its TLS context at startup;
+application-level verification checks the live revocation database for every
+renewal request. Already-established TLS sessions are not retroactively
+changed by a context reload.
