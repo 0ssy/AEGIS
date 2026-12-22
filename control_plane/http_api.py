@@ -211,6 +211,63 @@ class AegisHTTPAPI:
                     if (
                         path.startswith("/v1/nodes/")
                         and "/storage/backups/" in path
+                        and path.endswith("/replicate")
+                        and method == "POST"
+                    ):
+                        if api.remote_gateway is None:
+                            raise APIError(503, "remote gateway is required for backup replication")
+                        parts = path.split("/")
+                        if (
+                            len(parts) != 8 or parts[1:3] != ["v1", "nodes"]
+                            or parts[4:6] != ["storage", "backups"] or parts[7] != "replicate"
+                        ):
+                            raise APIError(400, "remote backup replication path is invalid")
+                        source_node_id, source_backup_id = unquote(parts[3]), unquote(parts[6])
+                        if (
+                            not source_node_id or "/" in source_node_id
+                            or not source_backup_id or "/" in source_backup_id
+                        ):
+                            raise APIError(400, "source node or backup ID is invalid")
+                        payload = self._body()
+                        if set(payload) not in (
+                            {"scope", "destination_node_id"},
+                            {"scope", "destination_node_id", "destination_backup_id"},
+                        ):
+                            raise APIError(
+                                400,
+                                "backup replication requires scope and destination_node_id, with optional destination_backup_id",
+                            )
+                        scope = payload["scope"]
+                        destination_node_id = payload["destination_node_id"]
+                        destination_backup_id = payload.get("destination_backup_id")
+                        if (
+                            not isinstance(scope, str) or not scope.strip()
+                            or not isinstance(destination_node_id, str)
+                            or not destination_node_id.strip()
+                            or (destination_backup_id is not None and (
+                                not isinstance(destination_backup_id, str)
+                                or not destination_backup_id.strip()
+                            ))
+                        ):
+                            raise APIError(400, "backup replication fields must be non-empty strings")
+                        receipt = api.remote_gateway.replicate_remote_backup(
+                            source_node_id, destination_node_id, source_backup_id,
+                            scope, destination_backup_id,
+                        )
+                        self._send(200 if receipt.duplicate else 201, {
+                            "source_node_id": source_node_id,
+                            "destination_node_id": destination_node_id,
+                            "backup_id": receipt.backup_id,
+                            "scope": receipt.scope,
+                            "archive_sha256": receipt.archive_sha256,
+                            "size_bytes": receipt.size_bytes,
+                            "encryption_key_id": receipt.encryption_key_id,
+                            "duplicate": receipt.duplicate,
+                        })
+                        return
+                    if (
+                        path.startswith("/v1/nodes/")
+                        and "/storage/backups/" in path
                         and path.endswith("/import")
                         and method == "POST"
                     ):
