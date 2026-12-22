@@ -103,11 +103,15 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             "worker-1", 1, True, False, "controller-1", 7, lease_until
         )
         runtime_impl = Mock()
+        errors = []
         runtime = RemoteNodeAgentRuntime(
-            **self.config, workload_runtime=runtime_impl
+            **self.config, workload_runtime=runtime_impl,
+            on_error=lambda component, exc: errors.append((component, str(exc))),
         )
         try:
             runtime.agent_service.tick()
+            heartbeat_cls.return_value.send.assert_called_once()
+            self.assertEqual(errors, [])
             self.assertEqual(runtime.fence_store.current(), ("controller-1", 7))
             runtime_impl.fence_all.assert_not_called()
         finally:
