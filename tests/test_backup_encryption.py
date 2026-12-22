@@ -221,12 +221,12 @@ class EncryptedBackupProviderTests(unittest.TestCase):
     def test_key_rotation_migrates_existing_plaintext_backups(self):
         volume = self.provider.provision("project-a", "legacy", 1024 * 1024)
         (Path(volume.path) / "data").write_bytes(b"legacy-plaintext-backup")
-        snapshot = self.provider.create_snapshot("project-a", "legacy")
         self.provider.close()
         legacy_provider = LocalFilesystemVolumeProvider(
             root_dir=str(self.root / "node-a"), node_id="node-a"
         )
         try:
+            snapshot = legacy_provider.create_snapshot("project-a", "legacy")
             plain_backup = legacy_provider.create_backup(
                 snapshot.snapshot_id, "legacy-plain"
             )
