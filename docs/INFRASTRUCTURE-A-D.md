@@ -293,30 +293,36 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #60 (encrypted project overlay foundation), PR #61
-  (persistent storage foundation), PR #63 (separate-process remote node
-  restart and durable lease recovery), PR #64 (last-known-good workload
-  generation protection), PR #70 (XFS hard project quotas), and PR #71
-  (encrypted portable backups and journaled key rotation). Exact-head CI passed
-  499, 544, 546, 549, 575, and 587 tests respectively; PR #72 adds durable
-  outbox-dispatched remote volume/snapshot/backup management over signed mTLS
-  with node acknowledgements and status polling; PR #73 adds signed streaming
-  remote backup export/import with integrity verification and a lazy gateway
-  client. Exact-head PR #73 CI passed all 608 tests. PR #66 adds two independent node processes and live heartbeat
-  partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
-  tests. PR #67 adds encrypted offline CA backup and staged non-destructive
-  recovery; its exact-head commit `9c77ebc` passed all 556 tests, including
-  seven focused backup/recovery tests. Remaining A–D release gates are tracked
-  above: automated PKI renewal/reload and controller recovery, complete
-  readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, non-XFS/inode quotas, encrypted *volume contents* and encrypted snapshots,
-  remote mTLS volume management, and live Docker storage validation. PR #71
-  adds optional AES-256-GCM encryption for portable backups, authenticated
-  restore/import, and journaled backup-key rotation; it does not encrypt live
-  volume data or snapshot archives at rest. PR #70 adds an optional XFS
-  project-quota backend and a live kernel enforcement script; CI validates the
-  provider/backend contracts, while a real XFS host is still required for the
-  kernel acceptance gate.
-  PR #69 adds node-side readiness-gated generation promotion; exact-head commit
-  `35212c6` passed all 566 tests, including failure-injection coverage for
-  unhealthy, timed-out, and missing-healthcheck candidates.
+- 2026-12-22: PR #60 adds encrypted project-overlay foundations; PR #61 adds
+  persistent storage foundations; PR #63 adds separate-process remote-node
+  restart and durable lease recovery; PR #64 protects the last-known-good
+  workload generation; PR #66 adds two independent node processes and live
+  heartbeat partition/recovery coverage; PR #67 adds encrypted offline CA
+  backup and staged non-destructive recovery.
+- PR #69 adds node-side readiness-gated generation promotion; exact-head commit
+  `35212c6` passed 566 tests. PR #70 adds the optional XFS project-quota
+  backend and live kernel enforcement script; exact-head CI passed 575 tests,
+  while real XFS host acceptance remains required. PR #71 adds optional
+  AES-256-GCM encryption for portable backups, authenticated restore/import,
+  and journaled backup-key rotation; exact-head CI passed 587 tests.
+- PR #72 adds durable outbox-dispatched remote volume/snapshot/backup management
+  over signed mTLS with node acknowledgements and status polling. PR #73 adds
+  signed streaming remote backup export/import with integrity verification
+  and a lazy gateway client; exact-head CI passed 608 tests.
+- PR #74 adds AES-256-GCM encryption for snapshot archives, durable
+  snapshot-key rotation/recovery, and local/remote runtime keyring injection;
+  exact-head CI passed 616 tests. PR #75 adds fail-closed verification of
+  direct LUKS storage for live volumes, including CLI and runtime enforcement;
+  exact-head CI passed 627 tests. PR #78 adds authenticated encrypted backup
+  replication between trusted online nodes; exact-head CI passed 631 tests.
+- PR #66 exact-head commit `b5ffed2` passed 549 tests. PR #67 exact-head
+  commit `9c77ebc` passed 556 tests, including seven focused backup/recovery
+  tests. Earlier PR #60, #61, #63, and #64 exact-head runs passed 499, 544,
+  546, and 549 tests respectively.
+
+Remaining A–D release gates are tracked above: automated PKI renewal/reload
+and controller recovery; complete readiness-gated rollout coordination; live
+two-node Swarm validation and managed ingress/policy; non-XFS/inode quotas;
+actual LUKS host boot/unlock/recovery acceptance; continuous live-volume
+replication and automatic failover; application-consistent online snapshots;
+remote mTLS volume management; and live Docker storage validation.
