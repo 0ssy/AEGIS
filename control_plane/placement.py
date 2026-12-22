@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import wraps
+import math
 import threading
 from typing import Callable, Mapping, Optional
 
@@ -135,14 +136,29 @@ class DeterministicScheduler:
         memory_reserve_mb: int = 256,
         minimum_disk_available_gb: float = 1.0,
     ) -> None:
-        if resource_usage_max_age_seconds <= 0:
-            raise ValueError("resource_usage_max_age_seconds must be positive")
-        if max_cpu_load_per_core <= 0:
-            raise ValueError("max_cpu_load_per_core must be positive")
+        if (
+            isinstance(resource_usage_max_age_seconds, bool)
+            or not isinstance(resource_usage_max_age_seconds, (int, float))
+            or not math.isfinite(resource_usage_max_age_seconds)
+            or resource_usage_max_age_seconds <= 0
+        ):
+            raise ValueError("resource_usage_max_age_seconds must be finite and positive")
+        if (
+            isinstance(max_cpu_load_per_core, bool)
+            or not isinstance(max_cpu_load_per_core, (int, float))
+            or not math.isfinite(max_cpu_load_per_core)
+            or max_cpu_load_per_core <= 0
+        ):
+            raise ValueError("max_cpu_load_per_core must be finite and positive")
         if not isinstance(memory_reserve_mb, int) or isinstance(memory_reserve_mb, bool) or memory_reserve_mb < 0:
             raise ValueError("memory_reserve_mb must be a non-negative integer")
-        if minimum_disk_available_gb < 0:
-            raise ValueError("minimum_disk_available_gb must be non-negative")
+        if (
+            isinstance(minimum_disk_available_gb, bool)
+            or not isinstance(minimum_disk_available_gb, (int, float))
+            or not math.isfinite(minimum_disk_available_gb)
+            or minimum_disk_available_gb < 0
+        ):
+            raise ValueError("minimum_disk_available_gb must be finite and non-negative")
         self.registry = registry
         self.resource_usage_max_age_seconds = float(resource_usage_max_age_seconds)
         self.max_cpu_load_per_core = float(max_cpu_load_per_core)
