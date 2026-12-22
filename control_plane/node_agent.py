@@ -360,7 +360,7 @@ class DockerCLIAdapter:
         if ports and network_mode not in {"project", "overlay"}:
             raise ValueError("port mappings require project or overlay networking")
         if network_mode in {"project", "overlay"} and scope is None:
-            raise ValueError("project and overlay networking require a project scope")
+            raise ValueError("project or overlay network mode requires a project scope")
         ephemeral_storage_mb = config.get("ephemeral_storage_mb", 0)
         if (
             not isinstance(ephemeral_storage_mb, int)
