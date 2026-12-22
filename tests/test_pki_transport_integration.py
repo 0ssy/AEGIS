@@ -5,6 +5,7 @@ import threading
 from pathlib import Path
 import unittest
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from control_plane.agent_commands import AgentCommand, AgentCommandInbox, AgentOperation
@@ -140,7 +141,7 @@ class TestPKIMTLSCommandIntegration(unittest.TestCase):
             correlation_id=f"trace-{suffix}",
             issued_at=(self.now - timedelta(seconds=1)).isoformat(),
             deadline=(self.now + timedelta(minutes=1)).isoformat(),
-            payload={"artifact_id": "sha256:" + "a" * 64},
+            payload={"artifact_id": "sha256:" + "a" * 64, "runtime": "oci"},
             command_id=f"command-{suffix}",
         )
 
@@ -170,7 +171,7 @@ class TestPKIMTLSCommandIntegration(unittest.TestCase):
 
     def test_revoked_controller_certificate_is_rejected_at_application_boundary(self):
         self.authority.revoke(
-            serialization.load_pem_x509_certificate(
+            x509.load_pem_x509_certificate(
                 self.controller_cert.read_bytes()
             ).serial_number,
             reason="test-revocation",
