@@ -79,6 +79,9 @@ class TestLocalBuildPipeline(unittest.TestCase):
         command, kwargs = self.runner.calls[0]
         self.assertIn("--network=none", command)
         self.assertIn("--pull=false", command)
+        self.assertIn("--label", command)
+        self.assertIn("io.aegis.managed=true", command)
+        self.assertIn("io.aegis.build-id=build-001", command)
         self.assertIn("--iidfile", command)
         self.assertIn(str(self.context), command)
         self.assertTrue(kwargs["capture_output"])
