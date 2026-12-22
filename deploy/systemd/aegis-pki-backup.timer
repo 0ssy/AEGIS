@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily verified AEGIS CA backup
+Description=Daily verified AEGIS controller security-state backup
 
 [Timer]
 OnCalendar=daily
