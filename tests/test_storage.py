@@ -63,13 +63,15 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         self.assertEqual(Path(volume.path).stat().st_mode & 0o777, 0o700)
 
     def test_volume_metadata_survives_provider_restart(self):
-        self.create_volume()
+        volume = self.create_volume()
+        (Path(volume.path) / "state.db").write_bytes(b"durable-state")
         self.provider.close()
         self.provider = LocalFilesystemVolumeProvider(
             root_dir=str(self.root), node_id="node-a", clock=self.clock
         )
         volume = self.provider.get_volume("project-a", "data")
         self.assertEqual(volume.capacity_bytes, 1024 * 1024)
+        self.assertEqual((Path(volume.path) / "state.db").read_bytes(), b"durable-state")
 
     def test_volume_identifiers_reject_path_traversal(self):
         for volume_id in ("../escape", ".", "..", "/tmp/escape", "has space"):
@@ -130,6 +132,21 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         self.assertTrue(self.provider.delete("project-a", "data"))
         with self.assertRaises(VolumeNotFoundError):
             self.provider.get_volume("project-a", "data")
+
+    def test_data_survives_detach_and_new_generation_reattach(self):
+        volume = self.create_volume()
+        path = self.provider.attach("project-a", "data", "database", generation=1)
+        (Path(path) / "records.db").write_bytes(b"generation-one-data")
+        self.provider.detach("project-a", "data", "database", generation=1)
+        next_path = self.provider.attach(
+            "project-a", "data", "database", generation=2
+        )
+        self.assertEqual(next_path, path)
+        self.assertEqual(
+            (Path(next_path) / "records.db").read_bytes(),
+            b"generation-one-data",
+        )
+        self.provider.detach("project-a", "data", "database", generation=2)
 
     def test_snapshot_restore_preserves_file_contents(self):
         volume = self.create_volume()
