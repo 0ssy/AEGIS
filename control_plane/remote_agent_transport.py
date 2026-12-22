@@ -658,6 +658,8 @@ class ControlPlaneAcknowledgementHTTPServer:
 
         self.max_body_bytes = max_body_bytes
         self.receiver = receiver
+        self._tls_config = (server_cert, server_key, client_ca, client_crl)
+        self._tls_context = context
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
@@ -665,6 +667,20 @@ class ControlPlaneAcknowledgementHTTPServer:
     @property
     def address(self):
         return self.server.server_address
+
+    def reload_client_trust(self) -> None:
+        """Reload the configured node CA/CRL for future acknowledgement handshakes."""
+        server_cert, server_key, client_ca, client_crl = self._tls_config
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        self.server.socket.context = context
+        self._tls_context = context
 
     def serve_forever(self):
         self.server.serve_forever()
@@ -1156,6 +1172,8 @@ class ControlPlaneHeartbeatHTTPServer:
                 return
 
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
+        self._tls_config = (server_cert, server_key, client_ca, client_crl)
+        self._tls_context = context
         self.server = ThreadingHTTPServer((host, port), Handler)
         self.server.daemon_threads = True
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
@@ -1163,6 +1181,20 @@ class ControlPlaneHeartbeatHTTPServer:
     @property
     def address(self):
         return self.server.server_address
+
+    def reload_client_trust(self) -> None:
+        """Reload the configured node CA/CRL for future heartbeat handshakes."""
+        server_cert, server_key, client_ca, client_crl = self._tls_config
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_cert_chain(server_cert, server_key)
+        context.load_verify_locations(cafile=client_ca)
+        if client_crl:
+            context.load_verify_locations(cafile=client_crl)
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        self.server.socket.context = context
+        self._tls_context = context
 
     def serve_forever(self):
         self.server.serve_forever()
