@@ -1254,6 +1254,7 @@ class LocalFilesystemVolumeProvider:
                 plaintext = Path(plaintext_name)
                 plaintext.unlink()
                 encrypted_temp = self.backups_dir / f".rotate-{backup_id}.tmp"
+                journaled = False
                 try:
                     if row["encryption_key_id"] is None:
                         shutil.copyfile(source, plaintext)
@@ -1275,6 +1276,7 @@ class LocalFilesystemVolumeProvider:
                         (backup_id, str(encrypted_temp), new_key_id, new_size, new_digest),
                     )
                     self.connection.commit()
+                    journaled = True
                     os.replace(encrypted_temp, source)
                     self._fsync_directory(self.backups_dir)
                     self.connection.execute(
@@ -1286,10 +1288,12 @@ class LocalFilesystemVolumeProvider:
                         "DELETE FROM backup_rotation_journal WHERE backup_id=?", (backup_id,)
                     )
                     self.connection.commit()
+                    journaled = False
                     rotated += 1
                 finally:
                     plaintext.unlink(missing_ok=True)
-                    encrypted_temp.unlink(missing_ok=True)
+                    if not journaled:
+                        encrypted_temp.unlink(missing_ok=True)
             self.active_backup_key_id = new_key_id
             return rotated
 
