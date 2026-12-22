@@ -194,8 +194,6 @@ class RemoteNodeAgentRuntime:
             desired_generation=lambda workload_id: None,
             acknowledgement_sink=self.acknowledgement_client.send,
         )
-        if not callable(getattr(self.workload_runtime, "fence_all", None)):
-            raise ValueError("remote workload runtime must support verified fence_all")
         self.agent_service = NodeAgentService(
             agent=self.agent,
             heartbeat_sink=self._send_heartbeat,
@@ -208,7 +206,6 @@ class RemoteNodeAgentRuntime:
             },
             on_error=on_error,
             lease_guard=self.fence_store.current,
-            fence_action=self.workload_runtime.fence_all,
         )
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
