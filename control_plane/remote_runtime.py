@@ -70,6 +70,7 @@ class RemoteNodeAgentRuntime:
         workload_runtime: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
+        controller_client_crl: Optional[str] = None,
     ):
         required = {
             "node_id": node_id,
@@ -160,6 +161,7 @@ class RemoteNodeAgentRuntime:
             artifact_receiver=self.artifact_receiver,
             max_artifact_bytes=max_artifact_bytes,
             peer_identity_verifier=peer_identity_verifier,
+            client_crl=controller_client_crl,
         )
 
         self.sequence_store = SQLiteSequenceStore(
