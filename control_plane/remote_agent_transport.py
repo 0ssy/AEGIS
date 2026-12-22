@@ -37,6 +37,30 @@ from .backup_transfer import (
 from .storage import StorageError, VolumeConflictError
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
+class ReloadableTLSHTTPServer(ThreadingHTTPServer):
+    """Wrap each accepted socket with the current TLS context.
+
+    Unlike wrapping the listening socket itself, this permits replacing the
+    context for future connections while existing TLS sessions remain intact.
+    """
+
+    def __init__(self, server_address, request_handler, *, tls_context):
+        self.tls_context = tls_context
+        super().__init__(server_address, request_handler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        context = self.tls_context
+        try:
+            request = context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+        except Exception:
+            request.close()
+            raise
+        return request, client_address
+
+
 def _reload_mtls_server_crl(
     server, *, server_cert: str, server_key: str, client_ca: str,
     client_crl: str, server_key_password: str | bytes | None = None,
@@ -51,7 +75,7 @@ def _reload_mtls_server_crl(
     context.load_verify_locations(cafile=client_ca)
     context.load_verify_locations(cafile=client_crl)
     context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
-    server.socket.context = context
+    server.tls_context = context
     return context
 
 
@@ -683,9 +707,9 @@ class ControlPlaneAcknowledgementHTTPServer:
 
         self.max_body_bytes = max_body_bytes
         self.receiver = receiver
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
