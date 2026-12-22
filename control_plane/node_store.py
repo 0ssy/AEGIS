@@ -161,8 +161,15 @@ class PersistentNodeRegistry:
     def revoke(self, node_id: str) -> NodeRecord:
         return self._mutate("revoke", node_id)
 
-    def heartbeat(self, node_id: str, *, identity_fingerprint: str) -> NodeRecord:
-        return self._mutate("heartbeat", node_id, identity_fingerprint=identity_fingerprint)
+    def heartbeat(
+        self, node_id: str, *, identity_fingerprint: str,
+        resource_usage: Optional[Mapping[str, Any]] = None,
+    ) -> NodeRecord:
+        return self._mutate(
+            "heartbeat", node_id,
+            identity_fingerprint=identity_fingerprint,
+            resource_usage=resource_usage,
+        )
 
     def mark_offline(self, node_id: str) -> NodeRecord:
         return self._mutate("mark_offline", node_id)
