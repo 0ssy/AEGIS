@@ -1,0 +1,29 @@
+[Unit]
+Description=Fetch the newest off-host AEGIS recovery set and perform an isolated restore drill
+Documentation=file:/opt/aegis/docs/RECOVERY-DRILLS.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/aegis
+UMask=0077
+EnvironmentFile=/etc/aegis/paired-backup.env
+LoadCredential=ca-passphrase:/etc/aegis/secrets/ca-passphrase
+LoadCredential=backup-passphrase:/etc/aegis/secrets/backup-passphrase
+ExecStart=/opt/aegis/.venv/bin/python -m scripts.verify_offhost_recovery_set --sftp-host ${AEGIS_SFTP_HOST} --sftp-user ${AEGIS_SFTP_USER} --sftp-dir ${AEGIS_SFTP_DIR} --sftp-identity-file ${AEGIS_SFTP_IDENTITY_FILE} --sftp-known-hosts-file ${AEGIS_SFTP_KNOWN_HOSTS_FILE} --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --work-dir /var/lib/aegis/recovery-drills/work --report-file /var/lib/aegis/recovery-drills/latest.json
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/aegis/recovery-drills
+

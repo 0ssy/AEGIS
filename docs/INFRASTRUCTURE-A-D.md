@@ -143,9 +143,19 @@ developer workflows are deliberately outside this effort.
   isolated restore-drill command (`python -m scripts.verify_recovery_set`)
   restores a recovery set into a private temporary directory, reopens the CA,
   validates the node registry, and checks both SQLite stores without touching
-  active data. A monthly drill against a copy fetched from the off-host
-  destination remains an operator acceptance gate; CA key rotation and multi-CA
-  migration are separate release gates. See [recovery drills](RECOVERY-DRILLS.md),
+  active data. The monthly off-host drill now has a systemd oneshot service
+  and persistent timer: it discovers the newest paired recovery set on the
+  SFTP destination, verifies the remote digest, downloads through strict-host-key
+  SFTP, verifies the local digest before atomic publication, runs the isolated
+  restore drill, and writes a secret-free, mode-0600 JSON report. The new
+  `python -m scripts.verify_offhost_recovery_set` runner is covered by tests for
+  empty remote stores, unsafe names, and transfer tampering. Installation and
+  operations are documented in
+  [automated off-host recovery drills](AUTOMATED-OFFHOST-RECOVERY-DRILLS.md).
+  The actual monthly exercise still requires the operator's real SFTP host,
+  credentials, and installed systemd environment; CI can verify the protocol
+  and restore mechanics but cannot prove access to that host. CA key rotation
+  and multi-CA migration remain separate release gates. See [recovery drills](RECOVERY-DRILLS.md),
   [paired recovery sets](PAIRED-RECOVERY-SETS.md),
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
@@ -468,3 +478,6 @@ Docker-daemon acceptance remains a separate operator validation.
   PR #80 adds authenticated encrypted backup replication between trusted
   online nodes; exact-head CI passed 637 tests after incorporating the
   certificate-renewal work merged on main.
+
+
+- 2026-12-22: Added automated monthly off-host paired-recovery restore drills. The runner discovers the newest remote recovery set, verifies remote and downloaded SHA-256 digests over strict-host-key SSH/SFTP, runs isolated restore checks, and atomically records a secret-free report. Real destination connectivity remains an operator acceptance check.
