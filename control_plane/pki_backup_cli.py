@@ -32,6 +32,7 @@ def _parser() -> argparse.ArgumentParser:
     backup.add_argument("--backup-dir", required=True)
     backup.add_argument("--ca-passphrase-file", required=True)
     backup.add_argument("--backup-passphrase-file", required=True)
+    backup.add_argument("--enrollment-db")
     backup.add_argument("--retention-count", type=int, default=30)
     backup.add_argument("--sftp-host")
     backup.add_argument("--sftp-user")
@@ -134,6 +135,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             backup_passphrase_provider=lambda: backup_passphrase,
             retention_count=args.retention_count,
             replicator=replicator,
+            enrollment_service=enrollment_service,
         )
         result = scheduler.run_once()
         print(json.dumps({
