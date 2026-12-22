@@ -26,6 +26,36 @@ class PKIError(RuntimeError):
     """Certificate issuance, verification, or enrollment failed."""
 
 
+
+def generate_identity_csr(
+    kind: str, identity_id: str, *, passphrase: bytes,
+) -> tuple[bytes, bytes]:
+    """Generate an identity-bound private key and CSR on the enrolling node."""
+    if not isinstance(passphrase, bytes) or len(passphrase) < 16:
+        raise ValueError("identity key passphrase must contain at least 16 bytes")
+    uri = NodeCertificateAuthority.identity_uri(kind, identity_id)
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([
+        x509.NameAttribute(NameOID.COMMON_NAME, identity_id),
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "AEGIS"),
+    ])
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(subject)
+        .add_extension(
+            SubjectAlternativeName([UniformResourceIdentifier(uri)]),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    encrypted_key = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(passphrase),
+    )
+    return encrypted_key, csr.public_bytes(serialization.Encoding.PEM)
+
+
 class NodeCertificateAuthority:
     """Self-hosted ECDSA CA with identity-bound certificates and revocation."""
 
@@ -140,29 +170,10 @@ class NodeCertificateAuthority:
         return f"spiffe://aegis/{kind}/{identity_id}"
 
     def generate_identity_csr(
-        self, kind: str, identity_id: str,
+        self, kind: str, identity_id: str, *, passphrase: bytes,
     ) -> tuple[bytes, bytes]:
-        uri = self.identity_uri(kind, identity_id)
-        key = ec.generate_private_key(ec.SECP256R1())
-        subject = x509.Name([
-            x509.NameAttribute(NameOID.COMMON_NAME, identity_id),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "AEGIS"),
-        ])
-        csr = (
-            x509.CertificateSigningRequestBuilder()
-            .subject_name(subject)
-            .add_extension(
-                SubjectAlternativeName([UniformResourceIdentifier(uri)]),
-                critical=False,
-            )
-            .sign(key, hashes.SHA256())
-        )
-        encrypted_key = key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.BestAvailableEncryption(self._passphrase),
-        )
-        return encrypted_key, csr.public_bytes(serialization.Encoding.PEM)
+        """Compatibility wrapper; the node supplies its own key passphrase."""
+        return generate_identity_csr(kind, identity_id, passphrase=passphrase)
 
     def issue_from_csr(
         self, kind: str, identity_id: str, csr_pem: bytes, *,
