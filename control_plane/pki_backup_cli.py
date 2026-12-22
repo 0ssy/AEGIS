@@ -144,6 +144,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "size_bytes": result.size_bytes,
             "created_at": result.created_at.isoformat(),
             "replicated": result.replicated,
+            "enrollment_database_included": enrollment_service is not None,
             "remote_reference": result.remote_reference,
         }, sort_keys=True))
         return 0
