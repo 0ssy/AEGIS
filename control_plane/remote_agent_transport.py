@@ -631,10 +631,11 @@ class ControlPlaneAcknowledgementHTTPServer:
     def _verify_peer_identity(
         self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
     ) -> None:
-        if self.peer_identity_verifier is None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
             return
         certificate_der = handler.connection.getpeercert(binary_form=True)
-        if not certificate_der or not self.peer_identity_verifier(
+        if not certificate_der or not verifier(
             certificate_der, kind, identity_id,
         ):
             raise PermissionError("mTLS peer certificate identity does not match signed identity")
@@ -994,10 +995,11 @@ class ControlPlaneHeartbeatHTTPServer:
     def _verify_peer_identity(
         self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
     ) -> None:
-        if self.peer_identity_verifier is None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
             return
         certificate_der = handler.connection.getpeercert(binary_form=True)
-        if not certificate_der or not self.peer_identity_verifier(
+        if not certificate_der or not verifier(
             certificate_der, kind, identity_id,
         ):
             raise PermissionError("mTLS peer certificate identity does not match signed identity")
@@ -1180,10 +1182,11 @@ class NodeCommandHTTPServer:
     def _verify_peer_identity(
         self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
     ) -> None:
-        if self.peer_identity_verifier is None:
+        verifier = getattr(self, "peer_identity_verifier", None)
+        if verifier is None:
             return
         certificate_der = handler.connection.getpeercert(binary_form=True)
-        if not certificate_der or not self.peer_identity_verifier(
+        if not certificate_der or not verifier(
             certificate_der, kind, identity_id,
         ):
             raise PermissionError("mTLS peer certificate identity does not match signed identity")
