@@ -1,6 +1,8 @@
 import hashlib
 import io
 import json
+import os
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,6 +124,21 @@ class TestNodeArtifactTransfer(unittest.TestCase):
             self.receiver.receive_stream(
                 envelope, io.BytesIO(self.archive), content_length=len(self.archive)
             )
+
+    def test_receiver_startup_removes_only_stale_owned_archive_files(self):
+        stale = self.root / "incoming" / "aegis-artifact-stale.tar"
+        fresh = self.root / "incoming" / "aegis-artifact-fresh.tar"
+        unrelated = self.root / "incoming" / "notes.tar"
+        stale.write_bytes(b"abandoned")
+        fresh.write_bytes(b"active")
+        unrelated.write_bytes(b"not-owned")
+        old = time.time() - 7200
+        os.utime(stale, (old, old))
+        removed = self.receiver.cleanup_stale_temporary_files()
+        self.assertEqual(removed, (stale.name,))
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertTrue(unrelated.exists())
 
     def test_receiver_cleans_partial_archive_after_truncated_stream(self):
         envelope = self.envelope()
