@@ -195,7 +195,11 @@ class RemoteTransportGateway:
         self.remote_inboxes = {}
         self.artifact_clients = {}
         self.backup_clients = {}
-        self.backup_clients = {}
+        self.remote_endpoints = {endpoint.node_id: endpoint for endpoint in remote_nodes}
+        self._backup_client_options = {
+            "controller_client_cert": controller_client_cert,
+            "controller_client_key": controller_client_key,
+        }
         for endpoint in remote_nodes:
             client = NodeCommandHTTPClient(
                 endpoint.base_url,
@@ -216,24 +220,6 @@ class RemoteTransportGateway:
                 client_cert=controller_client_cert,
                 client_key=controller_client_key,
                 credential=controller_credential,
-                sequence_store=self.sequence_store,
-            )
-            self.backup_clients[endpoint.node_id] = NodeBackupHTTPClient(
-                endpoint.base_url,
-                server_ca=endpoint.server_ca,
-                client_cert=controller_client_cert,
-                client_key=controller_client_key,
-                controller_credential=controller_credential,
-                node_credentials=credentials,
-                sequence_store=self.sequence_store,
-            )
-            self.backup_clients[endpoint.node_id] = NodeBackupHTTPClient(
-                endpoint.base_url,
-                server_ca=endpoint.server_ca,
-                client_cert=controller_client_cert,
-                client_key=controller_client_key,
-                controller_credential=controller_credential,
-                node_credentials=credentials,
                 sequence_store=self.sequence_store,
             )
 
@@ -426,7 +412,19 @@ class RemoteTransportGateway:
 
         client = self.backup_clients.get(node_id)
         if client is None:
-            raise KeyError(f"no backup export transport is configured for node {node_id!r}")
+            endpoint = self.remote_endpoints.get(node_id)
+            if endpoint is None:
+                raise KeyError(f"no backup export transport is configured for node {node_id!r}")
+            client = NodeBackupHTTPClient(
+                endpoint.base_url,
+                server_ca=endpoint.server_ca,
+                client_cert=self._backup_client_options["controller_client_cert"],
+                client_key=self._backup_client_options["controller_client_key"],
+                controller_credential=self.controller_credential,
+                node_credentials=self.credentials,
+                sequence_store=self.sequence_store,
+            )
+            self.backup_clients[node_id] = client
         record = self.fleet.get(node_id)
         if record.trust_state != NodeTrustState.TRUSTED:
             raise PermissionError("remote backup source node is not trusted")
