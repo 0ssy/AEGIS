@@ -9,12 +9,14 @@ from cryptography.hazmat.primitives import serialization
 
 from control_plane.artifact_transfer import NodeArtifactReceiver
 from control_plane.agent_commands import (
+    AcknowledgementStatus,
     AgentCommand,
     AgentCommandInbox,
     AgentOperation,
 )
 from control_plane.fleet import NodeFleet
 from control_plane.node_store import NodeStateStore
+from control_plane.node_agent import NodeAgent
 from control_plane.nodes import NodeCapabilities
 from control_plane.pki import NodeCertificateAuthority, generate_identity_csr
 from control_plane.remote_agent_transport import (
@@ -29,6 +31,23 @@ from control_plane.secure_transport import (
     ReplayGuard,
 )
 from control_plane.state_store import SQLiteStateRepository
+
+
+class FakeWorkloadRuntime:
+    def __init__(self):
+        self.started = []
+
+    def start(self, node_id, workload_id, generation, payload):
+        self.started.append((node_id, workload_id, generation, dict(payload)))
+
+    def stop(self, node_id, workload_id, generation):
+        return None
+
+    def restart(self, node_id, workload_id, generation):
+        return None
+
+    def inspect(self, node_id, workload_id, generation):
+        return {"status": "running"}
 
 
 class FakeArtifactRuntime:
@@ -68,6 +87,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
         self.node_inboxes = {}
         self.node_fences = {}
         self.artifact_runtimes = {}
+        self.workload_runtimes = {}
         endpoints = []
 
         for node_id, cpu_cores, memory_mb in (
@@ -153,6 +173,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.node_inboxes[node_id] = inbox
             self.node_fences[node_id] = fence
             self.artifact_runtimes[node_id] = artifact_runtime
+            self.workload_runtimes[node_id] = FakeWorkloadRuntime()
 
         self.repository = SQLiteStateRepository(str(self.root / "state.sqlite"))
         self.gateway = RemoteTransportGateway(
@@ -228,6 +249,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             payload={
                 "artifact_id": "sha256:" + "a" * 64,
                 "runtime": "oci",
+                "scope": "project-a",
             },
             command_id=f"command-{suffix}",
         )
@@ -247,8 +269,22 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0]["node_id"], node_id)
 
-        self.assertEqual(len(self.node_inboxes["node-a"].pending()), 1)
-        self.assertEqual(len(self.node_inboxes["node-b"].pending()), 1)
+            agent = NodeAgent(
+                node_id=node_id,
+                inbox=self.node_inboxes[node_id],
+                runtime=self.workload_runtimes[node_id],
+                current_controller=self.node_fences[node_id].current,
+                desired_generation=lambda workload_id: None,
+                clock=lambda: self.now,
+            )
+            results = agent.run_once()
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, AcknowledgementStatus.SUCCEEDED)
+            self.assertEqual(
+                self.workload_runtimes[node_id].started[0][0], node_id
+            )
+            self.assertEqual(self.node_inboxes[node_id].pending(), ())
+
         with self.assertRaises(KeyError):
             self.gateway.inbox_for_node("node-unknown")
 
