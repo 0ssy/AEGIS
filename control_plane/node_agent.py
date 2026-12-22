@@ -1196,11 +1196,13 @@ class NodeAgent:
                 raise PermissionError("controller fence changed before execution")
             payload = row["payload"]
             scope = payload.get("scope") if isinstance(payload, Mapping) else None
-            if self.desired_generation_for_scope is not None and isinstance(scope, str):
+            op = AgentOperation(row["operation"])
+            if op == AgentOperation.MANAGE_STORAGE:
+                generation = None
+            elif self.desired_generation_for_scope is not None and isinstance(scope, str):
                 generation = self.desired_generation_for_scope(row["workload_id"], scope)
             else:
                 generation = self.desired_generation(row["workload_id"])
-            op = AgentOperation(row["operation"])
             command_generation = int(row["workload_generation"])
             if op == AgentOperation.MANAGE_STORAGE:
                 detail = json.dumps(
