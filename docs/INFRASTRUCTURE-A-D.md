@@ -118,6 +118,10 @@ not overcommit nodes under concurrent deployment requests.
   identities.
 - OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
   outcomes; unhealthy restart requires explicit policy.
+- Same-node generation promotion waits for the candidate's OCI healthcheck to
+  report healthy before retiring older AEGIS-owned generations. Failed,
+  unhealthy, exited, or timed-out candidates are removed while the previous
+  generation remains running.
 - Remote OCI artifact distribution and remote execution on trusted nodes.
 
 ### Still required
@@ -131,8 +135,12 @@ not overcommit nodes under concurrent deployment requests.
   failover. The D provider implements node-local capacity admission
   reservations, but these are not kernel-enforced write quotas. Ephemeral
   writable-layer quotas do not apply to persistent volumes.
-- Explicit workload lifecycle coordination for stop, replacement, failed
-  rollout, and rollback while preserving the last known-good generation.
+- Traffic switching, operator-visible rollout history, post-promotion health
+  rollback, cross-node rollout coordination, and volume-aware zero-downtime
+  replacement. The node-side same-node health gate now preserves the previous
+  generation on candidate failure and retires it only after readiness passes.
+  Persistent-volume-backed replacement remains fail-closed under the existing
+  single-writer generation affinity.
 - Runtime adapter conformance tests and clearly documented OCI-engine
   compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
   migration are not current capabilities and must not be implied.
@@ -142,8 +150,9 @@ not overcommit nodes under concurrent deployment requests.
 On local and remote nodes, tests must prove digest verification, resource
 limits, isolation defaults, readiness handling, restart policy, idempotent
 start/stop/restart, bounded failure behavior, and correct actual-state
-reporting. A failed replacement must not silently destroy the last known-good
-workload.
+reporting. A failed or unhealthy replacement must not silently destroy the last
+known-good workload; the old generation may be retired only after the new
+candidate reports healthy.
 
 ## C — Networking
 
@@ -272,3 +281,6 @@ Docker-daemon acceptance remains a separate operator validation.
   readiness-gated rollout coordination, live two-node Swarm validation and
   managed ingress/policy, hard persistent-volume quotas, encrypted storage/key
   rotation, remote mTLS volume management, and live Docker storage validation.
+  PR #69 adds node-side readiness-gated generation promotion; exact-head commit
+  `35212c6` passed all 566 tests, including failure-injection coverage for
+  unhealthy, timed-out, and missing-healthcheck candidates.
