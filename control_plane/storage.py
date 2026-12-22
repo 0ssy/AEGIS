@@ -1544,7 +1544,7 @@ class LocalFilesystemVolumeProvider:
                             max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
                         )
                         if source_key_id != row["encryption_key_id"]:
-                            raise SnapshotIntegrityError(
+                            raise BackupEncryptionError(
                                 f"backup encryption key metadata mismatch: {backup_id}"
                             )
                     encrypt_file(
