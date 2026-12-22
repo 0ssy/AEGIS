@@ -62,8 +62,9 @@ developer workflows are deliberately outside this effort.
   all 633 tests.
 - The controller gateway can reload the node CA and CRL on its
   acknowledgement, heartbeat, and renewal listeners without rebinding ports.
-  A successful renewal triggers this reload automatically; operators call
-  `RemoteTransportGateway.reload_pki_trust()` after an out-of-band revocation.
+  The gateway registers with the CA and reloads all three listeners after
+  every CRL publication, including out-of-band revocation. A live peer
+  verifier rejects revoked serials even if a TLS context reload fails.
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:

@@ -10,7 +10,7 @@ import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -23,6 +23,25 @@ from cryptography.x509.oid import NameOID
 from cryptography.x509 import SubjectAlternativeName, UniformResourceIdentifier
 
 from .pki import NodeEnrollmentService, NodeCertificateAuthority, PKIError
+
+
+class ReloadableTLSHTTPServer(ThreadingHTTPServer):
+    """Apply the current TLS context to each newly accepted connection."""
+
+    def __init__(self, server_address, request_handler, *, tls_context):
+        self.tls_context = tls_context
+        super().__init__(server_address, request_handler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        try:
+            request = self.tls_context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+        except Exception:
+            request.close()
+            raise
+        return request, client_address
 
 
 _NODE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -61,12 +80,9 @@ class NodeCertificateRenewalHTTPServer:
         server_cert: str,
         server_key: str,
         max_body_bytes: int = 128 * 1024,
-        on_crl_updated: Any = None,
     ):
         if not isinstance(enrollment, NodeEnrollmentService):
             raise TypeError("enrollment must be a NodeEnrollmentService")
-        if on_crl_updated is not None and not callable(on_crl_updated):
-            raise ValueError("on_crl_updated must be callable")
         if not isinstance(host, str) or not host.strip():
             raise ValueError("renewal listener host is required")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
@@ -82,6 +98,9 @@ class NodeCertificateRenewalHTTPServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(server_cert, server_key)
+        self._tls_context = context
+        self._server_cert = server_cert
+        self._server_key = server_key
         authority = enrollment.authority
         context.load_verify_locations(cafile=str(authority.cert_path))
         # Require certificate revocation checking at the TLS boundary. The
@@ -134,15 +153,6 @@ class NodeCertificateRenewalHTTPServer:
                         node_id, csr_text.encode("ascii"), peer_pem,
                         valid_days=valid_days,
                     )
-                    if outer.on_crl_updated is not None:
-                        try:
-                            outer.on_crl_updated()
-                            outer.last_crl_reload_error = None
-                        except Exception as reload_error:
-                            # Do not strand the node after its old serial has
-                            # been revoked: deliver the replacement certificate
-                            # and retain a diagnostic for operator recovery.
-                            outer.last_crl_reload_error = str(reload_error)[:1000]
                     self._json(200, {
                         "node_id": node_id,
                         "certificate_pem": replacement.decode("ascii"),
@@ -168,29 +178,16 @@ class NodeCertificateRenewalHTTPServer:
                 return
 
         self.max_body_bytes = max_body_bytes
-        self.on_crl_updated = on_crl_updated
-        self.last_crl_reload_error = None
         self._server_cert = server_cert
         self._server_key = server_key
-        self._tls_context = context
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = False
         self.server.block_on_close = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
         return self.server.server_address
-
-    def reload_trust_material(self) -> None:
-        """Reload the CA certificate and CRL for future renewal handshakes."""
-        authority = self.enrollment.authority
-        # The listening SSLSocket cannot swap contexts before accept; update
-        # its existing OpenSSL trust store so future handshakes see the new CRL.
-        self._tls_context.load_verify_locations(cafile=str(authority.cert_path))
-        self._tls_context.load_verify_locations(cafile=str(authority.crl_path))
-        if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
-            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
@@ -198,6 +195,23 @@ class NodeCertificateRenewalHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def reload_client_crl(self, client_crl: Optional[str] = None) -> None:
+        """Reload the AEGIS node CA CRL for future renewal handshakes."""
+        crl_path = str(client_crl or self.enrollment.authority.crl_path)
+        if not Path(crl_path).is_file():
+            raise ValueError("client_crl must be an existing CRL file")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self._server_cert, self._server_key)
+        context.load_verify_locations(cafile=str(self.enrollment.authority.cert_path))
+        context.load_verify_locations(cafile=crl_path)
+        if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context.verify_mode = ssl.CERT_REQUIRED
+        self.server.tls_context = context
+        self._tls_context = context
+        self._client_crl = crl_path
 
 
 class NodeCertificateRenewalHTTPClient:

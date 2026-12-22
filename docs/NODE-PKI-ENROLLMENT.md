@@ -202,9 +202,11 @@ the replacement certificate.
 `NodeCertificateRenewalAgent`, which persists encrypted key/certificate
 generations atomically and reloads the node command listener plus outbound
 heartbeat and acknowledgement client contexts. The controller gateway reloads
-its node-client CA/CRL contexts after each successful renewal. Operator-driven
-CA revocation outside the renewal flow must be followed by
-`RemoteTransportGateway.reload_pki_trust()`. The reload affects future TLS
-handshakes; established sessions remain open until they naturally close.
+its node-client CA/CRL contexts after every CRL publication, including
+operator-driven revocation. The gateway registers and unregisters its CA
+listener with its own lifecycle. If a listener reload fails, the CA retains
+the error in `crl_reload_errors` and the live peer-identity verifier still
+rejects the revoked serial. Reloads affect future TLS handshakes; established
+sessions remain open until they naturally close.
 Multi-node renewal/restart fault-injection and controller restart acceptance
 remain release gates.

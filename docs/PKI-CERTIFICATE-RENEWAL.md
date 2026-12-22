@@ -111,9 +111,32 @@ rotation. It requires the active generation to match the configured client and
 server identity pairs and accepts the key passphrase without persisting an
 unencrypted key. See [remote runtime certificate renewal](REMOTE-RUNTIME-CERTIFICATE-RENEWAL.md).
 
-Remaining work includes coordinated CRL reload across control-plane TLS
-listeners, controller-side certificate renewal, and multi-node recovery tests.
-The renewal listener loads the CRL into its TLS context at startup;
-application-level verification checks the live revocation database for every
-renewal request. Already-established TLS sessions are not retroactively
-changed by a context reload.
+Remaining work includes controller-side certificate renewal and full
+live RemoteNodeAgentRuntime command/heartbeat/acknowledgement traffic during a
+multi-node process restart. The two-node recovery test renews independent node
+identities, verifies both old serials are present in the durable CRL, reopens
+the CA and enrollment database, restarts the renewal listener, reconstructs
+both node agents, and proves the new identities work while the old
+certificates are rejected by the restarted controller.
+
+## Coordinated control-plane CRL reload
+
+When a `RemoteTransportGateway` is constructed with an enrollment service,
+the gateway uses that authority's CA certificate and CRL for its node-facing
+acknowledgement, heartbeat, and renewal mTLS listeners. A peer identity
+verifier is mandatory and checks each presented node certificate against the
+live CA revocation database.
+
+The CA supports CRL listeners. Each successful revocation writes the new CRL
+to disk, then notifies the registered gateway. The gateway rebuilds and swaps
+the TLS context used for newly accepted connections on all three listeners.
+Existing TLS sessions remain active and are not retroactively changed. If a
+listener reload fails, the gateway reports a listener-specific error through
+its configured error callback and the CA retains the failure in
+`crl_reload_errors`. The revocation and CRL publication remain durable; the
+live peer verifier still rejects the revoked serial even if a TLS context
+reload failed.
+
+The listener uses per-connection TLS wrapping so new handshakes pick up the
+new context without rebinding the port. The gateway unregisters its CA
+callback during orderly shutdown.
