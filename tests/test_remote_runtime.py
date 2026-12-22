@@ -191,5 +191,60 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             runtime.close()
 
 
+    @patch("control_plane.remote_runtime.NodeCertificateRenewalAgent")
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_certificate_renewal_is_supervised_and_reloads_live_listener(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls, renewal_cls,
+    ):
+        identity = Path(self.temp.name) / "identity"
+        generation = identity / "generations" / "generation-1"
+        generation.mkdir(parents=True)
+        (generation / "cert.pem").write_text("certificate")
+        (generation / "key.pem").write_text("encrypted-key")
+        (identity / "current").symlink_to(Path("generations") / "generation-1")
+        cert_path = str(identity / "current" / "cert.pem")
+        key_path = str(identity / "current" / "key.pem")
+        config = dict(self.config)
+        config.update({
+            "node_client_cert": cert_path,
+            "node_client_key": key_path,
+            "node_server_cert": cert_path,
+            "node_server_key": key_path,
+        })
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        runtime = RemoteNodeAgentRuntime(
+            **config,
+            workload_runtime=Mock(),
+            certificate_renewal={
+                "identity_dir": str(identity),
+                "renewal_url": "https://control.example:9447/v1/certificates/renew",
+                "key_passphrase": b"test-renewal-passphrase",
+                "interval_seconds": 1,
+                "max_backoff_seconds": 2,
+            },
+        )
+        try:
+            renewal_cls.assert_called_once()
+            self.assertIsNotNone(runtime.certificate_renewal_agent)
+            runtime._reload_node_tls_identity(cert_path, key_path)
+            server_cls.return_value.reload_tls_identity.assert_called_once_with(
+                server_cert=cert_path,
+                server_key=key_path,
+                client_ca=config["controller_client_ca"],
+                client_crl=None,
+            )
+            runtime.start()
+            self.assertEqual(len(runtime._threads), 3)
+            self.assertEqual(
+                runtime._threads[-1].name,
+                "aegis-certificate-renewal-worker-1",
+            )
+        finally:
+            runtime.close()
+        renewal_cls.return_value.run_forever.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()
