@@ -431,7 +431,7 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         old_certificate_der = x509.load_pem_x509_certificate(
             old_certificate
         ).public_bytes(serialization.Encoding.DER)
-        new_certificate_der = serialization.load_pem_x509_certificate(
+        new_certificate_der = x509.load_pem_x509_certificate(
             new_certificate
         ).public_bytes(serialization.Encoding.DER)
         self.assertFalse(
