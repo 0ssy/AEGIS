@@ -161,6 +161,14 @@ not overcommit nodes under concurrent deployment requests.
   capabilities dropped, no-new-privileges, bounded PIDs, and network isolation
   by default.
 - Explicit CPU and memory limits on created containers.
+- Versioned workload resource contract v1.0 is carried from deployment
+  requests into desired state, placement reservations, and the node agent (PR
+  #97). It covers CPU, memory, ephemeral storage, OCI runtime requirements, and
+  node-local volume declarations. Unknown versions are rejected; legacy
+  unlabelled containers are treated as v1.0. Exact-head CI passed 676 tests.
+- Ephemeral writable-layer storage limits are applied through the OCI engine's
+  storage quota option. Unsupported storage-driver enforcement fails container
+  creation instead of silently dropping the requested limit.
 - Allow-listed restart policies and immutable generation-aware container
   identities.
 - OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
@@ -173,15 +181,14 @@ not overcommit nodes under concurrent deployment requests.
 
 ### Still required
 
-- A versioned workload resource contract that includes disk, ephemeral
-  storage, and runtime-specific constraints as well as CPU and memory.
 - Per-container counters are observable but not yet integrated into predictive
   placement, throttling or automated scaling.
-- Per-container disk accounting, hard ephemeral writable-layer quotas,
-  bounded cleanup of abandoned build/artifact data, and storage-provider
-  failover. Persistent-volume hard block and inode quotas are now available
-  through the opt-in XFS project-quota backend (PR #93); non-XFS enforcement
-  and live host acceptance remain D release gates.
+- Per-container usage counters are observable but are not yet aggregated
+  into predictive placement, throttling, or automated scaling. Bounded cleanup
+  of abandoned build/artifact data and storage-provider failover remain open.
+  Persistent-volume hard block and inode quotas are available through the
+  opt-in XFS project-quota backend (PR #93); non-XFS enforcement and live host
+  acceptance remain D release gates.
 - Traffic switching, operator-visible rollout history, post-promotion health
   rollback, cross-node rollout coordination, and volume-aware zero-downtime
   replacement. The node-side same-node health gate now preserves the previous
@@ -347,7 +354,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
