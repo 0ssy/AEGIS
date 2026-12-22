@@ -311,8 +311,8 @@ class LocalFilesystemVolumeProvider:
             if path.parent.is_symlink() or path.exists() or path.is_symlink():
                 raise VolumeConflictError("volume path already exists or is unsafe")
             path.mkdir(mode=0o700)
-            self._fsync_directory(path.parent)
             try:
+                self._fsync_directory(path.parent)
                 self.connection.execute(
                     """
                     INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
@@ -524,12 +524,18 @@ class LocalFilesystemVolumeProvider:
                             item = root_path / name
                             if not stat.S_ISDIR(item.lstat().st_mode):
                                 raise StorageError("snapshot refuses symlink or special directory entries")
-                            archive.add(item, arcname=item.relative_to(volume_path).as_posix(), recursive=False)
+                            relative_name = item.relative_to(volume_path).as_posix()
+                            if "\\" in relative_name or ":" in relative_name:
+                                raise StorageError("snapshot refuses platform-ambiguous path names")
+                            archive.add(item, arcname=relative_name, recursive=False)
                         for name in sorted(files):
                             item = root_path / name
                             if not stat.S_ISREG(item.lstat().st_mode):
                                 raise StorageError("snapshot refuses symlink or special file entries")
-                            archive.add(item, arcname=item.relative_to(volume_path).as_posix(), recursive=False)
+                            relative_name = item.relative_to(volume_path).as_posix()
+                            if "\\" in relative_name or ":" in relative_name:
+                                raise StorageError("snapshot refuses platform-ambiguous path names")
+                            archive.add(item, arcname=relative_name, recursive=False)
                 with open(temporary, "rb") as handle:
                     os.fsync(handle.fileno())
                 os.replace(temporary, final_path)
@@ -724,6 +730,7 @@ class LocalFilesystemVolumeProvider:
             if target.exists() or target.is_symlink():
                 raise VolumeConflictError("restore target path already exists")
             stage = Path(tempfile.mkdtemp(prefix=".restore-", dir=target.parent))
+            published = False
             try:
                 seen = set()
                 total = 0
@@ -783,20 +790,20 @@ class LocalFilesystemVolumeProvider:
                 for directory_root, _, _ in os.walk(stage, topdown=False):
                     self._fsync_directory(Path(directory_root))
                 os.replace(stage, target)
+                published = True
                 self._fsync_directory(target.parent)
-                try:
-                    self.connection.execute(
-                        """
-                        INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
-                        VALUES(?,?,?,?,?,?)
-                        """,
-                        (scope, new_volume_id, self.node_id, str(target), target_capacity, self._now()),
-                    )
-                except Exception:
-                    shutil.rmtree(target, ignore_errors=True)
-                    raise
+                self.connection.execute(
+                    """
+                    INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
+                    VALUES(?,?,?,?,?,?)
+                    """,
+                    (scope, new_volume_id, self.node_id, str(target), target_capacity, self._now()),
+                )
             except Exception:
-                shutil.rmtree(stage, ignore_errors=True)
+                if published:
+                    shutil.rmtree(target, ignore_errors=True)
+                else:
+                    shutil.rmtree(stage, ignore_errors=True)
                 raise
             return self.get_volume(scope, new_volume_id)
 
