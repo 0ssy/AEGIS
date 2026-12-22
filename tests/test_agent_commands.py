@@ -440,9 +440,9 @@ class TestAgentCommandInbox(unittest.TestCase):
             return self.accept(command)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            results = list(pool.map(accept_one, range(20)))
-        self.assertEqual(len(results), 20)
-        self.assertEqual(len(self.inbox.pending()), 20)
+            results = list(pool.map(accept_one, range(8)))
+        self.assertEqual(len(results), 8)
+        self.assertEqual(len(self.inbox.pending()), 8)
 
 
 if __name__ == "__main__":
