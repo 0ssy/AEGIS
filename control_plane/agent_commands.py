@@ -787,7 +787,7 @@ class AgentCommandInbox:
                     ):
                         raise ValueError("config.volumes contains an invalid volume_id")
                     if volume_id in volume_ids:
-                raise ValueError("config.volumes volume IDs must be unique")
+                        raise ValueError("config.volumes volume IDs must be unique")
                     volume_ids.add(volume_id)
                     if (
                         not isinstance(mount_path, str) or not mount_path.startswith("/")
