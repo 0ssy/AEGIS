@@ -71,7 +71,6 @@ class TestRemoteTransportGateway(unittest.TestCase):
             controller_lease_provider=controller_lease_provider,
         )
 
-    @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
     @patch("control_plane.remote_gateway.NodeCertificateRenewalHTTPServer")
     @patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
@@ -105,6 +104,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
         self.assertEqual(renewal_server_cls.return_value.reload_trust_material.call_count, 2)
         gateway.close()
 
+    @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
@@ -282,6 +282,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
             port=9447,
             server_cert="/certs/control-plane.pem",
             server_key="/certs/control-plane.key",
+            on_crl_updated=unittest.mock.ANY,
         )
         gateway.start()
         gateway.close()
