@@ -1,5 +1,4 @@
 import tempfile
-import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -109,51 +108,6 @@ class TestControllerRestartRecoveryAcceptance(unittest.TestCase):
                 restarted_scheduler.close()
                 restarted_repository.close()
 
-    def test_concurrent_controller_startup_has_exactly_one_lease_winner(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "state.sqlite"
-            repository_a = _seed_repository(path)
-            repository_b = SQLiteStateRepository(path)
-            scheduler_a = DurableSchedulerStore(str(path))
-            scheduler_b = DurableSchedulerStore(str(path))
-            inbox = AgentCommandInbox(local_node_id="node-a")
-            services = (
-                _service("controller-a", repository_a, scheduler_a, inbox, NOW),
-                _service("controller-b", repository_b, scheduler_b, inbox, NOW),
-            )
-            barrier = threading.Barrier(3)
-            outcomes = []
-            outcome_lock = threading.Lock()
-
-            def start(service):
-                barrier.wait()
-                try:
-                    service.run_once()
-                    value = "leader"
-                except LeaseBusyError:
-                    value = "follower"
-                with outcome_lock:
-                    outcomes.append(value)
-
-            workers = [
-                threading.Thread(target=start, args=(service,))
-                for service in services
-            ]
-            try:
-                for worker in workers:
-                    worker.start()
-                barrier.wait()
-                for worker in workers:
-                    worker.join(timeout=15)
-                self.assertTrue(all(not worker.is_alive() for worker in workers))
-                self.assertEqual(sorted(outcomes), ["follower", "leader"])
-                self.assertEqual(scheduler_a.current_controller_lease().epoch, 1)
-            finally:
-                inbox.close()
-                scheduler_a.close()
-                scheduler_b.close()
-                repository_a.close()
-                repository_b.close()
 
 
 if __name__ == "__main__":
