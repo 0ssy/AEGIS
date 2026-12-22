@@ -205,6 +205,53 @@ class AegisHTTPAPI:
                         deleted = api.secret_store.delete(scope_values[0], secret_id)
                         self._send(200 if deleted else 404, {"deleted": deleted})
                         return
+                    if path.startswith("/v1/nodes/") and "/storage/commands/" in path and method == "GET":
+                        parts = path.split("/")
+                        if len(parts) != 7 or parts[1:3] != ["v1", "nodes"] or parts[4:6] != ["storage", "commands"]:
+                            raise APIError(400, "remote storage command path is invalid")
+                        node_id, command_id = unquote(parts[3]), unquote(parts[6])
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        scopes = query.get("scope", [])
+                        if not node_id or "/" in node_id or not command_id or "/" in command_id:
+                            raise APIError(400, "node or command ID is invalid")
+                        if len(scopes) != 1 or not scopes[0]:
+                            raise APIError(400, "exactly one scope query parameter is required")
+                        scope = scopes[0]
+                        outbox = next((
+                            item for item in api.repository.outbox_records(scope)
+                            if item["command_id"] == command_id
+                            and item["target_node_id"] == node_id
+                        ), None)
+                        if outbox is None:
+                            raise APIError(404, "remote storage command does not exist")
+                        acknowledgement = next((
+                            item for item in api.repository.agent_acknowledgements(scope)
+                            if item["command_id"] == command_id
+                            and item["node_id"] == node_id
+                        ), None)
+                        if acknowledgement is not None:
+                            detail = acknowledgement.get("detail")
+                            try:
+                                detail = json.loads(detail) if isinstance(detail, str) else detail
+                            except (TypeError, ValueError):
+                                detail = None
+                            self._send(200, {"command": {
+                                "command_id": command_id,
+                                "node_id": node_id,
+                                "status": acknowledgement["status"],
+                                "acknowledged_at": acknowledgement["acknowledged_at"],
+                                "detail": detail,
+                            }})
+                        else:
+                            self._send(200, {"command": {
+                                "command_id": command_id,
+                                "node_id": node_id,
+                                "status": outbox["status"],
+                                "attempts": outbox["attempts"],
+                                "last_error": outbox["last_error"],
+                                "delivered_at": outbox["delivered_at"],
+                            }})
+                        return
                     if path.startswith("/v1/nodes/") and path.endswith("/storage"):
                         if method != "POST":
                             raise APIError(405, "remote storage endpoint accepts POST only")
