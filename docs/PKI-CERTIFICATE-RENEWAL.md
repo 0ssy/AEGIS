@@ -87,7 +87,9 @@ restricted to owner-only permissions and the new private key must match the
 returned certificate before the generation is published.
 
 The agent can run as a supervised loop with `run_forever(stop_event, ...)`.
-It uses bounded exponential retry backoff with injectable jitter. The
+It requests a configurable replacement validity (`valid_days`, bounded by the
+CA to 1–90 days) and uses bounded exponential retry backoff with injectable
+jitter. The
 `on_identity_rotated(cert_path, key_path)` callback runs after the new
 generation is durable. A durable `reload-required` marker is written before
 the active symlink is switched. If the callback fails, the new generation
