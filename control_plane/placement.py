@@ -126,8 +126,28 @@ class NodeLocalStateBoundary:
 class DeterministicScheduler:
     """Choose the first eligible node in stable node-id order."""
 
-    def __init__(self, registry: NodeRegistry) -> None:
+    def __init__(
+        self,
+        registry: NodeRegistry,
+        *,
+        resource_usage_max_age_seconds: float = 60.0,
+        max_cpu_load_per_core: float = 2.0,
+        memory_reserve_mb: int = 256,
+        minimum_disk_available_gb: float = 1.0,
+    ) -> None:
+        if resource_usage_max_age_seconds <= 0:
+            raise ValueError("resource_usage_max_age_seconds must be positive")
+        if max_cpu_load_per_core <= 0:
+            raise ValueError("max_cpu_load_per_core must be positive")
+        if not isinstance(memory_reserve_mb, int) or isinstance(memory_reserve_mb, bool) or memory_reserve_mb < 0:
+            raise ValueError("memory_reserve_mb must be a non-negative integer")
+        if minimum_disk_available_gb < 0:
+            raise ValueError("minimum_disk_available_gb must be non-negative")
         self.registry = registry
+        self.resource_usage_max_age_seconds = float(resource_usage_max_age_seconds)
+        self.max_cpu_load_per_core = float(max_cpu_load_per_core)
+        self.memory_reserve_mb = memory_reserve_mb
+        self.minimum_disk_available_gb = float(minimum_disk_available_gb)
         self._lock = threading.RLock()
         self._assignments: dict[str, str] = {}
         self._reserved_cpu: dict[str, int] = {}
@@ -255,14 +275,60 @@ class DeterministicScheduler:
         if own is not None and own[0] == node.node_id:
             reserved_cpu -= own[1]
             reserved_memory -= own[2]
-        return (
+        if not (
             node.trust_state == NodeTrustState.TRUSTED
             and node.health == NodeHealth.ONLINE
             and caps.cpu_cores - reserved_cpu >= workload.cpu_cores
             and caps.memory_mb - reserved_memory >= workload.memory_mb
             and set(workload.runtimes).issubset(caps.runtimes)
             and all(caps.labels.get(key) == value for key, value in workload.labels.items())
-        )
+        ):
+            return False
+
+        # Do not double-count an existing workload's observed use when
+        # validating its own reservation update. New placements must satisfy
+        # both declared reservations and the latest live host observations.
+        if own is None:
+            usage = node.metadata.get("resource_usage")
+            if usage is not None:
+                if not isinstance(usage, Mapping):
+                    return False
+                try:
+                    observed_at = datetime.fromisoformat(usage["observed_at"])
+                    if observed_at.tzinfo is None:
+                        return False
+                    age = (
+                        datetime.now(timezone.utc)
+                        - observed_at.astimezone(timezone.utc)
+                    ).total_seconds()
+                    if age < -30 or age > self.resource_usage_max_age_seconds:
+                        return False
+                except (KeyError, TypeError, ValueError):
+                    return False
+                cpu_count = usage.get("cpu_count")
+                cpu_load = usage.get("cpu_load_1m")
+                if (
+                    isinstance(cpu_count, int) and not isinstance(cpu_count, bool)
+                    and cpu_count > 0 and isinstance(cpu_load, (int, float))
+                    and not isinstance(cpu_load, bool)
+                    and cpu_load / cpu_count >= self.max_cpu_load_per_core
+                ):
+                    return False
+                memory_available = usage.get("memory_available_mb")
+                if (
+                    isinstance(memory_available, int)
+                    and not isinstance(memory_available, bool)
+                    and memory_available < workload.memory_mb + self.memory_reserve_mb
+                ):
+                    return False
+                disk_available = usage.get("disk_available_gb")
+                if (
+                    isinstance(disk_available, (int, float))
+                    and not isinstance(disk_available, bool)
+                    and disk_available < self.minimum_disk_available_gb
+                ):
+                    return False
+        return True
 
     @staticmethod
     def _decision(workload: WorkloadSpec, node_id: str, attempt: int, reason: str) -> PlacementDecision:
