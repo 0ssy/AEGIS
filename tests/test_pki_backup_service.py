@@ -105,6 +105,16 @@ class TestPKIBackupScheduler(unittest.TestCase):
         self.assertTrue(previous.exists())
         self.assertTrue(caught.exception.backup_path.exists())
 
+    def test_ca_and_backup_passphrases_must_be_independent(self):
+        scheduler = PKIBackupScheduler(
+            self.authority,
+            backup_directory=str(self.root / "same-passphrase"),
+            ca_passphrase_provider=lambda: self.ca_passphrase,
+            backup_passphrase_provider=lambda: self.ca_passphrase,
+        )
+        with self.assertRaisesRegex(ValueError, "must be different"):
+            scheduler.run_once()
+
     def test_backup_directory_must_be_separate_from_ca_storage(self):
         with self.assertRaisesRegex(PKIBackupError, "separate"):
             self._scheduler(self.root / "ca" / "backups")
