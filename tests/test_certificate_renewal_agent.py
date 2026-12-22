@@ -86,12 +86,13 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
     def test_due_certificate_renews_and_atomically_switches_matching_pair(self):
         old_cert = agent_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
         calls = []
+        enrollment = self.enrollment
         class FakeClient:
             def __init__(self, **kwargs):
                 self.old_certificate = Path(kwargs["client_cert"]).read_bytes()
             def renew(self, node_id, csr):
                 calls.append(node_id)
-                replacement = self.enrollment.renew_authenticated_certificate(
+                replacement = enrollment.renew_authenticated_certificate(
                     node_id, csr, self.old_certificate, valid_days=30
                 )
                 return SimpleNamespace(node_id=node_id, certificate_pem=replacement)
@@ -137,11 +138,12 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
 
     def test_reload_callback_runs_only_after_durable_generation_switch(self):
         observed = []
+        enrollment = self.enrollment
         class FakeClient:
             def __init__(self, **kwargs):
                 self.old_certificate = Path(kwargs["client_cert"]).read_bytes()
             def renew(self, node_id, csr):
-                replacement = self.enrollment.renew_authenticated_certificate(
+                replacement = enrollment.renew_authenticated_certificate(
                     node_id, csr, self.old_certificate, valid_days=30
                 )
                 return SimpleNamespace(node_id=node_id, certificate_pem=replacement)
