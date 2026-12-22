@@ -164,6 +164,7 @@ class RemoteTransportGateway:
             server_key=server_key,
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
+            client_crl=node_client_crl,
         )
 
         self.remote_inboxes = {}
