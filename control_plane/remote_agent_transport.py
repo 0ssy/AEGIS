@@ -37,6 +37,50 @@ from .backup_transfer import (
 from .storage import StorageError, VolumeConflictError
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
+class ReloadableTLSHTTPServer(ThreadingHTTPServer):
+    """Wrap each accepted socket with the current TLS context.
+
+    Unlike wrapping the listening socket itself, this permits replacing the
+    context for future connections while existing TLS sessions remain intact.
+    """
+
+    def __init__(self, server_address, request_handler, *, tls_context):
+        self.tls_context = tls_context
+        super().__init__(server_address, request_handler)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        context = self.tls_context
+        try:
+            request = context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+        except Exception:
+            request.close()
+            raise
+        return request, client_address
+
+
+def _reload_mtls_server_crl(
+    server, *, server_cert: str, server_key: str, client_ca: str,
+    client_crl: str, server_key_password: str | bytes | None = None,
+):
+    """Replace the listening SSLSocket context for future client handshakes."""
+    if not isinstance(client_crl, str) or not client_crl.strip() or not Path(client_crl).is_file():
+        raise ValueError("client_crl must be an existing CRL file")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(server_cert, server_key, password=server_key_password)
+    context.load_verify_locations(cafile=client_ca)
+    context.load_verify_locations(cafile=client_crl)
+    context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+    server.tls_context = context
+    return context
+
+
+
+
 
 class RemoteDeliveryError(RuntimeError):
     pass
@@ -599,6 +643,11 @@ class ControlPlaneAcknowledgementHTTPServer:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
+        self._tls_context = context
+        self._server_cert = server_cert
+        self._server_key = server_key
+        self._client_ca = client_ca
+        self._client_crl = client_crl
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
             context.load_verify_locations(cafile=client_crl)
@@ -658,26 +707,13 @@ class ControlPlaneAcknowledgementHTTPServer:
 
         self.max_body_bytes = max_body_bytes
         self.receiver = receiver
-        self._tls_config = (server_cert, server_key, client_ca, client_crl)
-        self._tls_context = context
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
         return self.server.server_address
-
-    def reload_client_trust(self) -> None:
-        """Reload the configured node CA/CRL for future acknowledgement handshakes."""
-        _server_cert, _server_key, client_ca, client_crl = self._tls_config
-        # Mutate the existing context object: the listening SSLSocket has not
-        # accepted a TLS connection yet, so replacing its context property is
-        # unsupported. OpenSSL reloads the updated CA/CRL store for new peers.
-        self._tls_context.load_verify_locations(cafile=client_ca)
-        if client_crl:
-            self._tls_context.load_verify_locations(cafile=client_crl)
-            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
@@ -685,6 +721,18 @@ class ControlPlaneAcknowledgementHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def reload_client_crl(self, client_crl: str) -> None:
+        """Atomically replace the client CA/CRL trust context for new handshakes."""
+        context = _reload_mtls_server_crl(
+            self.server,
+            server_cert=self._server_cert,
+            server_key=self._server_key,
+            client_ca=self._client_ca,
+            client_crl=client_crl,
+        )
+        self._tls_context = context
+        self._client_crl = client_crl
 
 
     def _verify_peer_identity(
@@ -1102,6 +1150,11 @@ class ControlPlaneHeartbeatHTTPServer:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
+        self._tls_context = context
+        self._server_cert = server_cert
+        self._server_key = server_key
+        self._client_ca = client_ca
+        self._client_crl = client_crl
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
             context.load_verify_locations(cafile=client_crl)
@@ -1169,24 +1222,13 @@ class ControlPlaneHeartbeatHTTPServer:
                 return
 
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
-        self._tls_config = (server_cert, server_key, client_ca, client_crl)
-        self._tls_context = context
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
         return self.server.server_address
-
-    def reload_client_trust(self) -> None:
-        """Reload the configured node CA/CRL for future heartbeat handshakes."""
-        _server_cert, _server_key, client_ca, client_crl = self._tls_config
-        # Reload trust in the existing context used by the listening socket.
-        self._tls_context.load_verify_locations(cafile=client_ca)
-        if client_crl:
-            self._tls_context.load_verify_locations(cafile=client_crl)
-            self._tls_context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
 
     def serve_forever(self):
         self.server.serve_forever()
@@ -1194,6 +1236,18 @@ class ControlPlaneHeartbeatHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def reload_client_crl(self, client_crl: str) -> None:
+        """Atomically replace the client CA/CRL trust context for new handshakes."""
+        context = _reload_mtls_server_crl(
+            self.server,
+            server_cert=self._server_cert,
+            server_key=self._server_key,
+            client_ca=self._client_ca,
+            client_crl=client_crl,
+        )
+        self._tls_context = context
+        self._client_crl = client_crl
 
 
     def _verify_peer_identity(
@@ -1303,6 +1357,11 @@ class NodeCommandHTTPServer:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key, password=server_key_password)
         self._tls_context = context
+        self._server_cert = server_cert
+        self._server_key = server_key
+        self._server_key_password = server_key_password
+        self._client_ca = client_ca
+        self._client_crl = client_crl
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
             context.load_verify_locations(cafile=client_crl)
@@ -1389,9 +1448,9 @@ class NodeCommandHTTPServer:
             def log_message(self, format, *args):
                 return
 
-        self.server = ThreadingHTTPServer((host, port), Handler)
+        self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        
 
     @property
     def address(self):
@@ -1419,7 +1478,23 @@ class NodeCommandHTTPServer:
         self._tls_context.load_cert_chain(
             certificate_path, private_key_path, password=private_key_password
         )
+        self._server_cert = certificate_path
+        self._server_key = private_key_path
+        self._server_key_password = private_key_password
 
+
+    def reload_client_crl(self, client_crl: str) -> None:
+        """Reload the controller client CA/CRL trust context for new handshakes."""
+        context = _reload_mtls_server_crl(
+            self.server,
+            server_cert=self._server_cert,
+            server_key=self._server_key,
+            client_ca=self._client_ca,
+            client_crl=client_crl,
+            server_key_password=self._server_key_password,
+        )
+        self._tls_context = context
+        self._client_crl = client_crl
 
     def _verify_peer_identity(
         self, handler: BaseHTTPRequestHandler, kind: str, identity_id: str,
