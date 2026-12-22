@@ -8,6 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from control_plane.pki import NodeCertificateAuthority, NodeEnrollmentService
+from control_plane.durable_scheduler import DurableSchedulerStore
+from control_plane.node_store import NodeStateStore
+from control_plane.nodes import NodeRegistry
+from control_plane.state_store import SQLiteStateRepository
 from control_plane.pki_backup_cli import main
 
 
@@ -76,6 +80,60 @@ class PKIBackupCLITests(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertTrue(result["enrollment_database_included"])
         self.assertTrue(Path(result["backup_path"]).is_file())
+
+    def _controller_store_args(self):
+        node_path = self.root / "nodes.json"
+        NodeStateStore(node_path).save(NodeRegistry())
+        state_path = self.root / "state.sqlite"
+        scheduler_path = self.root / "scheduler.sqlite"
+        repository = SQLiteStateRepository(str(state_path))
+        scheduler = DurableSchedulerStore(str(scheduler_path))
+        repository.close()
+        scheduler.close()
+        return (
+            "--node-registry", str(node_path),
+            "--desired-state-db", str(state_path),
+            "--scheduler-db", str(scheduler_path),
+        )
+
+    def test_cli_creates_paired_recovery_set_when_runtime_is_stopped(self):
+        output = io.StringIO()
+        errors = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(self._args(
+                *self._controller_store_args(),
+                "--controller-runtime-stopped",
+            ))
+        self.assertEqual(status, 0, errors.getvalue())
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["controller_state_included"])
+        self.assertTrue(Path(result["backup_path"]).name.startswith("aegis-recovery-set-"))
+        self.assertTrue(Path(result["backup_path"]).is_file())
+
+    def test_cli_refuses_paired_backup_without_runtime_stop_confirmation(self):
+        output = io.StringIO()
+        errors = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(self._args(*self._controller_store_args()))
+        self.assertEqual(status, 2)
+        self.assertIn("--controller-runtime-stopped", errors.getvalue())
+
+    def test_cli_refuses_paired_backup_while_controller_lease_is_live(self):
+        paths = self._controller_store_args()
+        scheduler_path = paths[-1]
+        scheduler = DurableSchedulerStore(scheduler_path)
+        from datetime import datetime, timezone
+        scheduler.acquire_controller(
+            "still-running-controller", lease_seconds=300,
+            now=datetime.now(timezone.utc),
+        )
+        scheduler.close()
+        output = io.StringIO()
+        errors = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(self._args(*paths, "--controller-runtime-stopped"))
+        self.assertEqual(status, 2)
+        self.assertIn("lease is still active", errors.getvalue())
 
     def test_refuses_reused_passphrase_file(self):
         output = io.StringIO()
