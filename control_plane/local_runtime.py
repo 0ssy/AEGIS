@@ -22,6 +22,7 @@ from .contracts import Ownership
 from .deployment import DeploymentError, DeploymentRequest, DeploymentService
 from .durable_scheduler import DurableSchedulerStore
 from .http_api import AegisHTTPAPI
+from .image_gc import ImageGarbageCollector
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .placement import DeterministicScheduler
 from .reconciliation_controller import ReconciliationController
@@ -284,6 +285,17 @@ class LocalControlPlaneRuntime:
             host="127.0.0.1",
             port=api_port,
         )
+        self.image_garbage_collector = None
+        if all(callable(getattr(self.workload_runtime, name, None)) for name in (
+            "list_managed_images", "list_container_image_ids", "remove_managed_image_tag"
+        )):
+            self.image_garbage_collector = ImageGarbageCollector(
+                self.workload_runtime,
+                protected_image_ids=self._protected_image_ids,
+                retention_seconds=30 * 24 * 60 * 60,
+                max_tags_per_run=20,
+                clock=clock,
+            )
         self.reconciliation_interval_seconds = reconciliation_interval_seconds
         self._clock = clock
         self._on_error = on_error
@@ -306,6 +318,20 @@ class LocalControlPlaneRuntime:
                 raise ValueError("ingress_controller must expose safe route deletion")
             self._ingress_controller = ingress_controller
             self.api.ingress_controller = ingress_controller
+
+    def _protected_image_ids(self) -> tuple[str, ...]:
+        """Collect immutable image IDs referenced by durable desired or actual state."""
+        protected = set()
+        for scope in self.repository.list_scopes():
+            snapshot = self.repository.load_snapshot(scope)
+            for state in (snapshot.desired, snapshot.actual):
+                for item in state.resources:
+                    artifact_id = item.spec.get("artifact_id")
+                    if isinstance(artifact_id, str) and re.fullmatch(
+                        r"sha256:[0-9a-f]{64}", artifact_id
+                    ):
+                        protected.add(artifact_id)
+        return tuple(sorted(protected))
 
     def configure_managed_rollouts(
         self, ingress_controller: Any, *, stabilization_seconds: float = 30.0,
@@ -683,6 +709,17 @@ class LocalControlPlaneRuntime:
                     daemon=True,
                 ),
             ]
+            if self.image_garbage_collector is not None:
+                self._threads.append(threading.Thread(
+                    target=self.image_garbage_collector.run_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "interval_seconds": 6 * 60 * 60,
+                        "on_error": lambda exc: self._report("image-gc", exc),
+                    },
+                    name="aegis-image-gc",
+                    daemon=True,
+                ))
             if self.volume_replication_coordinator is not None:
                 for policy in self.volume_replication_store.list():
                     self._threads.append(threading.Thread(
