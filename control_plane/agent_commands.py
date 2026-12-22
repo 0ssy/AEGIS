@@ -36,6 +36,7 @@ class AgentOperation(str, Enum):
     STOP_WORKLOAD = "STOP_WORKLOAD"
     RESTART_WORKLOAD = "RESTART_WORKLOAD"
     INSPECT_WORKLOAD = "INSPECT_WORKLOAD"
+    MANAGE_STORAGE = "MANAGE_STORAGE"
 
 
 class AcknowledgementStatus(str, Enum):
@@ -318,6 +319,8 @@ class AgentCommandInbox:
     def _record_workload_generation(
         self, command: AgentCommand, *, reject_stale: bool,
     ) -> None:
+        if command.operation == AgentOperation.MANAGE_STORAGE:
+            return
         scope = command.payload.get("scope", "default")
         if not isinstance(scope, str) or not scope.strip():
             raise ValueError("command scope must be a non-empty string")
@@ -656,7 +659,43 @@ class AgentCommandInbox:
 
     @staticmethod
     def _validate_payload(operation: AgentOperation, payload: Mapping[str, Any]) -> None:
-        if operation == AgentOperation.START_WORKLOAD:
+        if operation == AgentOperation.MANAGE_STORAGE:
+            action = payload.get("action")
+            if action not in {
+                "provision", "inspect", "delete", "snapshot", "restore_snapshot",
+                "backup", "list_volumes", "list_snapshots", "list_backups",
+                "delete_snapshot", "delete_backup",
+            }:
+                raise ValueError("storage action is not allow-listed")
+            schemas = {
+                "provision": ({"action", "scope", "volume_id", "capacity_bytes"}, {"action", "scope", "volume_id", "capacity_bytes"}),
+                "inspect": ({"action", "scope", "volume_id"}, {"action", "scope", "volume_id"}),
+                "delete": ({"action", "scope", "volume_id"}, {"action", "scope", "volume_id"}),
+                "snapshot": ({"action", "scope", "volume_id", "snapshot_id"}, {"action", "scope", "volume_id"}),
+                "restore_snapshot": ({"action", "scope", "snapshot_id", "new_volume_id", "capacity_bytes"}, {"action", "scope", "snapshot_id", "new_volume_id"}),
+                "backup": ({"action", "snapshot_id", "backup_id"}, {"action", "snapshot_id"}),
+                "list_volumes": ({"action", "scope"}, {"action", "scope"}),
+                "list_snapshots": ({"action", "scope", "volume_id"}, {"action", "scope"}),
+                "list_backups": ({"action", "scope", "volume_id"}, {"action", "scope"}),
+                "delete_snapshot": ({"action", "snapshot_id"}, {"action", "snapshot_id"}),
+                "delete_backup": ({"action", "backup_id"}, {"action", "backup_id"}),
+            }
+            allowed, required = schemas[action]
+            if not required.issubset(payload) or not set(payload).issubset(allowed):
+                raise ValueError(f"{action} has missing or unsupported fields")
+            for field_name in ("scope", "volume_id", "snapshot_id", "new_volume_id", "backup_id"):
+                if field_name in payload and (
+                    not isinstance(payload[field_name], str) or not payload[field_name].strip()
+                    or len(payload[field_name]) > 256
+                ):
+                    raise ValueError(f"{field_name} must be a bounded non-empty string")
+            for field_name in ("capacity_bytes",):
+                if field_name in payload and (
+                    not isinstance(payload[field_name], int) or isinstance(payload[field_name], bool)
+                    or payload[field_name] < 1
+                ):
+                    raise ValueError(f"{field_name} must be a positive integer")
+        elif operation == AgentOperation.START_WORKLOAD:
             allowed = {"artifact_id", "runtime", "config", "scope", "readiness_probe"}
             required = {"artifact_id", "runtime"}
             if not required.issubset(payload) or not set(payload).issubset(allowed):
