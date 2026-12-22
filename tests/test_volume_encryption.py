@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -8,6 +9,12 @@ from control_plane.volume_encryption import (
 
 
 class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
     def test_accepts_storage_root_on_active_luks_mapper(self):
         calls = []
         def runner(args, **kwargs):
@@ -24,7 +31,7 @@ class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
                 stderr="",
             )
         verifier = LinuxLUKSEncryptionVerifier(runner=runner)
-        self.assertTrue(verifier.verify("/var/lib/aegis/storage"))
+        self.assertTrue(verifier.verify(self.temp.name))
         self.assertEqual(calls[0][0], "findmnt")
         self.assertEqual(calls[1], ["cryptsetup", "status", "aegis-crypt"])
 
@@ -34,7 +41,7 @@ class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
             calls.append(args)
             return SimpleNamespace(returncode=0, stdout="/dev/nvme0n1p3\n", stderr="")
         verifier = LinuxLUKSEncryptionVerifier(runner=runner)
-        self.assertFalse(verifier.verify("/var/lib/aegis/storage"))
+        self.assertFalse(verifier.verify(self.temp.name))
         self.assertEqual(len(calls), 1)
 
     def test_rejects_active_non_luks_device_mapper(self):
@@ -47,21 +54,21 @@ class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
                 stderr="",
             )
         verifier = LinuxLUKSEncryptionVerifier(runner=runner)
-        self.assertFalse(verifier.verify("/var/lib/aegis/storage"))
+        self.assertFalse(verifier.verify(self.temp.name))
 
     def test_fails_closed_when_mount_source_cannot_be_resolved(self):
         def runner(args, **kwargs):
             return SimpleNamespace(returncode=1, stdout="", stderr="findmnt failed")
         verifier = LinuxLUKSEncryptionVerifier(runner=runner)
         with self.assertRaisesRegex(VolumeEncryptionError, "mount source"):
-            verifier.verify("/var/lib/aegis/storage")
+            verifier.verify(self.temp.name)
 
     def test_fails_closed_when_required_host_tools_are_missing(self):
         def runner(args, **kwargs):
             raise FileNotFoundError(args[0])
         verifier = LinuxLUKSEncryptionVerifier(runner=runner)
         with self.assertRaisesRegex(VolumeEncryptionError, "findmnt"):
-            verifier.verify("/var/lib/aegis/storage")
+            verifier.verify(self.temp.name)
 
 
 if __name__ == "__main__":
