@@ -60,6 +60,10 @@ developer workflows are deliberately outside this effort.
   covers successful renewal and rejection of old-certificate replay. See
   [PKI certificate renewal](PKI-CERTIFICATE-RENEWAL.md). Exact-head CI passed
   all 633 tests.
+- The controller gateway can reload the node CA and CRL on its
+  acknowledgement, heartbeat, and renewal listeners without rebinding ports.
+  A successful renewal triggers this reload automatically; operators call
+  `RemoteTransportGateway.reload_pki_trust()` after an out-of-band revocation.
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
@@ -92,10 +96,14 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Automatic node-side renewal scheduling, atomic credential installation,
-  retry/backoff and coordinated certificate/CRL reload across live TLS
-  listeners and node agents. The mTLS renewal endpoint/client is implemented;
-  see [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
+- Multi-node renewal/restart fault-injection and controller process restart
+  acceptance. Node-side renewal scheduling, encrypted atomic identity
+  installation, bounded retry, and live node TLS reload are implemented by
+  PRs #79 and #81. The controller gateway reloads its acknowledgement,
+  heartbeat, and renewal listener CA/CRL contexts after authenticated renewal;
+  operator-driven CA revocation must call `reload_pki_trust()`. This reload
+  affects new handshakes, not established sessions. See
+  [node PKI enrollment](NODE-PKI-ENROLLMENT.md).
 - Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
