@@ -209,6 +209,7 @@ class LocalControlPlaneRuntime:
             secret_validator=validate_secret_refs if self.secret_store is not None else None,
             artifact_exporter=getattr(self.builder, "export_artifact", None),
             artifact_distributor=self._distribute_remote_artifact,
+            artifact_distribution_available=lambda: self.remote_gateway is not None,
         )
         self.api = AegisHTTPAPI(
             repository=self.repository,
