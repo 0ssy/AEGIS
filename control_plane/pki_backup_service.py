@@ -406,7 +406,8 @@ class PKIBackupScheduler:
         created_at = self.clock()
         if created_at.tzinfo is None:
             raise ValueError("backup clock must return a timezone-aware datetime")
-        backup = create_ca_backup(\n            self.authority, passphrase=backup_passphrase,\n            enrollment_service=self.enrollment_service,\n        )
+        backup = create_ca_backup(
+            self.authority, passphrase=backup_passphrase,\n            enrollment_service=self.enrollment_service,\n        )
         self._verify_backup(backup, backup_passphrase, ca_passphrase)
         backup_path = self._write_backup(backup, created_at)
         digest = hashlib.sha256(backup).hexdigest()
