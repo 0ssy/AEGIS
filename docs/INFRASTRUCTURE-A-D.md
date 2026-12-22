@@ -111,10 +111,11 @@ not overcommit nodes under concurrent deployment requests.
   storage, and runtime-specific constraints as well as CPU and memory.
 - Per-container counters are observable but not yet integrated into predictive
   placement, throttling or automated scaling.
-- Per-container disk accounting, persistent-volume capacity reservation,
+- Per-container disk accounting, hard persistent-volume quota enforcement,
   bounded cleanup of abandoned build/artifact data, and storage-provider
-  failover. Ephemeral writable-layer quotas do not apply to persistent volumes. Current disk admission uses a host free-space
-  safety threshold, not a per-workload quota.
+  failover. The D provider implements node-local capacity admission
+  reservations, but these are not kernel-enforced write quotas. Ephemeral
+  writable-layer quotas do not apply to persistent volumes.
 - Explicit workload lifecycle coordination for stop, replacement, failed
   rollout, and rollback while preserving the last known-good generation.
 - Runtime adapter conformance tests and clearly documented OCI-engine
@@ -178,9 +179,9 @@ conflicting routes.
 
 ### Current status
 
-**Implemented foundation**
+**Implemented foundation — PR #61 merged to main (commit `35cf5a9`; 544 CI tests passed).**
 
-The node-local persistent-storage foundation is implemented on the D branch:
+The node-local persistent-storage foundation is now part of `main`:
 
 - Versioned project-scoped volume and mount contracts with explicit node
   affinity, single-writer access, and generation-fenced attachment claims.
@@ -197,8 +198,9 @@ The node-local persistent-storage foundation is implemented on the D branch:
   node identity.
 - Remote node runtime composition includes its own node-local volume provider.
 - Tests cover persistence across provider restart, generation-fenced attach and
-  detach, container mount arguments, API workflows, corruption/path traversal,
-  retention, and cross-node restore.
+  detach, container mount arguments, deployment node affinity, authenticated
+  API and node-local CLI workflows, interrupted writes, corruption/path
+  traversal, retention, concurrent attach/delete, and cross-node restore.
 
 ### Still required
 
@@ -210,7 +212,7 @@ The node-local persistent-storage foundation is implemented on the D branch:
 - Controller-managed remote volume provisioning/inspection over the mTLS
   gateway. The current controller API manages its local node provider; remote
   nodes can mount volumes provisioned on their own host, and portable backups
-  can be imported/restored there.
+  can be imported/restored there through the node-local CLI.
 - Online/application-consistent snapshots, replication, automatic failover,
   and policy-driven recovery-point retention.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
@@ -242,11 +244,11 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Recorded remote gateway, signed OCI artifact distribution,
-  capacity-aware placement, project-isolated local networking, encrypted
-  project secrets, live host resource telemetry and admission control, and the
-  merged self-hosted PKI foundation. Added end-to-end
-  mTLS identity-binding tests, an HTTPS node CSR enrollment endpoint supervised
-  by the remote gateway, and two-node command/artifact/NodeAgent execution
-  integration evidence. Full process-level reconnect/failure validation and
-  A–D remain in progress.
+- 2026-12-22: Merged PR #60 (encrypted project overlay foundation and
+  two-node smoke-test procedure) and PR #61 (node-local persistent volumes,
+  snapshots, backups, portable restore, authenticated API, and storage CLI).
+  PR #60's exact-head CI passed 499 tests; PR #61's exact-head CI passed 544.
+  A–D remain in progress: A still needs process-level reconnect/failure tests,
+  C still needs a live two-node Swarm acceptance run and network policy/ingress
+  work, and D still needs hard quotas, encryption, remote mTLS management,
+  and live Docker validation.
