@@ -661,7 +661,7 @@ class AgentCommandInbox:
     def _validate_payload(operation: AgentOperation, payload: Mapping[str, Any]) -> None:
         if operation == AgentOperation.MANAGE_STORAGE:
             action = payload.get("action")
-            if action not in {
+            if not isinstance(action, str) or action not in {
                 "provision", "inspect", "delete", "snapshot", "restore_snapshot",
                 "backup", "list_volumes", "list_snapshots", "list_backups",
                 "delete_snapshot", "delete_backup",
@@ -673,12 +673,12 @@ class AgentCommandInbox:
                 "delete": ({"action", "scope", "volume_id"}, {"action", "scope", "volume_id"}),
                 "snapshot": ({"action", "scope", "volume_id", "snapshot_id"}, {"action", "scope", "volume_id"}),
                 "restore_snapshot": ({"action", "scope", "snapshot_id", "new_volume_id", "capacity_bytes"}, {"action", "scope", "snapshot_id", "new_volume_id"}),
-                "backup": ({"action", "snapshot_id", "backup_id"}, {"action", "snapshot_id"}),
+                "backup": ({"action", "scope", "snapshot_id", "backup_id"}, {"action", "scope", "snapshot_id"}),
                 "list_volumes": ({"action", "scope"}, {"action", "scope"}),
                 "list_snapshots": ({"action", "scope", "volume_id"}, {"action", "scope"}),
                 "list_backups": ({"action", "scope", "volume_id"}, {"action", "scope"}),
-                "delete_snapshot": ({"action", "snapshot_id"}, {"action", "snapshot_id"}),
-                "delete_backup": ({"action", "backup_id"}, {"action", "backup_id"}),
+                "delete_snapshot": ({"action", "scope", "snapshot_id"}, {"action", "scope", "snapshot_id"}),
+                "delete_backup": ({"action", "scope", "backup_id"}, {"action", "scope", "backup_id"}),
             }
             allowed, required = schemas[action]
             if not required.issubset(payload) or not set(payload).issubset(allowed):
