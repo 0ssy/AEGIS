@@ -157,6 +157,7 @@ class DeploymentRequest:
             raise ValueError("config.volumes must be a list of at most 16 volume mounts")
         normalized_volumes = []
         mount_paths = []
+        volume_ids = set()
         for item in volume_mounts:
             if (
                 not isinstance(item, Mapping)
@@ -172,6 +173,9 @@ class DeploymentRequest:
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
             ):
                 raise ValueError("config.volumes volume_id is invalid")
+            if volume_id in volume_ids:
+                raise ValueError("config.volumes volume IDs must be unique")
+            volume_ids.add(volume_id)
             if (
                 not isinstance(mount_path, str) or not mount_path.startswith("/")
                 or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
