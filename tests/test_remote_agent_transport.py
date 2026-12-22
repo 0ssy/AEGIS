@@ -378,6 +378,10 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 receiver,host="127.0.0.1",port=0,
                 server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
                 client_ca=str(certs/"ca.crt"),
+                controller_lease_provider=lambda node_id: SimpleNamespace(
+                    controller_id="controller-a", epoch=3,
+                    lease_until=(NOW+timedelta(seconds=30)).isoformat(),
+                ),
             )
             thread=threading.Thread(target=server.serve_forever,daemon=True)
             thread.start()
