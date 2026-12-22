@@ -165,6 +165,8 @@ class TestNodeArtifactTransfer(unittest.TestCase):
     def test_node_command_http_handler_routes_signed_artifact_stream(self):
         envelope = self.envelope()
         headers = {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(len(self.archive)),
             "X-AEGIS-Target-Node": envelope.target_node_id,
             "X-AEGIS-Controller": envelope.controller_id,
             "X-AEGIS-Artifact-ID": envelope.artifact_id,
