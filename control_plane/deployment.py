@@ -249,7 +249,6 @@ class DeploymentService:
         self.artifact_distributor = artifact_distributor
         self.artifact_distribution_available = artifact_distribution_available
         self.placement_scheduler = placement_scheduler
-        self._restored_placement_scopes: set[str] = set()
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
@@ -463,8 +462,6 @@ class DeploymentService:
         if scheduler is None:
             return
         for scope in self.repository.list_scopes():
-            if scope in self._restored_placement_scopes:
-                continue
             snapshot = self.repository.load_snapshot(scope)
             for item in snapshot.desired.resources:
                 resource = item.resource
@@ -486,7 +483,6 @@ class DeploymentService:
                     # Offline/untrusted nodes or malformed legacy resource
                     # declarations cannot reserve capacity.
                     continue
-            self._restored_placement_scopes.add(scope)
 
     def _validate_generation(self, request: DeploymentRequest) -> None:
         snapshot = self.repository.load_snapshot(request.build.scope)
