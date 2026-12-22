@@ -132,16 +132,17 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- PR #102 adds paired recovery-set packaging and staged atomic restore.
-  The PKI scheduler can now create, verify, retain, and replicate a paired
-  recovery set when supplied with a live controller-state provider and a
-  deployment-owned quiescence barrier. The default local runtime and operator
-  CLI do not yet construct those hooks, so production scheduling is not
-  considered enabled by this API alone. Node-local command inboxes, runtime
-  state, OCI images, and volume data remain outside this recovery set and need
-  separate node/storage recovery procedures. Periodic off-host restore drills
-  remain an operator acceptance gate; CA key rotation and multi-CA migration
-  are separate release gates. See [paired recovery sets](PAIRED-RECOVERY-SETS.md),
+- PR #102 adds paired recovery-set packaging, staged atomic restore,
+  scheduler retention, and off-host replication. The operator CLI now wires
+  the live controller-state stores into the scheduler when supplied with the
+  three store paths and the explicit `--controller-runtime-stopped`
+  acknowledgement; it also refuses a still-live controller lease. The CLI
+  requires the operator to stop the controller and all remote listeners before
+  the backup. Node-local command inboxes, runtime state, OCI images, and volume
+  data remain outside this recovery set and need separate node/storage recovery
+  procedures. Periodic off-host restore drills remain an operator acceptance
+  gate; CA key rotation and multi-CA migration are separate release gates.
+  See [paired recovery sets](PAIRED-RECOVERY-SETS.md),
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Durable reconciliation and placement behavior across control-plane
