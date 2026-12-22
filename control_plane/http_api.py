@@ -18,6 +18,8 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
+from .backup_crypto import BackupEncryptionError
+from .backup_transfer import BackupTransferError
 from .deployment import (
     DeploymentConflictError, DeploymentError, DeploymentRequest,
     DeploymentService, DeploymentStatus,
@@ -644,6 +646,8 @@ class AegisHTTPAPI:
                     self._send(409, {"error": str(exc)})
                 except StorageCapacityError as exc:
                     self._send(507, {"error": str(exc)})
+                except (BackupEncryptionError, BackupTransferError) as exc:
+                    self._send(422, {"error": str(exc)})
                 except StorageError as exc:
                     self._send(422, {"error": str(exc)})
                 except (TypeError, ValueError) as exc:
