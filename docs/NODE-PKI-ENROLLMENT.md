@@ -81,6 +81,17 @@ Node HMAC credentials remain an independent application-level authentication
 layer; PKI supplements rather than silently replaces the existing signed
 message protocol.
 
+## End-to-end validation
+
+`tests/test_pki_transport_integration.py` exercises a real local HTTPS command
+listener and client using certificates issued by the AEGIS CA. It verifies
+that a controller certificate with the matching SPIFFE URI SAN is accepted,
+that a certificate for a different controller identity is rejected even when
+the request carries a valid HMAC envelope for the expected controller, and
+that a revoked certificate is rejected by the application-level identity
+verifier. This complements unit tests for CSR validation, one-time token
+consumption, certificate issuance, rotation, and CRL generation.
+
 ## Operational security boundaries
 
 - CA private key is encrypted at rest and stored with restrictive file

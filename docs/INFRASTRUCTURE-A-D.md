@@ -1,0 +1,200 @@
+# AEGIS Infrastructure Integration: A–D
+
+This document tracks the infrastructure workstreams that must be complete
+before the developer-platform milestone begins. It is intentionally an
+implementation record, not a product-completion claim. Update it whenever a
+capability is added, its acceptance evidence changes, or a limitation is
+removed.
+
+## Current position
+
+AEGIS has a runnable local control-plane composition and integrated remote
+node execution foundations. The platform can communicate with trusted remote
+nodes, transfer immutable OCI artifacts, and place new workloads using
+declared CPU and memory capacity. It is not yet a complete multi-node
+infrastructure environment.
+
+The workstreams are:
+
+- **A — Distributed infrastructure and orchestration**
+- **B — Compute and workload runtime**
+- **C — Networking**
+- **D — Persistent storage and data recovery**
+
+Developer projects, source integration, dashboards, SDKs, and general-purpose
+developer workflows are deliberately outside this effort.
+
+## A — Distributed infrastructure and orchestration
+
+### Implemented foundations
+
+- Persistent node-fleet registry with explicit PENDING, TRUSTED, and REVOKED
+  trust states.
+- Capability declarations, credential-fingerprint binding, authenticated
+  heartbeats, stale-node monitoring, and trust-gated acknowledgements.
+- Remote node-agent runtime with durable command inbox, controller fencing,
+  replay protection, execution-time generation checks, heartbeat and
+  acknowledgement delivery.
+- Controller-side mTLS gateway integrated with local runtime lifecycle.
+- Signed streaming OCI artifact transfer. The controller verifies the
+  remote import receipt before committing desired state or dispatching work.
+- Deterministic multi-node placement for new deployments using trusted,
+  ONLINE nodes, declared OCI capability, CPU/memory capacity, and serialized
+  reservations.
+- Project-scoped workload identity and generation fencing.
+- Self-hosted ECDSA CA, identity-bound node/controller certificates, hashed
+  one-time bootstrap tokens, certificate issuance, revocation records, signed
+  CRLs, certificate rotation, and optional mTLS peer identity/CRL enforcement.
+- End-to-end test coverage for matching, mismatched, and revoked controller
+  certificate identities over an actual local HTTPS command transport.
+
+### Still required
+
+- A supported operator-facing enrollment workflow that safely provisions
+  certificates and credentials to a new node without manual file copying.
+- Automated certificate renewal and coordinated certificate/CRL reload.
+- Protected CA backup/restore and explicit CA-key recovery procedures.
+- Multi-node lifecycle tests against independently running node processes,
+  including disconnect, restart, reconnect, and stale command delivery.
+- Durable reconciliation and placement behavior across control-plane
+  restarts under concurrent deployment load.
+- A documented active-controller failure model and stronger multi-host
+  coordination if multiple control-plane replicas are supported.
+- Safe node-loss recovery. Automatic migration remains disabled until storage
+  ownership, fencing, and recovery semantics make duplicate stateful execution
+  impossible.
+
+### Acceptance gate
+
+A clean test environment must enroll at least two nodes, approve trust
+separately from enrollment, place workloads on eligible nodes, transfer and
+verify immutable artifacts, execute commands remotely, ingest authenticated
+heartbeats and acknowledgements, reject revoked/mismatched identities, and
+recover safely after a node disconnect/reconnect. Capacity reservations must
+not overcommit nodes under concurrent deployment requests.
+
+## B — Compute and workload runtime
+
+### Implemented foundations
+
+- Bounded local OCI image builds with allowed build roots, no-pull/network-
+  disabled build behavior, immutable image-ID verification, durable build
+  records, worker leases, bounded retries, and stale-worker fencing.
+- Digest-pinned OCI execution; the runtime does not pull mutable image tags.
+- Conservative container defaults: read-only root filesystem, all Linux
+  capabilities dropped, no-new-privileges, bounded PIDs, and network isolation
+  by default.
+- Explicit CPU and memory limits on created containers.
+- Allow-listed restart policies and immutable generation-aware container
+  identities.
+- OCI healthcheck readiness gates with READY, NOT_READY, and UNHEALTHY
+  outcomes; unhealthy restart requires explicit policy.
+- Remote OCI artifact distribution and remote execution on trusted nodes.
+
+### Still required
+
+- A versioned workload resource contract that includes disk, ephemeral
+  storage, and runtime-specific constraints as well as CPU and memory.
+- Continuous observed resource usage and pressure reporting; placement currently
+  uses declared node capacity and reservations rather than live utilization.
+- Disk capacity reservation and bounded cleanup of abandoned build/artifact
+  data.
+- Explicit workload lifecycle coordination for stop, replacement, failed
+  rollout, and rollback while preserving the last known-good generation.
+- Runtime adapter conformance tests and clearly documented OCI-engine
+  compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
+  migration are not current capabilities and must not be implied.
+
+### Acceptance gate
+
+On local and remote nodes, tests must prove digest verification, resource
+limits, isolation defaults, readiness handling, restart policy, idempotent
+start/stop/restart, bounded failure behavior, and correct actual-state
+reporting. A failed replacement must not silently destroy the last known-good
+workload.
+
+## C — Networking
+
+### Implemented foundations
+
+- Workloads default to isolated networking.
+- An opt-in per-project internal OCI bridge network is created on each node.
+- Workloads receive project-local network aliases.
+- Explicit host-port mappings are allow-listed and bound to loopback only.
+- Network names and labels are derived from node and project scope; the
+  adapter rejects a pre-existing network that does not match AEGIS ownership.
+
+### Still required
+
+- A cross-node network/overlay provider with explicit node membership,
+  address allocation, peer authentication, route lifecycle, and MTU handling.
+- Service discovery that resolves workloads across nodes, not only aliases
+  on one local OCI bridge.
+- Project-scoped network policy and default-deny traffic rules.
+- Controlled egress and ingress gateways.
+- Operator-managed DNS, TLS termination/certificate lifecycle, and
+  load-balancing/health-aware routing.
+- Network health telemetry, partition handling, and cleanup of stale routes
+  and network resources.
+
+### Acceptance gate
+
+Workloads in the same project must communicate across two or more nodes using
+stable service identities. Different projects must remain isolated. Ingress
+must be explicitly configured, bind only to intended interfaces, enforce TLS,
+and route only to healthy authorized services. Node loss and reconnect must
+not leave stale or conflicting routes.
+
+## D — Persistent storage and data recovery
+
+### Current status
+
+Persistent workload storage is not implemented as an AEGIS capability. The
+current OCI runtime does not expose an AEGIS-managed persistent-volume
+contract, provisioning provider, snapshot service, or backup/restore workflow.
+Container writable layers are not a substitute for persistent storage.
+
+### Still required
+
+- Versioned volume and mount contracts with explicit project ownership,
+  capacity, access mode, node affinity, and lifecycle policy.
+- A local filesystem or OCI-volume provider with safe path/ownership handling.
+- Volume provisioning, attach/detach, validation, and deletion protection.
+- Snapshot and backup creation with integrity metadata and retention policy.
+- Restore into a new volume, checksum verification, and recovery evidence.
+- A clear consistency model: quiesced/application-consistent versus
+  crash-consistent snapshots.
+- Node affinity and scheduler integration so a node-local volume cannot be
+  silently moved to another node.
+- A portable provider contract and at least one tested path for moving or
+  restoring data onto another node.
+- Failure tests for disk exhaustion, partial writes, interrupted snapshots,
+  corrupt archives, missing volumes, and concurrent attach/delete operations.
+
+### Acceptance gate
+
+A stateful workload must retain data across container replacement and node
+process restart. A snapshot must be restorable into a new volume and pass
+integrity verification. A failed restore must leave the source snapshot and
+existing volume untouched. Scheduling must never move a workload away from
+node-local data without an explicit supported data-movement operation.
+
+## Integration rules
+
+- Every feature needs contracts, tests, operational documentation, and
+  explicitly stated limitations before it is described as implemented.
+- No automatic node-loss migration for stateful workloads before storage
+  replication or verified transfer is available.
+- AI/intelligence output may inform scheduling or remediation but cannot grant
+  execution authority.
+- Preserve local-first operation and do not introduce a mandatory paid cloud,
+  registry, networking service, or AI API.
+- Keep the current modular control plane; introduce independent services only
+  when isolation or scaling evidence requires them.
+
+## Change log
+
+- 2026-12-22: Recorded remote gateway, signed OCI artifact distribution,
+  capacity-aware placement, project-isolated local networking, encrypted
+  project secrets, and the merged self-hosted PKI foundation. Added an
+  end-to-end mTLS identity-binding regression suite. A–D remain in progress.
