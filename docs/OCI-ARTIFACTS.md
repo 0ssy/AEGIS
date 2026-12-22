@@ -28,18 +28,39 @@ and then inspects the imported image by immutable ID. It succeeds only when
 the resulting image ID exactly matches the expected digest. It never pulls an
 image from a registry or accepts mutable tags as the expected identity.
 
+## Authenticated remote transfer
+
+The remote transport layer adds a signed streaming upload endpoint at
+`POST /v1/artifacts` on the remote node's existing mTLS command listener.
+The controller client streams the archive without loading it into memory. The
+signed metadata binds target node, controller identity, immutable image ID,
+archive checksum, byte length, key ID, nonce, message ID, and per-target
+sequence. The node validates the controller credential, signature, target,
+replay sequence, and configured size limit before importing.
+
+The receiver writes to a private temporary directory, hashes bytes while
+streaming, rejects truncated or corrupt bodies, imports through the local OCI
+adapter, verifies the imported immutable image ID, and removes the temporary
+archive on success or failure. The controller-side gateway only distributes
+to registered, trusted, ONLINE nodes.
+
+DeploymentService now exports the built image and requires a matching remote
+import receipt before changing desired state or dispatching a workload command.
+A failed or unverifiable transfer returns ARTIFACT_DISTRIBUTION_FAILED and
+leaves desired state unchanged.
+
 ## Remaining distribution work
 
-- Authenticated, mutually authenticated TLS upload endpoint on each remote node.
-- HMAC-signed artifact metadata, replay protection, transfer sequence, and
-  bounded streaming body handling.
-- Controller-side per-node artifact client and retry semantics.
-- Temporary-file lifecycle, interrupted-transfer cleanup, disk-space checks,
-  and import failure recovery.
-- Integration into DeploymentService so remote desired state is not committed
-  until the target node confirms the artifact is present and verified.
-- End-to-end tests for corrupt, truncated, oversized, replayed, unauthorized,
-  and interrupted transfers.
+- Disk-capacity reservation and cleanup of abandoned files after hard process
+  termination (normal request paths always clean temporary archives).
+- Resumable/chunked transfer for very large images and cross-version protocol
+  compatibility.
+- End-to-end tests with real mTLS certificates and a real OCI daemon, including
+  interrupted sockets, node restart during import, disk exhaustion, and provider
+  daemon failure.
+- Artifact retention, garbage collection, and lifecycle coordination with
+  rollbacks and workloads already using an image.
 
-Until these are implemented, remote deployment remains disabled. The archive
-primitives alone are not evidence of remote artifact distribution.
+The signed streaming transfer and desired-state gate are implemented, but
+production PKI enrollment, real-cluster rollout validation, and artifact
+retention policy remain outstanding.
