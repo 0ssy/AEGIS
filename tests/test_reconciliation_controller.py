@@ -150,6 +150,31 @@ class TestReconciliationController(unittest.TestCase):
         self.assertEqual(decision.command.target_node_id,"node-a")
         self.assertEqual(decision.command.payload["scope"],"project-a")
 
+    def test_start_command_carries_and_validates_resource_contract_version(self):
+        self.repo.replace_desired(self.desired({
+            "generation":1,
+            "runtime":"oci",
+            "resource_contract_version":"1.0",
+            "artifact_id":"sha256:"+"a"*64,
+            "config":{"memory_mb":256},
+        }))
+        decision = self.plan().decisions[0]
+        self.assertEqual(
+            decision.command.payload["resource_contract_version"], "1.0"
+        )
+
+        self.repo.replace_desired(self.desired({
+            "generation":1,
+            "runtime":"oci",
+            "resource_contract_version":"2.0",
+            "artifact_id":"sha256:"+"a"*64,
+            "config":{"memory_mb":256},
+        }))
+        blocked = self.plan().decisions[0]
+        self.assertEqual(blocked.action, "BLOCKED")
+        self.assertIsNone(blocked.command)
+        self.assertIn("resource contract version", blocked.reason)
+
     def test_external_resource_is_never_mutated(self):
         external=ResourceRef("database","workload","external",Ownership.EXTERNAL,{"node_id":"node-a"})
         self.repo.replace_desired(self.desired({"generation":1,"runtime":"oci","artifact_id":"sha256:"+"a"*64},external))
