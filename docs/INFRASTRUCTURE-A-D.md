@@ -211,6 +211,10 @@ The node-local persistent-storage foundation is now part of `main`:
   affinity, single-writer access, and generation-fenced attachment claims.
 - A private local-filesystem provider with durable SQLite metadata, capacity
   admission reservations, safe path handling, and deletion protection.
+- An optional XFS project-quota backend applies and verifies kernel-enforced
+  hard block limits per volume. It requires an XFS mount with prjquota/pquota
+  and fails closed on unsupported filesystems or missing mount options. The
+  volume record exposes whether kernel quota enforcement is active.
 - Docker bind-mount integration through provider-resolved paths only; workload
   requests cannot supply host paths.
 - Authenticated loopback API for volume create/list/inspect/delete, snapshots,
@@ -228,9 +232,9 @@ The node-local persistent-storage foundation is now part of `main`:
 
 ### Still required
 
-- Hard per-volume filesystem quotas. Current capacity is reserved for admission
-  and checked on attach/snapshot; a plain directory does not enforce a kernel
-  write limit.
+- Hard quotas on non-XFS filesystems, inode-count quotas, and live acceptance
+  on a participating XFS host. The XFS backend enforces hard block limits only
+  when explicitly configured; the default provider remains admission-only.
 - Encrypted volume and backup storage with managed key rotation. The current
   provider relies on OS-level disk encryption and private filesystem permissions.
 - Controller-managed remote volume provisioning/inspection over the mTLS
@@ -279,8 +283,11 @@ Docker-daemon acceptance remains a separate operator validation.
   seven focused backup/recovery tests. Remaining A–D release gates are tracked
   above: automated PKI renewal/reload and controller recovery, complete
   readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, hard persistent-volume quotas, encrypted storage/key
-  rotation, remote mTLS volume management, and live Docker storage validation.
+  managed ingress/policy, non-XFS/inode quotas, encrypted storage/key rotation, remote mTLS volume
+  management, and live Docker storage validation. PR #70 adds an optional XFS
+  project-quota backend and a live kernel enforcement script; CI validates the
+  provider/backend contracts, while a real XFS host is still required for the
+  kernel acceptance gate.
   PR #69 adds node-side readiness-gated generation promotion; exact-head commit
   `35212c6` passed all 566 tests, including failure-injection coverage for
   unhealthy, timed-out, and missing-healthcheck candidates.
