@@ -263,9 +263,12 @@ destination in an isolated environment and retain the drill report and digest.
   partition, and deferred cleanup after a disconnected node returns. Stateful
   rollouts remain fail-closed until volume handoff and single-writer fencing
   are implemented.
-- Runtime adapter conformance tests and clearly documented OCI-engine
-  compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
-  migration are not current capabilities and must not be implied.
+- Docker Engine is the only certified OCI runtime adapter. The lifecycle
+  conformance test and compatibility matrix are documented in
+  [OCI runtime compatibility](OCI-RUNTIME-COMPATIBILITY.md). Podman,
+  containerd, and CRI-O are not certified. VM/hypervisor execution, GPU/NUMA
+  scheduling, and live migration are not current capabilities and must not be
+  implied.
 
 ### Acceptance gate
 
@@ -503,3 +506,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added incoming-artifact disk-space reservation and free-space-floor checks, plus private controller export workspaces with bounded stale-directory cleanup on restart. Transfer and export workspaces are removed on normal completion; stale AEGIS-owned temporary data is removed after the configured age.
+
+
+- 2026-12-22: Added a formal Docker Engine runtime lifecycle conformance test and documented the supported engine contract, required inspect fields, optional host capabilities, and explicit non-support for untested OCI engines.
