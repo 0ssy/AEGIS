@@ -143,7 +143,7 @@ class SFTPBackupDestination:
             raise PKIBackupError("recovery drill destination already exists")
         target_dir = requested.parent.resolve(strict=True)
         final_path = target_dir / requested.name
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,180}\\.backup", requested.name):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.backup", requested.name):
             raise ValueError("recovery drill destination must have a safe backup filename")
 
         target = f"{self.username}@{self.host}"
@@ -167,7 +167,7 @@ class SFTPBackupDestination:
             _, filename = lines[-1].split(maxsplit=1)
         except ValueError as exc:
             raise PKIBackupError("off-host recovery-set listing is malformed") from exc
-        if not re.fullmatch(r"aegis-recovery-set-[A-Za-z0-9._-]+\\.backup", filename):
+        if not re.fullmatch(r"aegis-recovery-set-[A-Za-z0-9._-]+\.backup", filename):
             raise PKIBackupError("off-host recovery-set filename is unsafe")
         remote_path = posixpath.join(self.remote_directory, filename)
         try:
@@ -192,7 +192,7 @@ class SFTPBackupDestination:
         try:
             batch = (
                 "get " + self._sftp_quote(remote_path) + " "
-                + self._sftp_quote(temporary.as_posix()) + "\\n"
+                + self._sftp_quote(temporary.as_posix()) + "\n"
             )
             subprocess.run(
                 [self.sftp_executable, "-b", "-", "-P", str(self.port),
