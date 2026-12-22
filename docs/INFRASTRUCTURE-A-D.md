@@ -64,6 +64,12 @@ developer workflows are deliberately outside this effort.
   acknowledgement, heartbeat, and renewal listeners without rebinding ports.
   A successful renewal triggers this reload automatically; operators call
   `RemoteTransportGateway.reload_pki_trust()` after an out-of-band revocation.
+- A two-node certificate-renewal recovery test renews independent node
+  identities, reloads the controller CRL after each revocation, rejects both
+  old serials at TLS handshake, then reopens the CA/enrollment stores and
+  restarts the renewal listener. Both new identities survive node-agent
+  reconstruction and controller restart; full command/heartbeat/ack traffic
+  during that restart remains a separate acceptance test.
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
@@ -96,8 +102,11 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Multi-node renewal/restart fault-injection and controller process restart
-  acceptance. Node-side renewal scheduling, encrypted atomic identity
+- Full live `RemoteNodeAgentRuntime` command, heartbeat, and acknowledgement
+  traffic during multi-node renewal and controller restart. The renewal
+  endpoint, durable two-node identity rotation, CA/enrollment database
+  recovery, controller renewal-listener restart, and old-serial rejection are
+  covered. Node-side renewal scheduling, encrypted atomic identity
   installation, bounded retry, and live node TLS reload are implemented by
   PRs #79 and #81. The controller gateway reloads its acknowledgement,
   heartbeat, and renewal listener CA/CRL contexts after authenticated renewal;
