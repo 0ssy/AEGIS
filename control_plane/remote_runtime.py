@@ -219,16 +219,11 @@ class RemoteNodeAgentRuntime:
 
     def _send_heartbeat(self, heartbeat: NodeHeartbeat):
         receipt = self.heartbeat_client.send(heartbeat)
-        if (
-            receipt.controller_id
-            and receipt.controller_epoch is not None
-            and receipt.controller_lease_until
-        ):
-            self.fence_store.accept(
-                receipt.controller_id,
-                receipt.controller_epoch,
-                receipt.controller_lease_until,
-            )
+        controller_id = getattr(receipt, "controller_id", None)
+        controller_epoch = getattr(receipt, "controller_epoch", None)
+        lease_until = getattr(receipt, "controller_lease_until", None)
+        if controller_id and controller_epoch is not None and lease_until:
+            self.fence_store.accept(controller_id, controller_epoch, lease_until)
         return receipt
 
     @property
