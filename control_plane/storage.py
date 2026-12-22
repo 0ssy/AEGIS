@@ -159,10 +159,6 @@ class LocalFilesystemVolumeProvider:
             self.at_rest_encryption_enforced = bool(
                 encryption_verifier.verify(str(self.root))
             )
-        if require_encrypted_storage and not self.at_rest_encryption_enforced:
-            raise VolumeEncryptionError(
-                "storage root is not on a verified encrypted filesystem"
-            )
         if backup_keyring is None:
             if active_backup_key_id is not None:
                 raise ValueError("active_backup_key_id requires a backup_keyring")
@@ -194,6 +190,17 @@ class LocalFilesystemVolumeProvider:
                 os.chmod(directory, 0o700)
             except OSError:
                 pass
+        if encryption_verifier is not None:
+            volume_root_encrypted = bool(
+                encryption_verifier.verify(str(self.volumes_dir))
+            )
+            self.at_rest_encryption_enforced = (
+                self.at_rest_encryption_enforced and volume_root_encrypted
+            )
+        if require_encrypted_storage and not self.at_rest_encryption_enforced:
+            raise VolumeEncryptionError(
+                "storage root and volumes directory must both be on verified encrypted filesystems"
+            )
         db_path = Path(database_path).expanduser().absolute() if database_path else self.root / "storage.sqlite"
         if db_path.exists() and db_path.is_symlink():
             raise ValueError("storage database must not be a symlink")
