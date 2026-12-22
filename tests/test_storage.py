@@ -115,6 +115,24 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         self.assertIsNone(self.provider.get_volume("project-a", "data-a").attached_to)
         self.assertIsNone(self.provider.get_volume("project-a", "data-b").attached_to)
 
+    def test_concurrent_attach_attempts_preserve_single_writer_invariant(self):
+        self.create_volume()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.provider.attach, "project-a", "data", "web-a")
+            second = pool.submit(self.provider.attach, "project-a", "data", "web-b")
+            outcomes = []
+            for future in (first, second):
+                try:
+                    outcomes.append(("attached", future.result()))
+                except VolumeConflictError:
+                    outcomes.append(("conflict", None))
+        self.assertEqual(
+            sorted(item[0] for item in outcomes),
+            ["attached", "conflict"],
+        )
+        attached = self.provider.get_volume("project-a", "data").attached_to
+        self.assertIn(attached, {"web-a", "web-b"})
+
     def test_attached_volume_cannot_be_deleted_or_snapshotted(self):
         self.create_volume()
         self.provider.attach("project-a", "data", "web")
