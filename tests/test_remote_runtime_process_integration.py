@@ -260,7 +260,9 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         if self.process.is_alive():
             self.process.terminate()
             self.process.join(timeout=3)
+        exit_code = self.process.exitcode
         self.process = None
+        return exit_code
 
     def _drain_errors(self):
         errors = []
@@ -351,8 +353,10 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         self.assertEqual(records[0]["generation"], 1)
         acknowledgements = self.repository.agent_acknowledgements("project-process")
         self.assertEqual(acknowledgements[-1]["status"], "SUCCEEDED")
+        self.assertEqual(self._drain_errors(), [])
 
-        self._stop_worker()
+        exit_code = self._stop_worker()
+        self.assertEqual(exit_code, 0)
         self._wait_for(
             lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
             "node lease timeout after process disconnect",
