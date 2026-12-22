@@ -22,7 +22,7 @@ heartbeat paths. It reports:
 
 Unsupported measurements are `null`, never fabricated as zero. If Docker
 container sampling fails, the host sample is still sent and `workloads` is
-reported as `null`; the node error callback records the sampling failure. The heartbeat
+reported as `null`; the node error callback records the sampling failure. If Docker's storage root cannot be discovered or measured, disk availability is reported as zero so new placement fails closed. The heartbeat
 health object is covered by the existing HMAC signature and is persisted by
 the control plane. The fleet stores the latest accepted sample in the node
 record metadata under `resource_usage`.
