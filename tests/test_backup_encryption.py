@@ -128,7 +128,7 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         data = bytearray(archive.read_bytes())
         data[-1] ^= 0x01
         archive.write_bytes(data)
-        with self.assertRaisesRegex(Exception, "checksum"):
+        with self.assertRaisesRegex(SnapshotIntegrityError, "checksum"):
             self.provider.get_backup(backup.backup_id)
 
     def test_encrypted_backup_rejects_missing_or_wrong_key(self):
