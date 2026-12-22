@@ -109,6 +109,21 @@ class TestAgentCommandInbox(unittest.TestCase):
         })
         self.assertTrue(self.accept(command).accepted)
 
+    def test_persistent_volume_command_rejects_duplicate_volume_ids(self):
+        command = self.command(payload={
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+            "config": {
+                "volumes": [
+                    {"volume_id": "database", "mount_path": "/var/lib/db"},
+                    {"volume_id": "database", "mount_path": "/var/lib/cache"},
+                ],
+            },
+        })
+        with self.assertRaisesRegex(ValueError, "volume IDs must be unique"):
+            self.accept(command)
+
     def test_persistent_volume_command_rejects_protected_mount_paths(self):
         command = self.command(payload={
             "artifact_id": "sha256:" + "a" * 64,
