@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import ssl
 import threading
 from typing import Any, Callable, Mapping, Optional
 
@@ -270,6 +271,7 @@ class RemoteNodeAgentRuntime:
         self._on_error = on_error
         self._controller_client_ca = controller_client_ca
         self._controller_client_crl = controller_client_crl
+        self._control_plane_ca = control_plane_ca
         self.certificate_renewal_agent = None
         if certificate_renewal is not None:
             options = dict(certificate_renewal)
@@ -300,11 +302,21 @@ class RemoteNodeAgentRuntime:
                 pass
 
     def _reload_node_tls_identity(self, cert_path: str, key_path: str) -> None:
+        # Build both outbound contexts before publishing either one. The clients
+        # hold contexts created at construction time, so updating only their
+        # certificate path would leave them presenting the revoked old serial.
+        contexts = []
+        for _client in (self.acknowledgement_client, self.heartbeat_client):
+            context = ssl.create_default_context(cafile=self._control_plane_ca)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(cert_path, key_path)
+            contexts.append(context)
         self.command_server.reload_tls_identity(
             server_cert=cert_path, server_key=key_path,
             client_ca=self._controller_client_ca,
             client_crl=self._controller_client_crl,
         )
+        self.acknowledgement_client.context, self.heartbeat_client.context = contexts
 
     def _send_heartbeat(self, heartbeat: NodeHeartbeat):
         receipt = self.heartbeat_client.send(heartbeat)
