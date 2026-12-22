@@ -1,5 +1,6 @@
 import subprocess
 import hashlib
+from types import SimpleNamespace
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -17,6 +18,8 @@ from control_plane.reconciliation_controller import ReconciliationController
 from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.contracts import Ownership, ResourceRef
+from control_plane.nodes import NodeCapabilities, NodeRegistry
+from control_plane.placement import DeterministicScheduler
 
 NOW = datetime(2026, 12, 21, 21, 0, tzinfo=timezone.utc)
 IMAGE_ID = "sha256:" + "b" * 64
@@ -441,6 +444,86 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         )
         with self.assertRaisesRegex(DeploymentError, "artifact export"):
             service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls, [])
+
+
+    def test_automatic_placement_selects_trusted_online_node_with_capacity(self):
+        registry = NodeRegistry()
+        fingerprint = "node-b-fingerprint"
+        registry.register(
+            fingerprint,
+            NodeCapabilities(
+                operating_system="linux", architecture="x86_64",
+                cpu_cores=4, memory_mb=4096, disk_gb=100, runtimes=("oci",),
+            ),
+            node_id="node-b",
+        )
+        registry.approve("node-b")
+        registry.heartbeat("node-b", identity_fingerprint=fingerprint)
+        scheduler = DeterministicScheduler(registry)
+        remote_inbox = AgentCommandInbox(local_node_id="node-b")
+
+        def export_artifact(artifact_id, destination):
+            archive_bytes = b"auto-placement-image"
+            Path(destination).write_bytes(archive_bytes)
+            return {
+                "artifact_id": artifact_id,
+                "archive_path": destination,
+                "size_bytes": len(archive_bytes),
+                "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            }
+
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: remote_inbox,
+            clock=lambda: NOW,
+            artifact_exporter=export_artifact,
+            artifact_distributor=lambda node_id, artifact_id, path: SimpleNamespace(
+                node_id=node_id, artifact_id=artifact_id, imported=True
+            ),
+            placement_scheduler=scheduler,
+        )
+        try:
+            result = service.deploy(self.request(node_id="auto"))
+            self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+            self.assertEqual(result.target_node_id, "node-b")
+            self.assertEqual(scheduler.assigned_node("project-a:web"), "node-b")
+            desired = self.state_repository.load_snapshot("project-a").desired.resources
+            self.assertEqual(desired[0].resource.metadata["node_id"], "node-b")
+        finally:
+            remote_inbox.close()
+
+    def test_automatic_placement_fails_before_build_when_capacity_is_insufficient(self):
+        registry = NodeRegistry()
+        registry.register(
+            "small-node",
+            NodeCapabilities(
+                operating_system="linux", cpu_cores=1, memory_mb=128,
+                disk_gb=10, runtimes=("oci",),
+            ),
+            node_id="small-node",
+        )
+        registry.approve("small-node")
+        registry.heartbeat("small-node", identity_fingerprint="small-node")
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            placement_scheduler=DeterministicScheduler(registry),
+        )
+        with self.assertRaisesRegex(DeploymentError, "no trusted ONLINE node"):
+            service.deploy(self.request(
+                node_id="auto",
+                config={"cpu_millis": 2500, "memory_mb": 1024},
+            ))
         self.assertEqual(self.runner.calls, [])
 
 
