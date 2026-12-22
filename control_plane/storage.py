@@ -130,6 +130,12 @@ class LocalFilesystemVolumeProvider:
         except OSError:
             pass
         self.root = requested_root.resolve(strict=True)
+        self.quota_backend = quota_backend
+        if quota_backend is not None:
+            required = ("preflight", "apply", "verify", "remove")
+            if any(not callable(getattr(quota_backend, name, None)) for name in required):
+                raise ValueError("quota_backend must implement preflight, apply, verify, and remove")
+            quota_backend.preflight(str(self.root))
         self.node_id = node_id
         self.volumes_dir = self.root / "volumes"
         self.snapshots_dir = self.root / "snapshots"
@@ -207,7 +213,6 @@ class LocalFilesystemVolumeProvider:
             );
             """
         )
-        self.quota_backend = quota_backend
         volume_columns = {
             row["name"] for row in self.connection.execute("PRAGMA table_info(volumes)")
         }
@@ -217,11 +222,6 @@ class LocalFilesystemVolumeProvider:
             "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
             "ON volumes(project_id) WHERE project_id IS NOT NULL"
         )
-        if quota_backend is not None:
-            required = ("preflight", "apply", "verify", "remove")
-            if any(not callable(getattr(quota_backend, name, None)) for name in required):
-                raise ValueError("quota_backend must implement preflight, apply, verify, and remove")
-            quota_backend.preflight(str(self.root))
 
     @staticmethod
     def _component(value: str, label: str) -> str:
@@ -315,6 +315,7 @@ class LocalFilesystemVolumeProvider:
             self._ensure_open()
             path = self._volume_path(scope, volume_id)
             project_id = None
+            quota_applied = False
             self.connection.execute("BEGIN IMMEDIATE")
             try:
                 existing = self.connection.execute(
@@ -343,6 +344,7 @@ class LocalFilesystemVolumeProvider:
                 self._fsync_directory(path.parent)
                 if self.quota_backend is not None:
                     self.quota_backend.apply(path, project_id, capacity_bytes)
+                    quota_applied = True
                     if not self.quota_backend.verify(path, project_id, capacity_bytes):
                         raise StorageError("hard filesystem quota could not be verified")
                 self.connection.execute(
@@ -359,7 +361,7 @@ class LocalFilesystemVolumeProvider:
                 self.connection.execute("COMMIT")
             except Exception:
                 self.connection.execute("ROLLBACK")
-                if path.exists() and self.quota_backend is not None and project_id is not None:
+                if path.exists() and quota_applied and self.quota_backend is not None and project_id is not None:
                     try:
                         self.quota_backend.remove(path, project_id)
                     except Exception as cleanup_error:
