@@ -249,7 +249,7 @@ class DeploymentRequest:
                 "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
                 "NO_PROXY", "no_proxy",
             }
-            if reserved_proxy_names.intersection(normalized_secret_refs):
+            if reserved_proxy_names.intersection(normalized_secret_refs) or reserved_proxy_names.intersection(config.get("env", {})):
                 raise ValueError("egress proxy environment names are reserved by AEGIS")
             normalized["egress_policy"] = policy.to_config()
         if normalized_secret_refs:
