@@ -104,6 +104,15 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             self.provider.attach("project-a", "data", "worker")
         self.assertEqual(self.provider.get_volume("project-a", "data").attached_to, "web")
 
+    def test_detach_workload_releases_all_of_its_volume_claims(self):
+        self.create_volume("data-a")
+        self.create_volume("data-b")
+        self.provider.attach("project-a", "data-a", "web")
+        self.provider.attach("project-a", "data-b", "web")
+        self.assertEqual(self.provider.detach_workload("project-a", "web"), 2)
+        self.assertIsNone(self.provider.get_volume("project-a", "data-a").attached_to)
+        self.assertIsNone(self.provider.get_volume("project-a", "data-b").attached_to)
+
     def test_attached_volume_cannot_be_deleted_or_snapshotted(self):
         self.create_volume()
         self.provider.attach("project-a", "data", "web")
@@ -164,6 +173,13 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         finally:
             provider.close()
 
+    def test_snapshot_can_be_deleted_without_deleting_volume(self):
+        self.create_volume()
+        snapshot = self.provider.create_snapshot("project-a", "data", "delete-me")
+        self.assertTrue(self.provider.delete_snapshot(snapshot.snapshot_id))
+        self.assertFalse(self.provider.delete_snapshot(snapshot.snapshot_id))
+        self.assertEqual(self.provider.get_volume("project-a", "data").volume_id, "data")
+
     def test_snapshot_checksum_detects_corruption_before_restore(self):
         volume = self.create_volume()
         (Path(volume.path) / "file.txt").write_text("good", encoding="utf-8")
@@ -210,6 +226,29 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             self.assertEqual(
                 (Path(restored.path) / "records.txt").read_text(encoding="utf-8"),
                 "cross-node-data",
+            )
+        finally:
+            other.close()
+
+    def test_import_backup_file_uses_only_the_configured_import_directory(self):
+        volume = self.create_volume()
+        (Path(volume.path) / "records.txt").write_text("portable", encoding="utf-8")
+        snapshot = self.provider.create_snapshot("project-a", "data", "snap-import")
+        backup = self.provider.create_backup(snapshot.snapshot_id, "backup-import")
+        other = LocalFilesystemVolumeProvider(
+            root_dir=str(Path(self.temp.name) / "node-b-import"), node_id="node-b"
+        )
+        try:
+            copied = other.imports_dir / "portable.tar"
+            shutil.copyfile(backup.archive_path, copied)
+            imported = other.import_backup_file(
+                copied.name, "backup-on-b",
+                expected_sha256=backup.sha256, scope="project-a",
+            )
+            restored = other.restore_backup(imported.backup_id, "restored-on-b")
+            self.assertEqual(
+                (Path(restored.path) / "records.txt").read_text(encoding="utf-8"),
+                "portable",
             )
         finally:
             other.close()
