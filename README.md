@@ -59,7 +59,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Distributed durable reconciliation across multi-host control planes, consensus, and failover. Current desired/actual state persistence and controller election are local SQLite foundations.
 - Remote/production build workers, remote source contexts, an OCI artifact registry, signed build provenance, SBOM/security scanning, multi-architecture builds, progressive rollout promotion, rollback, and old-generation cleanup. Remote OCI artifact distribution is implemented through authenticated signed streaming transfer; builds still run on the configured local builder.
 - Real multi-node container connectivity acceptance tests, automated Swarm membership and manager recovery, network-policy enforcement, controlled egress, AEGIS-managed ingress gateways, TLS termination, load balancing, and alternative overlay providers. Project bridges remain node-local; the Docker Swarm overlay adapter and project-local overlay DNS aliases are implemented.
-- AEGIS-managed persistent volumes, volume attach/detach, snapshots, backups, restore, storage replication, and provider-backed storage adapters. Container writable layers are not persistent-volume support.
+- Node-local persistent volumes with project-scoped IDs, generation-fenced single-writer attachment, Docker bind-mount integration, authenticated volume/snapshot/backup/restore APIs, integrity-checked portable backups, and restore onto a different node's provider. Hard per-volume filesystem quotas, encrypted storage, remote node volume management, replication, and automatic failover remain open.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
 - Complete developer dashboard, public API, SDKs, project/environment workflows, and packaged CLI distribution. A local authenticated API and Python CLI client now exist, but they are not yet a complete developer platform.
 - External provider catalogue, marketplace, and AEGIS-operated managed hosting.
@@ -194,7 +194,7 @@ The A–D infrastructure work is still in progress. Current limitations include:
 - Production PKI enrollment, certificate-to-node identity binding, credential rotation, and revocation distribution.
 - Full compute resource accounting, runtime health supervision, and supported isolation/resource guarantees.
 - Real multi-node connectivity verification, managed ingress/TLS/load balancing, network policy, controlled egress, and Swarm membership recovery.
-- Persistent volume provisioning, snapshots, backups, restore, and storage recovery.
+- Hard filesystem quotas, encrypted storage/backup, remote node volume-management transport, replication, and storage recovery/failover verification.
 - Integrated multi-node failure, security, portability, and recovery validation.
 
 The current remote transport is an execution foundation, not a claim of production multi-host orchestration or managed hosting. See the [v1 implementation plan](docs/AEGIS-V1-IMPLEMENTATION-PLAN.md), [node fleet documentation](docs/NODE-FLEET.md), [remote node runtime](docs/REMOTE-NODE-RUNTIME.md), and [control-plane remote gateway](docs/CONTROL-PLANE-REMOTE-GATEWAY.md).
