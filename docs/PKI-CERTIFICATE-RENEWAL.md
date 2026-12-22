@@ -111,12 +111,13 @@ rotation. It requires the active generation to match the configured client and
 server identity pairs and accepts the key passphrase without persisting an
 unencrypted key. See [remote runtime certificate renewal](REMOTE-RUNTIME-CERTIFICATE-RENEWAL.md).
 
-Remaining work includes coordinated CRL reload across control-plane TLS
-listeners, controller-side certificate renewal, and multi-node recovery tests.
-The renewal listener loads the CRL into its TLS context at startup;
-application-level verification checks the live revocation database for every
-renewal request. Already-established TLS sessions are not retroactively
-changed by a context reload.
+Remaining work includes controller-side certificate renewal and full
+live RemoteNodeAgentRuntime command/heartbeat/acknowledgement traffic during a
+multi-node process restart. The two-node recovery test renews independent node
+identities, verifies both old serials are present in the durable CRL, reopens
+the CA and enrollment database, restarts the renewal listener, reconstructs
+both node agents, and proves the new identities work while the old
+certificates are rejected by the restarted controller.
 
 ## Coordinated control-plane CRL reload
 
