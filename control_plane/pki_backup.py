@@ -30,7 +30,8 @@ class PKIBackupError(RuntimeError):
     """A CA backup is invalid, cannot be decrypted, or cannot be restored."""
 
 
-_MAGIC: Final[bytes] = b"AEGIS-CA-BACKUP\x01"\n_MAGIC_V2: Final[bytes] = b"AEGIS-CA-BACKUP\x02"
+_MAGIC: Final[bytes] = b"AEGIS-CA-BACKUP\x01"
+_MAGIC_V2: Final[bytes] = b"AEGIS-CA-BACKUP\x02"
 _SALT_BYTES: Final[int] = 16
 _NONCE_BYTES: Final[int] = 12
 _KEY_BYTES: Final[int] = 32
