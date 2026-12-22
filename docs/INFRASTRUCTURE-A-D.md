@@ -347,7 +347,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; exact-head CI passed 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
@@ -363,7 +363,7 @@ Docker-daemon acceptance remains a separate operator validation.
   seven focused backup/recovery tests. Remaining A–D release gates are tracked
   above: automated PKI renewal/reload and controller recovery, complete
   readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, non-XFS/inode quotas, actual LUKS host boot/unlock/
+  managed ingress/policy, non-XFS quotas and live XFS inode acceptance, actual LUKS host boot/unlock/
   recovery acceptance, continuous live-volume replication and automatic
   failover, application-consistent online snapshots, remote mTLS volume
   management, and live Docker storage validation. PR #71 adds optional
