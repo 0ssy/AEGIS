@@ -20,7 +20,8 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Quote-Argument([string]$Value) {
-    return '"' + $Value.Replace('`"', '`"`"') + '"'
+    $escaped = $Value.Replace('\', '\\').Replace('"', '\"')
+    return '"' + $escaped + '"'
 }
 
 foreach ($requiredPath in @($RepoRoot, $PythonExecutable, $PkiDirectory, $CaPassphraseFile, $BackupPassphraseFile)) {
@@ -58,6 +59,13 @@ $sftpValues = @($SftpHost, $SftpUser, $SftpDirectory, $SshIdentityFile, $KnownHo
 if ($sftpValues | Where-Object { $_ }) {
     if ($sftpValues | Where-Object { -not $_ }) {
         throw "SFTP replication requires host, user, directory, SSH identity, and known_hosts."
+    }
+    foreach ($sshFile in @($SshIdentityFile, $KnownHostsFile)) {
+        if (-not (Test-Path -LiteralPath $sshFile -PathType Leaf)) {
+            throw "SFTP SSH identity and known_hosts must be existing files: $sshFile"
+        }
+        & icacls $sshFile /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on SFTP file: $sshFile" }
     }
     foreach ($pair in @(
         @("--sftp-host", $SftpHost),
