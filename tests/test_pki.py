@@ -148,5 +148,31 @@ class TestNodePKIEnrollment(unittest.TestCase):
         self.assertEqual(sum(result is not None for result in results), 1)
 
 
+    def test_certificate_rotation_revokes_old_serial_after_issuing_replacement(self):
+        first_token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, first_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        old_certificate = self.enrollment.enroll(
+            "worker-a", first_token, first_csr
+        )
+        old_serial = x509.load_pem_x509_certificate(old_certificate).serial_number
+        second_token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, second_csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase,
+            dns_names=("worker-a.internal",),
+        )
+        replacement = self.enrollment.rotate_certificate(
+            "worker-a", second_token, second_csr, old_certificate
+        )
+        self.assertTrue(
+            self.authority.verify_identity(replacement, "node", "worker-a")
+        )
+        self.assertFalse(
+            self.authority.verify_identity(old_certificate, "node", "worker-a")
+        )
+        self.assertTrue(self.authority.is_revoked(old_serial))
+
+
 if __name__ == "__main__":
     unittest.main()
