@@ -495,9 +495,21 @@ class IngressController:
 
     def switch_rollout_target(self, record, node_id: Optional[str], generation: Optional[int]) -> None:
         if node_id is None or generation is None:
-            self.disable(record.scope, record.workload_id, rollout_id=record.rollout_id)
-            return
-        host, port = self.endpoint_resolver(record.scope, record.workload_id, generation)
+            if record.previous_generation is None:
+                try:
+                    self.disable(record.scope, record.workload_id, rollout_id=record.rollout_id)
+                except KeyError:
+                    # A first deployment can fail before an ingress route exists.
+                    return
+                return
+            raise IngressError("rollback target is missing its previous node or generation")
+        if node_id == record.target_node_id and generation == record.target_generation:
+            instance_id = getattr(record, "target_instance_id", record.workload_id)
+        elif node_id == record.previous_node_id and generation == record.previous_generation:
+            instance_id = getattr(record, "previous_instance_id", None) or record.workload_id
+        else:
+            raise IngressError("rollout traffic target does not match a recorded workload instance")
+        host, port = self.endpoint_resolver(record.scope, instance_id, generation)
         self.switch_target(
             record.scope, record.workload_id,
             target_node_id=node_id, target_generation=generation,

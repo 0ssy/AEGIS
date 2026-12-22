@@ -132,6 +132,41 @@ class TestIngressRoutes(unittest.TestCase):
         self.assertEqual(self.store.get("project-a", "web").target_node_id, "node-a")
         self.assertEqual(len(self.store.events("project-a", "web")), 1)
 
+    def test_rollout_switch_resolves_physical_instance_ids_for_each_generation(self):
+        self.controller.publish(self.route)
+        resolved = []
+        self.controller.endpoint_resolver = lambda scope, instance_id, generation: (
+            resolved.append((scope, instance_id, generation)) or
+            (("10.0.0.12" if generation == 2 else "10.0.0.11"), 8080)
+        )
+        record = SimpleNamespace(
+            scope="project-a", workload_id="web", rollout_id="rollout-456",
+            previous_node_id="node-a", previous_generation=1,
+            previous_instance_id="web-blue-node-a",
+            target_node_id="node-b", target_generation=2,
+            target_instance_id="web-green-node-b",
+        )
+        self.controller.switch_rollout_target(record, "node-b", 2)
+        self.controller.switch_rollout_target(record, "node-a", 1)
+        self.assertEqual(resolved, [
+            ("project-a", "web-green-node-b", 2),
+            ("project-a", "web-blue-node-a", 1),
+        ])
+        restored = self.store.get("project-a", "web")
+        self.assertEqual(restored.target_node_id, "node-a")
+        self.assertEqual(restored.target_generation, 1)
+
+    def test_first_rollout_rollback_disables_route_without_previous_generation(self):
+        self.controller.publish(self.route)
+        record = SimpleNamespace(
+            scope="project-a", workload_id="web", rollout_id="rollout-first",
+            previous_node_id=None, previous_generation=None,
+            previous_instance_id=None, target_node_id="node-b",
+            target_generation=2, target_instance_id="web-candidate",
+        )
+        self.controller.switch_rollout_target(record, None, None)
+        self.assertFalse(self.store.get("project-a", "web").enabled)
+
 
 if __name__ == "__main__":
     unittest.main()

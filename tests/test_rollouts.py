@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -56,6 +57,8 @@ class TestRolloutCoordinator(unittest.TestCase):
             scope="project-a", workload_id="web",
             previous_generation=1, previous_node_id="node-a",
             target_generation=2, target_node_id="node-b",
+            previous_instance_id="web-blue-node-a",
+            target_instance_id="web-green-node-b",
             deploy=lambda: SimpleNamespace(status=SimpleNamespace(value="DISPATCHED")),
             stateful=stateful,
         )
@@ -150,11 +153,61 @@ class TestRolloutCoordinator(unittest.TestCase):
         self.store.close()
         self.store = RolloutStore(self.store_path)
         self.coordinator.store = self.store
-        self.assertEqual(self.store.get(rollout_id).phase, RolloutPhase.WAITING_READINESS)
+        restored = self.store.get(rollout_id)
+        self.assertEqual(restored.phase, RolloutPhase.WAITING_READINESS)
+        self.assertEqual(restored.previous_instance_id, "web-blue-node-a")
+        self.assertEqual(restored.target_instance_id, "web-green-node-b")
         events = self.store.events(rollout_id)
         self.assertEqual([item["phase"] for item in events], [
             "PREPARING", "WAITING_READINESS",
         ])
+
+    def test_candidate_readiness_timeout_rolls_back_and_stops_candidate(self):
+        record = self.start()
+        self.clock.advance(120)
+        result = self.coordinator.advance(record.rollout_id)
+        self.assertEqual(result.phase, RolloutPhase.ROLLED_BACK)
+        self.assertEqual(self.switches, [("node-a", 1)])
+        self.assertEqual(self.stopped_candidates, [record.rollout_id])
+
+    def test_unknown_health_at_stabilization_deadline_rolls_back(self):
+        record = self.start()
+        self.ready = True
+        self.coordinator.advance(record.rollout_id)
+        self.clock.advance(10)
+        self.ready = None
+        result = self.coordinator.advance(record.rollout_id)
+        self.assertEqual(result.phase, RolloutPhase.ROLLED_BACK)
+        self.assertEqual(self.switches, [("node-b", 2), ("node-a", 1)])
+
+    def test_legacy_rollout_database_migrates_instance_identity_columns(self):
+        legacy_path = str(Path(self.temp.name) / "legacy-rollouts.sqlite")
+        connection = sqlite3.connect(legacy_path)
+        connection.execute(
+            """CREATE TABLE rollout (
+                rollout_id TEXT PRIMARY KEY, scope TEXT NOT NULL, workload_id TEXT NOT NULL,
+                previous_generation INTEGER, previous_node_id TEXT,
+                target_generation INTEGER NOT NULL, target_node_id TEXT NOT NULL,
+                phase TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                stable_until TEXT, last_error TEXT, cleanup_error TEXT,
+                version INTEGER NOT NULL DEFAULT 1, stateful INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        stamp = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc).isoformat()
+        connection.execute(
+            "INSERT INTO rollout(rollout_id,scope,workload_id,previous_generation,previous_node_id,target_generation,target_node_id,phase,created_at,updated_at,version,stateful) VALUES(?,?,?,?,?,?,?,?,?,?,1,0)",
+            ("legacy-id", "project-a", "web", 1, "node-a", 2, "node-b",
+             "WAITING_READINESS", stamp, stamp),
+        )
+        connection.commit()
+        connection.close()
+        migrated = RolloutStore(legacy_path)
+        try:
+            record = migrated.get("legacy-id")
+            self.assertEqual(record.previous_instance_id, "web")
+            self.assertEqual(record.target_instance_id, "web")
+        finally:
+            migrated.close()
 
 
 if __name__ == "__main__":

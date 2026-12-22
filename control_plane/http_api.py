@@ -96,6 +96,7 @@ class AegisHTTPAPI:
         volume_provider: Any = None,
         remote_gateway: Any = None,
         rollout_store: Any = None,
+        rollout_submitter: Any = None,
         volume_replication_store: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
@@ -119,6 +120,9 @@ class AegisHTTPAPI:
         self.volume_provider = volume_provider
         self.remote_gateway = remote_gateway
         self.rollout_store = rollout_store
+        if rollout_submitter is not None and not callable(rollout_submitter):
+            raise ValueError("rollout_submitter must be callable")
+        self.rollout_submitter = rollout_submitter
         self.volume_replication_store = volume_replication_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
@@ -241,6 +245,49 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if method == "POST" and path == "/v1/rollouts":
+                        if api.rollout_submitter is None:
+                            raise APIError(503, "managed progressive rollouts are not configured")
+                        payload = self._body()
+                        allowed = {
+                            "scope", "context_path", "dockerfile", "build_id",
+                            "workload_id", "generation", "config",
+                            "readiness_probe", "target_node_id",
+                        }
+                        unknown = set(payload) - allowed
+                        if unknown:
+                            raise APIError(400, "unsupported rollout fields: " + ", ".join(sorted(unknown)))
+                        config = payload.get("config", {})
+                        if not isinstance(config, dict):
+                            raise APIError(400, "config must be a JSON object")
+                        if "env" in config:
+                            raise APIError(400, "plaintext environment variables are disabled; use secret references")
+                        target_node_id = payload.get("target_node_id")
+                        if not isinstance(target_node_id, str) or not target_node_id.strip():
+                            raise APIError(400, "target_node_id is required")
+                        try:
+                            build = BuildRequest(
+                                scope=payload["scope"],
+                                context_path=payload["context_path"],
+                                dockerfile=payload.get("dockerfile", "Dockerfile"),
+                                build_id=payload.get("build_id", ""),
+                            )
+                            request = DeploymentRequest(
+                                build=build,
+                                workload_id=payload["workload_id"],
+                                node_id="auto",
+                                generation=payload["generation"],
+                                config=config,
+                                readiness_probe=payload.get("readiness_probe"),
+                            )
+                        except KeyError as exc:
+                            raise APIError(400, "missing required field: " + str(exc.args[0])) from exc
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        record = api.rollout_submitter(request, target_node_id)
+                        status = 422 if getattr(getattr(record, "phase", None), "value", None) == "FAILED" else 202
+                        self._send(status, {"rollout": _json_value(record)})
+                        return
                     if path == "/v1/secrets":
                         if api.secret_store is None:
                             raise APIError(503, "project secret storage is not configured")

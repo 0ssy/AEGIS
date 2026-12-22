@@ -95,7 +95,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
 
     def request(self, *, build_id="build-001", generation=1, node_id="node-a",
                 config=None, readiness_probe="oci_healthcheck",
-                resource_contract_version="1.0"):
+                resource_contract_version="1.0", instance_id=None):
         return DeploymentRequest(
             build=BuildRequest(
                 scope="project-a", context_path=str(self.context),
@@ -107,6 +107,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             config=config or {"cpu_millis": 500, "memory_mb": 256},
             readiness_probe=readiness_probe,
             resource_contract_version=resource_contract_version,
+            instance_id=instance_id,
         )
 
     def test_project_egress_policy_injects_managed_proxy_environment(self):
@@ -784,6 +785,53 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             self.assertEqual(self.runner.calls, [])
         finally:
             remote_inbox.close()
+
+    def test_distinct_instance_ids_allow_blue_green_desired_state_for_one_logical_workload(self):
+        first = self.service.deploy(self.request(build_id="blue-build", generation=1))
+        candidate = self.service.deploy(self.request(
+            build_id="green-build", generation=2,
+            instance_id="web-rollout-green-node-b",
+        ))
+        self.assertEqual(first.status, DeploymentStatus.DISPATCHED)
+        self.assertEqual(candidate.status, DeploymentStatus.DISPATCHED)
+        desired = self.state_repository.load_snapshot("project-a").desired.resources
+        by_id = {item.resource.resource_id: item for item in desired}
+        self.assertEqual(set(by_id), {"web", "web-rollout-green-node-b"})
+        self.assertEqual(
+            by_id["web-rollout-green-node-b"].resource.metadata["logical_workload_id"],
+            "web",
+        )
+
+    def test_remove_workload_removes_exact_instance_and_dispatches_stop(self):
+        self.service.deploy(self.request(build_id="blue-build", generation=1))
+        self.service.deploy(self.request(
+            build_id="green-build", generation=2,
+            instance_id="web-rollout-green-node-b",
+        ))
+        candidate_ref = ResourceRef(
+            "web-rollout-green-node-b", "workload", "local", Ownership.AEGIS,
+            {"node_id": "node-a", "logical_workload_id": "web"},
+        )
+        self.state_repository.record_actual(ActualState(
+            resources=(ResourceState(candidate_ref, {
+                "generation": 2, "runtime": "oci", "status": "running",
+            }),), scope="project-a", observed_at=NOW.isoformat(),
+        ))
+        deliveries = self.service.remove_workload(
+            "project-a", "web-rollout-green-node-b",
+            expected_generation=2, expected_node_id="node-a",
+        )
+        desired_ids = {
+            item.resource.resource_id
+            for item in self.state_repository.load_snapshot("project-a").desired.resources
+        }
+        self.assertEqual(desired_ids, {"web"})
+        self.assertEqual(len(deliveries), 1)
+        self.assertEqual(deliveries[0].status, "DELIVERED")
+
+    def test_instance_id_rejects_unsafe_values(self):
+        with self.assertRaisesRegex(ValueError, "instance_id"):
+            self.request(instance_id="../escape")
 
 
 if __name__ == "__main__":
