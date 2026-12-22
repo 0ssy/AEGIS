@@ -20,6 +20,9 @@ from .storage import (
     SnapshotRecord, StorageCapacityError, StorageError, VolumeConflictError,
     VolumeNotFoundError, VolumeRecord,
 )
+from .backup_transfer import (
+    BackupExportReceipt, BackupExportSigner, BackupTransferError, NodeBackupHTTPClient,
+)
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -84,7 +87,9 @@ from .durable_scheduler import (
 __all__ = [
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
-    "BackupRecord", "LocalFilesystemVolumeProvider", "SnapshotIntegrityError",
+    "BackupRecord", "BackupExportReceipt", "BackupExportSigner",
+    "BackupTransferError", "NodeBackupHTTPClient",
+    "LocalFilesystemVolumeProvider", "SnapshotIntegrityError",
     "SnapshotRecord", "StorageCapacityError", "StorageError", "VolumeConflictError",
     "VolumeNotFoundError", "VolumeRecord",
     "LocalControlPlaneRuntime", "LocalRuntimeError",

@@ -17,6 +17,8 @@ import uuid
 from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from urllib.parse import parse_qs, unquote, urlsplit
+from pathlib import Path
 
 from .agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandAcknowledgement,
@@ -25,6 +27,9 @@ from .agent_commands import (
 from .contracts import Ownership, ResourceRef
 from .state import ActualState, ResourceState
 from .artifact_transfer import ArtifactTransferEnvelope, ArtifactTransferError
+from .backup_transfer import (
+    BackupExportRequest, BackupExportSigner, BackupTransferError,
+)
 from .secure_transport import AgentCredential, CredentialProvider, ReplayGuard
 
 
@@ -1225,10 +1230,14 @@ class NodeCommandHTTPServer:
         artifact_timeout_seconds: float = 60.0,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
+        backup_provider: Any = None,
+        node_credential: Optional[AgentCredential] = None,
+        max_backup_bytes: int = 1024 * 1024 * 1024 * 1024,
+        backup_signer: Optional[BackupExportSigner] = None,
     ):
         if (
             max_body_bytes < 1 or max_artifact_bytes < 1
-            or artifact_timeout_seconds <= 0
+            or artifact_timeout_seconds <= 0 or max_backup_bytes < 1
         ):
             raise ValueError("HTTP body limits and artifact timeout must be positive")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1245,6 +1254,10 @@ class NodeCommandHTTPServer:
         self.receiver = receiver
         self.artifact_receiver = artifact_receiver
         self.peer_identity_verifier = peer_identity_verifier
+        self.backup_provider = backup_provider
+        self.node_credential = node_credential
+        self.max_backup_bytes = max_backup_bytes
+        self.backup_signer = backup_signer or BackupExportSigner()
 
         outer = self
 
@@ -1252,6 +1265,12 @@ class NodeCommandHTTPServer:
             def setup(self):
                 super().setup()
                 self.connection.settimeout(5.0)
+
+            def do_GET(self):
+                if urlsplit(self.path).path.startswith("/v1/backups/"):
+                    outer._handle_backup(self)
+                    return
+                self.send_error(404)
 
             def do_POST(self):
                 if self.path == "/v1/artifacts":
@@ -1374,6 +1393,159 @@ class NodeCommandHTTPServer:
             handler._json(400, {"error": str(exc)[:1000]})
         except Exception:
             handler._json(500, {"error": "internal artifact receiver error"})
+
+    def _handle_backup(self, handler: BaseHTTPRequestHandler) -> None:
+        if self.backup_provider is None or self.node_credential is None:
+            handler.send_error(404)
+            return
+        try:
+            parsed = urlsplit(handler.path)
+            backup_id = unquote(parsed.path[len("/v1/backups/"):])
+            scopes = parse_qs(parsed.query, keep_blank_values=True).get("scope", [])
+            if (
+                not backup_id or "/" in backup_id or len(scopes) != 1
+                or not scopes[0] or len(scopes[0]) > 256
+            ):
+                raise ValueError("backup ID and exactly one scope query parameter are required")
+            required_headers = {
+                "controller_id": handler.headers.get("X-AEGIS-Controller"),
+                "key_id": handler.headers.get("X-AEGIS-Key-ID"),
+                "nonce": handler.headers.get("X-AEGIS-Nonce"),
+                "message_id": handler.headers.get("X-AEGIS-Message-ID"),
+                "sequence": handler.headers.get("X-AEGIS-Sequence"),
+                "issued_at": handler.headers.get("X-AEGIS-Issued-At"),
+                "deadline": handler.headers.get("X-AEGIS-Deadline"),
+                "signature": handler.headers.get("X-AEGIS-Signature"),
+            }
+            if any(not isinstance(value, str) or not value.strip() for value in required_headers.values()):
+                raise ValueError("backup export authentication headers are incomplete")
+            try:
+                sequence = int(required_headers["sequence"])
+            except ValueError as exc:
+                raise ValueError("backup export sequence must be an integer") from exc
+            request = BackupExportRequest(
+                node_id=self.receiver.node_id,
+                controller_id=required_headers["controller_id"],
+                backup_id=backup_id,
+                scope=scopes[0],
+                key_id=required_headers["key_id"],
+                nonce=required_headers["nonce"],
+                message_id=required_headers["message_id"],
+                sequence=sequence,
+                issued_at=required_headers["issued_at"],
+                deadline=required_headers["deadline"],
+                signature=required_headers["signature"],
+            )
+            self._verify_peer_identity(handler, "controller", request.controller_id)
+            now = datetime.now(timezone.utc)
+            try:
+                issued_at = datetime.fromisoformat(request.issued_at)
+                deadline = datetime.fromisoformat(request.deadline)
+            except ValueError as exc:
+                raise ValueError("backup export timestamps are invalid") from exc
+            if (
+                issued_at.tzinfo is None or deadline.tzinfo is None
+                or issued_at.astimezone(timezone.utc) > now + timedelta(seconds=30)
+                or deadline.astimezone(timezone.utc) <= now
+                or deadline.astimezone(timezone.utc) <= issued_at.astimezone(timezone.utc)
+                or (deadline - issued_at).total_seconds() > 60
+            ):
+                raise PermissionError("backup export request is expired or outside its time window")
+            credential = self.receiver.credentials.get(
+                request.controller_id, request.key_id
+            )
+            if (
+                credential.node_id != request.controller_id or credential.revoked
+                or (credential.expires_at and (
+                    datetime.fromisoformat(credential.expires_at).tzinfo is None
+                    or datetime.fromisoformat(credential.expires_at).astimezone(timezone.utc) <= now
+                ))
+            ):
+                raise PermissionError("controller backup-export credential is invalid or expired")
+            if not self.backup_signer.verify_request(request, credential):
+                raise PermissionError("backup export request signature is invalid")
+            try:
+                self.receiver.replay_guard.accept(
+                    request.controller_id, request.nonce,
+                    expires_at=deadline.astimezone(timezone.utc),
+                    now=now, message_id=request.message_id, sequence=request.sequence,
+                )
+            except ValueError as exc:
+                raise PermissionError("backup export replay was rejected") from exc
+
+            backup = self.backup_provider.get_backup(backup_id)
+            if backup.scope != request.scope:
+                raise PermissionError("backup does not belong to the requested project scope")
+            archive_path = Path(backup.archive_path)
+            if archive_path.is_symlink() or not archive_path.is_file():
+                raise BackupTransferError("backup archive is unavailable")
+            if backup.size_bytes < 1 or backup.size_bytes > self.max_backup_bytes:
+                raise BackupTransferError("backup archive exceeds the configured transfer limit")
+            hasher = hashlib.sha256()
+            with archive_path.open("rb") as source:
+                size = 0
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    size += len(chunk)
+                    hasher.update(chunk)
+                if size != backup.size_bytes or not hmac.compare_digest(
+                    hasher.hexdigest(), backup.sha256
+                ):
+                    raise BackupTransferError("backup archive integrity check failed")
+
+            node_credential = self.node_credential
+            if (
+                node_credential.node_id != self.receiver.node_id or node_credential.revoked
+                or (node_credential.expires_at and (
+                    datetime.fromisoformat(node_credential.expires_at).tzinfo is None
+                    or datetime.fromisoformat(node_credential.expires_at).astimezone(timezone.utc) <= now
+                ))
+            ):
+                raise PermissionError("node backup signing credential is invalid or expired")
+            signature = self.backup_signer.sign_response(
+                node_id=self.receiver.node_id,
+                backup_id=backup_id,
+                scope=request.scope,
+                archive_sha256=backup.sha256,
+                size_bytes=backup.size_bytes,
+                encryption_key_id=backup.encryption_key_id,
+                request_message_id=request.message_id,
+                credential=node_credential,
+            )
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/octet-stream")
+            handler.send_header("Content-Length", str(backup.size_bytes))
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("X-AEGIS-Node-ID", self.receiver.node_id)
+            handler.send_header("X-AEGIS-Backup-ID", backup_id)
+            handler.send_header("X-AEGIS-Scope", request.scope)
+            handler.send_header("X-AEGIS-SHA256", backup.sha256)
+            handler.send_header("X-AEGIS-Key-ID", node_credential.key_id)
+            handler.send_header("X-AEGIS-Request-Message-ID", request.message_id)
+            handler.send_header("X-AEGIS-Signature", signature)
+            if backup.encryption_key_id:
+                handler.send_header("X-AEGIS-Encryption-Key-ID", backup.encryption_key_id)
+            handler.end_headers()
+            with archive_path.open("rb") as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    handler.wfile.write(chunk)
+        except PermissionError as exc:
+            self._json_error(handler, 403, str(exc))
+        except BackupTransferError as exc:
+            self._json_error(handler, 422, str(exc))
+        except (ValueError, KeyError, TypeError) as exc:
+            self._json_error(handler, 400, str(exc))
+        except Exception:
+            self._json_error(handler, 500, "internal backup export error")
+
+    @staticmethod
+    def _json_error(handler: BaseHTTPRequestHandler, status: int, message: str) -> None:
+        encoded = json.dumps({"error": message[:1000]}).encode()
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/json")
+        handler.send_header("Content-Length", str(len(encoded)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(encoded)
 
     @staticmethod
     def _artifact_envelope_from_headers(headers) -> ArtifactTransferEnvelope:
