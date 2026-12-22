@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
+from .certificate_renewal_agent import NodeCertificateRenewalAgent
 from .artifact_transfer import NodeArtifactReceiver
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .resource_monitor import HostResourceMonitor, collect_resource_usage
@@ -80,6 +81,7 @@ class RemoteNodeAgentRuntime:
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         controller_client_crl: Optional[str] = None,
+        certificate_renewal: Optional[Mapping[str, Any]] = None,
     ):
         required = {
             "node_id": node_id,
@@ -115,6 +117,23 @@ class RemoteNodeAgentRuntime:
             raise ValueError("capabilities must be a tuple of non-empty strings")
         if on_error is not None and not callable(on_error):
             raise ValueError("on_error must be callable")
+        if certificate_renewal is not None:
+            if not isinstance(certificate_renewal, Mapping):
+                raise ValueError("certificate_renewal must be a mapping")
+            required_renewal = {"identity_dir", "renewal_url", "key_passphrase"}
+            if not required_renewal.issubset(certificate_renewal):
+                raise ValueError("certificate_renewal requires identity_dir, renewal_url, and key_passphrase")
+            identity_dir = Path(certificate_renewal["identity_dir"]).expanduser().resolve()
+            expected_cert = identity_dir / "current" / "cert.pem"
+            expected_key = identity_dir / "current" / "key.pem"
+            if Path(node_client_cert).expanduser().resolve() != expected_cert or Path(node_client_key).expanduser().resolve() != expected_key:
+                raise ValueError("node client certificate/key must use renewal current-generation paths")
+            if Path(node_server_cert).expanduser().resolve() != expected_cert or Path(node_server_key).expanduser().resolve() != expected_key:
+                raise ValueError("node server certificate/key must use the same renewal current-generation paths")
+            if not isinstance(certificate_renewal["key_passphrase"], bytes) or len(certificate_renewal["key_passphrase"]) < 16:
+                raise ValueError("certificate renewal key_passphrase must contain at least 16 bytes")
+            if not isinstance(certificate_renewal["renewal_url"], str) or not certificate_renewal["renewal_url"].startswith("https://"):
+                raise ValueError("certificate renewal renewal_url must use HTTPS")
 
         self.node_id = node_id
         self.data_dir = Path(data_dir).expanduser().resolve()
@@ -248,7 +267,44 @@ class RemoteNodeAgentRuntime:
         self._started = False
         self._closed = False
         self._lock = threading.RLock()
+        self._on_error = on_error
+        self._controller_client_ca = controller_client_ca
+        self._controller_client_crl = controller_client_crl
+        self.certificate_renewal_agent = None
+        if certificate_renewal is not None:
+            options = dict(certificate_renewal)
+            identity_dir = str(options.pop("identity_dir"))
+            renewal_url = options.pop("renewal_url")
+            key_passphrase = options.pop("key_passphrase")
+            allowed = {"renew_before_days", "valid_days", "interval_seconds", "max_backoff_seconds"}
+            unknown = set(options) - allowed
+            if unknown:
+                raise ValueError("unsupported certificate_renewal options: " + ", ".join(sorted(unknown)))
+            agent_options = {key: options[key] for key in ("renew_before_days", "valid_days") if key in options}
+            self._certificate_renewal_interval = float(options.get("interval_seconds", 300.0))
+            self._certificate_renewal_max_backoff = float(options.get("max_backoff_seconds", 3600.0))
+            if self._certificate_renewal_interval <= 0 or self._certificate_renewal_max_backoff < self._certificate_renewal_interval:
+                raise ValueError("certificate renewal backoff must be positive and at least its polling interval")
+            self.certificate_renewal_agent = NodeCertificateRenewalAgent(
+                node_id=node_id, identity_dir=identity_dir, renewal_url=renewal_url,
+                server_ca=control_plane_ca, key_passphrase=key_passphrase,
+                on_identity_rotated=self._reload_node_tls_identity, **agent_options,
+            )
 
+
+    def _report_runtime_error(self, component: str, exc: Exception) -> None:
+        if self._on_error is not None:
+            try:
+                self._on_error(component, exc)
+            except Exception:
+                pass
+
+    def _reload_node_tls_identity(self, cert_path: str, key_path: str) -> None:
+        self.command_server.reload_tls_identity(
+            server_cert=cert_path, server_key=key_path,
+            client_ca=self._controller_client_ca,
+            client_crl=self._controller_client_crl,
+        )
 
     def _send_heartbeat(self, heartbeat: NodeHeartbeat):
         receipt = self.heartbeat_client.send(heartbeat)
@@ -287,6 +343,18 @@ class RemoteNodeAgentRuntime:
                     daemon=True,
                 ),
             ]
+            if self.certificate_renewal_agent is not None:
+                self._threads.append(threading.Thread(
+                    target=self.certificate_renewal_agent.run_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "interval_seconds": self._certificate_renewal_interval,
+                        "max_backoff_seconds": self._certificate_renewal_max_backoff,
+                        "on_error": lambda exc: self._report_runtime_error("certificate-renewal", exc),
+                    },
+                    name=f"aegis-certificate-renewal-{self.node_id}",
+                    daemon=True,
+                ))
             started = []
             try:
                 for thread in self._threads:
