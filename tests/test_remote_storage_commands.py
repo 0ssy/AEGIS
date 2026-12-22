@@ -18,7 +18,7 @@ class FakeVolumeProvider:
         self.deleted_snapshots = []
         self.failure = None
 
-    def provision(self, scope, volume_id, capacity_bytes):
+    def provision(self, scope, volume_id, capacity_bytes, *, inode_limit=None):
         if self.failure is not None:
             raise self.failure
         self.provisioned.append((scope, volume_id, capacity_bytes))
@@ -28,6 +28,8 @@ class FakeVolumeProvider:
             created_at="2026-12-22T00:00:00+00:00",
             attached_to=None, attached_generation=None, used_bytes=0,
             quota_enforced=True,
+            inode_limit=inode_limit,
+            inode_quota_enforced=inode_limit is not None,
         )
 
     def get_snapshot(self, snapshot_id):
@@ -94,6 +96,23 @@ class RemoteStorageCommandTests(unittest.TestCase):
         row = self.inbox.get(accepted.command_id)
         self.assertNotIn("/private/node/path", row["ack_detail"])
         self.assertIn('"quota_enforced":true', row["ack_detail"])
+
+    def test_remote_storage_inode_limit_is_forwarded_and_reported(self):
+        accepted = self.submit({
+            "action": "provision", "scope": "project-a",
+            "volume_id": "database-inodes", "capacity_bytes": 8192,
+            "inode_limit": 512,
+        }, workload_id="database")
+        self.assertTrue(accepted.accepted)
+        result = self.agent.run_once()
+        self.assertEqual(result[0].status, AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(
+            self.provider.provisioned,
+            [("project-a", "database-inodes", 8192)],
+        )
+        row = self.inbox.get(accepted.command_id)
+        self.assertIn('"inode_limit":512', row["ack_detail"])
+        self.assertIn('"inode_quota_enforced":true', row["ack_detail"])
 
     def test_remote_storage_provider_errors_do_not_leak_host_paths(self):
         self.provider.failure = PermissionError("/private/node/storage/secret denied")
