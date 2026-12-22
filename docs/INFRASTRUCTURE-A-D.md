@@ -143,13 +143,17 @@ workload.
   agents inspect and attach to the same project network.
 - Explicit host-port mappings are allow-listed and bind to loopback by default.
   Binding to `0.0.0.0` requires an explicit configuration value.
+- A repeatable two-node Docker Swarm smoke test verifies overlay ownership,
+  cross-node alias/HTTP connectivity in both directions, and cross-project
+  alias isolation using two distinct Docker contexts (`scripts/verify_overlay_network.sh`).
 - Network names and labels are derived from project scope; adapters reject
   pre-existing networks that do not match AEGIS ownership and isolation policy.
 
 ### Still required
 
-- Actual multi-node Docker Swarm integration tests proving cross-node traffic
-  and cross-project isolation with real containers.
+- Execute and record the two-node Docker Swarm smoke test against real
+  participating nodes before release; CI covers provider/attachment contracts
+  but does not provision a multi-node Swarm cluster.
 - Automated Swarm cluster initialization, join-token rotation, manager quorum
   recovery, and node membership repair.
 - An alternative WireGuard overlay provider and provider conformance tests.
