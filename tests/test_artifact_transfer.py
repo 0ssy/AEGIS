@@ -181,6 +181,7 @@ class TestNodeArtifactTransfer(unittest.TestCase):
         server = NodeCommandHTTPServer.__new__(NodeCommandHTTPServer)
         server.artifact_receiver = self.receiver
         server.max_artifact_bytes = 1024
+        server.artifact_timeout_seconds = 60.0
         handler = Mock()
         handler.headers = headers
         handler.rfile = io.BytesIO(self.archive)
@@ -195,6 +196,7 @@ class TestNodeArtifactTransfer(unittest.TestCase):
         server = NodeCommandHTTPServer.__new__(NodeCommandHTTPServer)
         server.artifact_receiver = self.receiver
         server.max_artifact_bytes = 1024
+        server.artifact_timeout_seconds = 60.0
         handler = Mock()
         handler.headers = {"Content-Type": "application/octet-stream", "Content-Length": "1"}
         handler.rfile = io.BytesIO(b"x")
