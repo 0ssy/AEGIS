@@ -40,7 +40,7 @@ survive workload replacement and control-plane restarts.
 ## API
 
 All routes below use the authenticated loopback API and require
-`Authorization: Bearer <token>`. The API does not accept raw host paths.
+`Authorization: Bearer <token>`. The API does not accept raw host paths and redacts provider filesystem paths from returned volume, snapshot, and backup records.
 
 Create a volume:
 
