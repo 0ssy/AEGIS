@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import os
 from pathlib import Path
 import secrets
@@ -30,6 +31,7 @@ class PKIError(RuntimeError):
 
 def generate_identity_csr(
     kind: str, identity_id: str, *, passphrase: bytes,
+    dns_names: tuple[str, ...] = (), ip_addresses: tuple[str, ...] = (),
 ) -> tuple[bytes, bytes]:
     """Generate an identity-bound private key and CSR on the enrolling node."""
     if not isinstance(passphrase, bytes) or len(passphrase) < 16:
@@ -40,13 +42,21 @@ def generate_identity_csr(
         x509.NameAttribute(NameOID.COMMON_NAME, identity_id),
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "AEGIS"),
     ])
+    if not isinstance(dns_names, tuple) or any(
+        not isinstance(item, str) or not item.strip() for item in dns_names
+    ):
+        raise ValueError("dns_names must be a tuple of non-empty strings")
+    if not isinstance(ip_addresses, tuple) or any(
+        not isinstance(item, str) or not item.strip() for item in ip_addresses
+    ):
+        raise ValueError("ip_addresses must be a tuple of IP address strings")
+    san_values = [UniformResourceIdentifier(uri)]
+    san_values.extend(x509.DNSName(item) for item in dns_names)
+    san_values.extend(x509.IPAddress(ipaddress.ip_address(item)) for item in ip_addresses)
     csr = (
         x509.CertificateSigningRequestBuilder()
         .subject_name(subject)
-        .add_extension(
-            SubjectAlternativeName([UniformResourceIdentifier(uri)]),
-            critical=False,
-        )
+        .add_extension(SubjectAlternativeName(san_values), critical=False)
         .sign(key, hashes.SHA256())
     )
     encrypted_key = key.private_bytes(
@@ -172,9 +182,13 @@ class NodeCertificateAuthority:
 
     def generate_identity_csr(
         self, kind: str, identity_id: str, *, passphrase: bytes,
+        dns_names: tuple[str, ...] = (), ip_addresses: tuple[str, ...] = (),
     ) -> tuple[bytes, bytes]:
         """Compatibility wrapper; the node supplies its own key passphrase."""
-        return generate_identity_csr(kind, identity_id, passphrase=passphrase)
+        return generate_identity_csr(
+            kind, identity_id, passphrase=passphrase,
+            dns_names=dns_names, ip_addresses=ip_addresses,
+        )
 
     def issue_from_csr(
         self, kind: str, identity_id: str, csr_pem: bytes, *,
@@ -251,9 +265,27 @@ class NodeCertificateAuthority:
             ).value.get_values_for_type(UniformResourceIdentifier)
             if expected_uri not in uris:
                 return False
+            extended_usage = cert.extensions.get_extension_for_class(ExtendedKeyUsage).value
+            if (
+                ExtendedKeyUsageOID.CLIENT_AUTH not in extended_usage
+                or ExtendedKeyUsageOID.SERVER_AUTH not in extended_usage
+            ):
+                return False
             return not self.is_revoked(cert.serial_number)
         except (ValueError, x509.ExtensionNotFound, TypeError, InvalidSignature):
             return False
+
+
+    def verify_peer_identity(
+        self, certificate_der: bytes, kind: str, identity_id: str,
+    ) -> bool:
+        """Verify an mTLS peer certificate's CA chain, SAN identity and revocation."""
+        try:
+            cert = x509.load_der_x509_certificate(certificate_der)
+            pem = cert.public_bytes(serialization.Encoding.PEM)
+        except (ValueError, TypeError):
+            return False
+        return self.verify_identity(pem, kind, identity_id)
 
     def is_revoked(self, serial_number: int) -> bool:
         with self._lock:
