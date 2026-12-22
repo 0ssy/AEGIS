@@ -585,6 +585,7 @@ class ControlPlaneAcknowledgementHTTPServer:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_cert_chain(server_cert, server_key)
+        self._tls_context = context
         context.load_verify_locations(cafile=client_ca)
         if client_crl:
             context.load_verify_locations(cafile=client_crl)
@@ -1350,6 +1351,16 @@ class NodeCommandHTTPServer:
         self.server.shutdown()
         self.server.server_close()
 
+    def reload_tls_identity(self, certificate_path: str, private_key_path: str) -> None:
+        """Reload the server identity for new TLS handshakes on the existing listener."""
+        if not isinstance(certificate_path, str) or not certificate_path.strip():
+            raise ValueError("certificate_path is required")
+        if not isinstance(private_key_path, str) or not private_key_path.strip():
+            raise ValueError("private_key_path is required")
+        # The listening SSLSocket retains this SSLContext object. Updating its
+        # certificate chain affects new handshakes without dropping accepted
+        # connections or rebinding the node command port.
+        self._tls_context.load_cert_chain(certificate_path, private_key_path)
 
 
     def _verify_peer_identity(
