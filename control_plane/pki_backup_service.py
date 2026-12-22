@@ -229,7 +229,7 @@ class _ExclusiveFileLock:
 
 
 class PKIBackupScheduler:
-    """Create, restore-verify, optionally replicate, and retain CA backups."""
+    """Create, restore-verify, optionally replicate, and retain controller security-state backups."""
 
     def __init__(
         self,
