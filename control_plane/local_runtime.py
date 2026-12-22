@@ -21,6 +21,7 @@ from .deployment import DeploymentError, DeploymentService
 from .durable_scheduler import DurableSchedulerStore
 from .http_api import AegisHTTPAPI
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
+from .placement import DeterministicScheduler
 from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
@@ -243,6 +244,9 @@ class LocalControlPlaneRuntime:
             ):
                 raise ValueError("gateway must expose inbox routing/lifecycle and share the runtime repository")
             self.remote_gateway = gateway
+            self.deployment_service.placement_scheduler = DeterministicScheduler(
+                gateway.fleet.placement_registry
+            )
 
     def _inbox_for_node(self, node_id: str):
         if node_id == self.node_id:
