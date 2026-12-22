@@ -28,6 +28,11 @@ developer workflows are deliberately outside this effort.
 
 ### Implemented foundations
 
+- Operator-controlled one-time bootstrap-token issuance through
+  `python -m control_plane.pki_cli issue-token`. The CLI prompts for the CA
+  passphrase, requires an existing CA key/certificate pair, issues only for
+  registered non-revoked nodes, emits the token once for out-of-band delivery,
+  and does not approve node trust.
 - Persistent node-fleet registry with explicit PENDING, TRUSTED, and REVOKED
   trust states.
 - Capability declarations, credential-fingerprint binding, authenticated
@@ -73,13 +78,10 @@ developer workflows are deliberately outside this effort.
   leaving the isolated node process and command endpoint alive. It verifies
   offline detection, peer continuity, heartbeat recovery, higher-epoch renewal,
   stale-epoch rejection at the node receiver, and successful new-epoch work.
-  The exact-head run for commit `b5ffed2` passed all 549 tests. PR #67 adds encrypted, authenticated offline CA backup and staged non-destructive restore, with seven focused recovery tests covering revocation preservation, wrong passphrases, ciphertext tampering, overwrite and symlink refusal, and invalid CA credentials. Exact-head commit `9c77ebc` passed all 556 repository tests.
+  The exact-head run for commit `b5ffed2` passed all 549 tests. PR #67 adds encrypted, authenticated offline CA backup and staged non-destructive restore, with seven focused recovery tests; exact-head commit `9c77ebc` passed all 556 repository tests. PR #68 adds the operator token-issuance CLI; its exact-head code/test commit `1e81845` passed all 560 repository tests.
 
 ### Still required
 
-- An operator workflow for issuing and distributing one-time bootstrap tokens
-  through a trusted out-of-band channel; the HTTPS CSR exchange is implemented,
-  but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Explicit CA-key recovery, scheduled backup automation, and off-host replication remain open. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) for the tested offline procedure.
 - Durable reconciliation and placement behavior across control-plane
