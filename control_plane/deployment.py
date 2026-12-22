@@ -433,21 +433,8 @@ class DeploymentService:
     def _select_target_node(
         self, request: DeploymentRequest,
     ) -> tuple[str, Optional[str], bool]:
-        if request.node_id != "auto":
-            return request.node_id, None, False
-        scheduler = self.placement_scheduler
-        if scheduler is None:
-            raise DeploymentError("automatic placement requires an attached trusted node fleet")
         scope = request.build.scope
         workload_key = f"{scope}:{request.workload_id}"
-        config = request.config
-        workload = WorkloadSpec(
-            workload_id=workload_key,
-            cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
-            memory_mb=config.get("memory_mb", 512),
-            runtimes=("oci",),
-        )
-        self._restore_placement_reservations()
         existing_snapshot = self.repository.load_snapshot(scope)
         existing = next(
             (item for item in existing_snapshot.desired.resources
@@ -456,14 +443,39 @@ class DeploymentService:
              and item.resource.provider == "local"),
             None,
         )
-        if existing is not None:
-            existing_node = existing.resource.metadata.get("node_id")
-            if isinstance(existing_node, str) and existing_node.strip():
-                try:
-                    scheduler.reserve(workload, existing_node)
-                    return existing_node, workload_key, False
-                except (KeyError, RuntimeError):
-                    pass
+        existing_node = (
+            existing.resource.metadata.get("node_id") if existing is not None else None
+        )
+        if (
+            isinstance(existing_node, str) and existing_node.strip()
+            and request.node_id != "auto" and request.node_id != existing_node
+        ):
+            raise DeploymentError(
+                "moving an existing workload between nodes requires verified stop and fencing; automatic migration is disabled"
+            )
+        if request.node_id != "auto":
+            return request.node_id, None, False
+        if existing_node == self.local_node_id:
+            return self.local_node_id, None, False
+        scheduler = self.placement_scheduler
+        if scheduler is None:
+            raise DeploymentError("automatic placement requires an attached trusted node fleet")
+        config = request.config
+        workload = WorkloadSpec(
+            workload_id=workload_key,
+            cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
+            memory_mb=config.get("memory_mb", 512),
+            runtimes=("oci",),
+        )
+        self._restore_placement_reservations()
+        if isinstance(existing_node, str) and existing_node.strip():
+            try:
+                scheduler.reserve(workload, existing_node)
+            except (KeyError, RuntimeError) as exc:
+                raise DeploymentError(
+                    "existing workload node is not eligible; automatic node-loss failover is disabled"
+                ) from exc
+            return existing_node, workload_key, False
         try:
             decision = scheduler.placement(workload)
         except RuntimeError as exc:
