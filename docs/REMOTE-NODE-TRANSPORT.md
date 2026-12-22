@@ -90,3 +90,17 @@ This provides observed-state input to reconciliation; it does not itself prove a
 - No periodic idle-node heartbeat/telemetry channel, bidirectional streaming, certificate pinning, network discovery, or multi-region routing.
 - Controller lease updates reach the node with signed commands; a separate authenticated heartbeat/lease-renewal channel is still required for long-lived idle nodes.
 - Remote execution is at-least-once, not exactly-once. The node's runtime and command operations must be idempotent or recoverable.
+
+
+## Remote inbox generation behavior
+
+The node-local SQLite inbox is safe for concurrent command acceptance and
+worker activity through a serialized connection boundary. It persists the
+highest accepted generation for each project-scoped workload in the same
+transaction as command acceptance. A delayed lower-generation command is
+rejected before it can be queued. The node agent can use this inbox-backed
+generation fence when it does not have a separate desired-state source.
+
+This protects command ordering at the node boundary. It does not replace
+authoritative desired state, cluster placement, remote artifact distribution,
+or the production certificate-to-node identity enrollment workflow.

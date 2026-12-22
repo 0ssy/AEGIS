@@ -378,5 +378,72 @@ class TestAgentCommandInbox(unittest.TestCase):
                 second.close()
 
 
+    def test_inbox_persists_scoped_workload_generation_and_rejects_stale_commands(self):
+        payload_v1 = {
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+        }
+        self.accept(self.command(payload=payload_v1))
+        self.assertEqual(
+            self.inbox.desired_generation_for_scope("web", "project-a"), 1
+        )
+        payload_v2 = {
+            "artifact_id": "sha256:" + "b" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+        }
+        self.accept(self.command(
+            command_id="command-2", idempotency_key="idem-2",
+            workload_generation=2, payload=payload_v2,
+        ))
+        self.assertEqual(
+            self.inbox.desired_generation_for_scope("web", "project-a"), 2
+        )
+        with self.assertRaisesRegex(PermissionError, "generation is stale"):
+            self.accept(self.command(
+                command_id="command-3", idempotency_key="idem-3",
+                workload_generation=1, payload=payload_v1,
+            ))
+
+    def test_workload_generation_isolated_by_project_scope(self):
+        self.accept(self.command(
+            payload={
+                "artifact_id": "sha256:" + "a" * 64,
+                "runtime": "oci", "scope": "project-a",
+            },
+        ))
+        self.accept(self.command(
+            command_id="command-b", idempotency_key="idem-b",
+            workload_generation=1,
+            payload={
+                "artifact_id": "sha256:" + "b" * 64,
+                "runtime": "oci", "scope": "project-b",
+            },
+        ))
+        self.assertEqual(
+            self.inbox.desired_generation_for_scope("web", "project-a"), 1
+        )
+        self.assertEqual(
+            self.inbox.desired_generation_for_scope("web", "project-b"), 1
+        )
+
+    def test_shared_inbox_serializes_concurrent_accepts_and_reads(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def accept_one(index):
+            command = self.command(
+                command_id=f"command-{index}",
+                idempotency_key=f"idem-{index}",
+                workload_id=f"web-{index}",
+            )
+            return self.accept(command)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(accept_one, range(8)))
+        self.assertEqual(len(results), 8)
+        self.assertEqual(len(self.inbox.pending()), 8)
+
+
 if __name__ == "__main__":
     unittest.main()

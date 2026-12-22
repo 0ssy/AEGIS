@@ -14,8 +14,18 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
+from functools import wraps
 from typing import Any, Mapping, Optional
 import uuid
+
+
+def _serialized(method):
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    return wrapper
 
 
 COMMAND_SCHEMA_VERSION = "1.0"
@@ -110,6 +120,7 @@ class AgentCommandInbox:
         if max_pending < 1 or max_clock_skew_seconds < 0 or timeout_seconds <= 0:
             raise ValueError("invalid inbox limits")
         self.local_node_id = local_node_id
+        self._lock = threading.RLock()
         self.max_pending = max_pending
         self.max_clock_skew_seconds = max_clock_skew_seconds
         self.connection = sqlite3.connect(
@@ -152,6 +163,13 @@ class AgentCommandInbox:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_command_node
                 ON agent_command(node_id, accepted_at);
+            CREATE TABLE IF NOT EXISTS agent_workload_generation (
+                scope TEXT NOT NULL,
+                workload_id TEXT NOT NULL,
+                generation INTEGER NOT NULL CHECK(generation > 0),
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(scope, workload_id)
+            );
             """
         )
         # Additive migration keeps inbox files created by an earlier 1.0
@@ -182,9 +200,11 @@ class AgentCommandInbox:
                     f"ALTER TABLE agent_command ADD COLUMN {name} {declaration}"
                 )
 
+    @_serialized
     def close(self) -> None:
         self.connection.close()
 
+    @_serialized
     def accept(
         self,
         command: AgentCommand,
@@ -224,6 +244,7 @@ class AgentCommandInbox:
                     raise IdempotencyConflictError(
                         "command identity was already used for different content"
                     )
+                self._record_workload_generation(command, reject_stale=False)
                 self.connection.execute("COMMIT")
                 return self._result(
                     command, existing["accepted_at"], duplicate=True,
@@ -255,6 +276,7 @@ class AgentCommandInbox:
             if int(pending) >= self.max_pending:
                 raise CommandInboxFullError("agent command inbox is full")
 
+            self._record_workload_generation(command, reject_stale=True)
             self.connection.execute(
                 """
                 INSERT INTO agent_command(
@@ -279,6 +301,44 @@ class AgentCommandInbox:
             self.connection.execute("ROLLBACK")
             raise
 
+
+    @_serialized
+    def desired_generation_for_scope(self, workload_id: str, scope: str) -> Optional[int]:
+        """Return the highest durably accepted generation for one scoped workload."""
+        if not isinstance(workload_id, str) or not workload_id.strip():
+            raise ValueError("workload_id is required")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("scope is required")
+        row = self.connection.execute(
+            "SELECT generation FROM agent_workload_generation WHERE scope=? AND workload_id=?",
+            (scope, workload_id),
+        ).fetchone()
+        return int(row["generation"]) if row is not None else None
+
+    def _record_workload_generation(
+        self, command: AgentCommand, *, reject_stale: bool,
+    ) -> None:
+        scope = command.payload.get("scope", "default")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("command scope must be a non-empty string")
+        row = self.connection.execute(
+            "SELECT generation FROM agent_workload_generation WHERE scope=? AND workload_id=?",
+            (scope, command.workload_id),
+        ).fetchone()
+        if row is not None and command.workload_generation < int(row["generation"]):
+            if reject_stale:
+                raise PermissionError("command workload generation is stale")
+            return
+        self.connection.execute(
+            """INSERT INTO agent_workload_generation(scope,workload_id,generation,updated_at)
+               VALUES(?,?,?,?) ON CONFLICT(scope,workload_id) DO UPDATE SET
+               generation=MAX(agent_workload_generation.generation,excluded.generation),
+               updated_at=excluded.updated_at""",
+            (scope, command.workload_id, command.workload_generation,
+             datetime.now(timezone.utc).isoformat()),
+        )
+
+    @_serialized
     def get(self, command_id: str) -> Optional[dict[str, Any]]:
         row = self.connection.execute(
             "SELECT * FROM agent_command WHERE command_id = ?", (command_id,)
@@ -289,6 +349,7 @@ class AgentCommandInbox:
         result["payload"] = json.loads(result.pop("payload_json"))
         return result
 
+    @_serialized
     def acknowledge(
         self,
         acknowledgement: AgentCommandAcknowledgement,
@@ -367,6 +428,7 @@ class AgentCommandInbox:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def claim_pending(
         self,
         worker_id: str,
@@ -420,6 +482,7 @@ class AgentCommandInbox:
             self.connection.execute("ROLLBACK")
             raise
 
+    @_serialized
     def unreported_acknowledgements(
         self, *, limit: int = 32, now: Optional[datetime] = None
     ) -> tuple[AgentCommandAcknowledgement, ...]:
@@ -456,6 +519,7 @@ class AgentCommandInbox:
             for row in rows
         )
 
+    @_serialized
     def mark_acknowledgement_reported(
         self, command_id: str, *, now: Optional[datetime] = None
     ) -> None:
@@ -474,6 +538,7 @@ class AgentCommandInbox:
         if cursor.rowcount != 1:
             raise KeyError("terminal acknowledgement not found")
 
+    @_serialized
     def record_acknowledgement_delivery_failure(
         self, command_id: str, error: str, *, now: Optional[datetime] = None
     ) -> int:
@@ -512,6 +577,7 @@ class AgentCommandInbox:
         )
         return attempts
 
+    @_serialized
     def pending(self) -> tuple[dict[str, Any], ...]:
         rows = self.connection.execute(
             "SELECT command_id FROM agent_command WHERE node_id = ? AND status IN ('ACCEPTED','PROCESSING') ORDER BY accepted_at, command_id",

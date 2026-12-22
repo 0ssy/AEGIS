@@ -1,0 +1,88 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from control_plane.remote_runtime import RemoteNodeAgentRuntime, RemoteNodeRuntimeError
+
+
+class TestRemoteNodeAgentRuntime(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.data_dir = str(Path(self.temp.name) / "node-data")
+        self.config = {
+            "node_id": "worker-1",
+            "data_dir": self.data_dir,
+            "controller_id": "controller-1",
+            "controller_key_id": "controller-key-1",
+            "controller_secret": b"controller-secret",
+            "node_key_id": "node-key-1",
+            "node_secret": b"node-secret",
+            "control_plane_url": "https://control.example:9444",
+            "control_plane_ca": "/certs/control-ca.pem",
+            "node_client_cert": "/certs/node-client.pem",
+            "node_client_key": "/certs/node-client.key",
+            "node_server_cert": "/certs/node-server.pem",
+            "node_server_key": "/certs/node-server.key",
+            "controller_client_ca": "/certs/controller-ca.pem",
+            "listen_host": "0.0.0.0",
+            "listen_port": 9443,
+        }
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_composes_fenced_agent_and_mtls_transports(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server = server_cls.return_value
+        server.address = ("0.0.0.0", 9443)
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, workload_runtime=Mock()
+        )
+        self.assertEqual(runtime.address, ("0.0.0.0", 9443))
+        self.assertEqual(runtime.inbox.local_node_id, "worker-1")
+        self.assertIsNotNone(runtime.agent.desired_generation_for_scope)
+        self.assertEqual(
+            runtime.agent.desired_generation_for_scope("api", "project-a"),
+            None,
+        )
+        server_cls.assert_called_once()
+        ack_cls.assert_called_once()
+        heartbeat_cls.assert_called_once()
+        service_cls.assert_called_once()
+        runtime.start()
+        runtime.start()
+        runtime.close()
+        runtime.close()
+        server.shutdown.assert_called_once()
+        runtime.agent_service.run_forever.assert_called_once()
+
+    def test_rejects_missing_identity_and_credentials(self):
+        invalid = dict(self.config)
+        invalid["controller_secret"] = b""
+        with patch("control_plane.remote_runtime.NodeCommandHTTPServer"):
+            with self.assertRaisesRegex(ValueError, "controller_secret"):
+                RemoteNodeAgentRuntime(**invalid, workload_runtime=Mock())
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_closed_runtime_cannot_be_restarted(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server = server_cls.return_value
+        runtime = RemoteNodeAgentRuntime(**self.config, workload_runtime=Mock())
+        runtime.close()
+        with self.assertRaises(RemoteNodeRuntimeError):
+            runtime.start()
+        server.server.server_close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
