@@ -297,6 +297,22 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         finally:
             reopened.close()
 
+    def test_required_encryption_rejects_plaintext_nested_volumes_mount(self):
+        class Verifier:
+            def __init__(self):
+                self.results = iter((True, False))
+            def verify(self, path):
+                return next(self.results)
+        with self.assertRaisesRegex(
+            VolumeEncryptionError, "storage root and volumes directory"
+        ):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(Path(self.temp.name) / "nested-plaintext"),
+                node_id="node-a",
+                require_encrypted_storage=True,
+                encryption_verifier=Verifier(),
+            )
+
     def test_required_encryption_fails_closed_without_verifier_or_luks(self):
         with self.assertRaisesRegex(ValueError, "requires an encryption_verifier"):
             LocalFilesystemVolumeProvider(
