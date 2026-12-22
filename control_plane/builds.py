@@ -404,6 +404,53 @@ class LocalOCIBuilder:
             raise BuildExecutionError("Dockerfile must be a file inside the build context")
         return context, dockerfile
 
+
+    def export_artifact(self, artifact_id: str, destination: str) -> dict:
+        """Export an immutable local image to a Docker archive for secure transfer."""
+        if not isinstance(artifact_id, str) or not _IMAGE_ID.fullmatch(artifact_id):
+            raise BuildExecutionError("artifact_id must be an immutable sha256 image ID")
+        if not isinstance(destination, str) or not destination.strip():
+            raise ValueError("destination must be a non-empty path")
+        target = Path(destination).expanduser()
+        if target.exists() or target.is_symlink():
+            raise BuildExecutionError("artifact archive destination must not already exist")
+        parent = target.parent.resolve(strict=True)
+        if not parent.is_dir():
+            raise BuildExecutionError("artifact archive parent must be a directory")
+        target = parent / target.name
+        command = [
+            self.executable, "save", "--output", str(target), artifact_id,
+        ]
+        try:
+            result = self.runner(
+                command, capture_output=True, text=True,
+                timeout=self.timeout_seconds, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise BuildExecutionError("OCI artifact export exceeded its timeout") from exc
+        except OSError as exc:
+            raise BuildExecutionError("OCI artifact exporter could not be started") from exc
+        if result.returncode != 0:
+            raise BuildExecutionError(
+                f"OCI artifact export failed with exit code {result.returncode}"
+            )
+        if target.is_symlink() or not target.is_file():
+            raise BuildExecutionError("OCI artifact exporter did not create a regular archive")
+        size = target.stat().st_size
+        if size < 1:
+            target.unlink(missing_ok=True)
+            raise BuildExecutionError("OCI artifact archive is empty")
+        digest = hashlib.sha256()
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return {
+            "artifact_id": artifact_id,
+            "archive_path": str(target),
+            "archive_sha256": digest.hexdigest(),
+            "size_bytes": size,
+        }
+
     def build(self, request: BuildRequest) -> str:
         context, dockerfile = self._context(request)
         relative_dockerfile = dockerfile.relative_to(context)

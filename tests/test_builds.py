@@ -1,4 +1,5 @@
 import sqlite3
+import hashlib
 import subprocess
 import tempfile
 import unittest
@@ -24,8 +25,12 @@ class FakeRunner:
     def __call__(self, command, **kwargs):
         self.calls.append((command, kwargs))
         if self.returncode == 0:
-            iidfile = Path(command[command.index("--iidfile") + 1])
-            iidfile.write_text(self.image_id, encoding="utf-8")
+            if len(command) > 1 and command[1] == "save":
+                archive = Path(command[command.index("--output") + 1])
+                archive.write_bytes(b"fake-oci-archive")
+            else:
+                iidfile = Path(command[command.index("--iidfile") + 1])
+                iidfile.write_text(self.image_id, encoding="utf-8")
         return subprocess.CompletedProcess(
             command, self.returncode, stdout="build output", stderr=self.stderr
         )
@@ -351,6 +356,34 @@ class TestLocalBuildPipeline(unittest.TestCase):
             self.assertEqual(restored.artifact_id, record.artifact_id)
         finally:
             reopened.close()
+
+
+    def test_export_creates_hashed_archive_for_immutable_image(self):
+        destination = self.root / "artifact.tar"
+        archive = self.builder.export_artifact(IMAGE_ID, str(destination))
+        self.assertEqual(archive["artifact_id"], IMAGE_ID)
+        self.assertEqual(archive["archive_path"], str(destination))
+        self.assertEqual(archive["size_bytes"], len(b"fake-oci-archive"))
+        self.assertEqual(
+            archive["archive_sha256"],
+            hashlib.sha256(b"fake-oci-archive").hexdigest(),
+        )
+        command, kwargs = self.runner.calls[-1]
+        self.assertEqual(command[1:4], ["save", "--output", str(destination)])
+        self.assertTrue(kwargs["capture_output"])
+        self.assertNotIn("shell", kwargs)
+
+    def test_export_rejects_mutable_or_invalid_image_reference(self):
+        with self.assertRaisesRegex(BuildExecutionError, "immutable"):
+            self.builder.export_artifact("latest", str(self.root / "bad.tar"))
+        self.assertEqual(self.runner.calls, [])
+
+    def test_export_refuses_existing_destination(self):
+        destination = self.root / "existing.tar"
+        destination.write_bytes(b"do-not-overwrite")
+        with self.assertRaisesRegex(BuildExecutionError, "must not already exist"):
+            self.builder.export_artifact(IMAGE_ID, str(destination))
+        self.assertEqual(self.runner.calls, [])
 
 
 if __name__ == "__main__":
