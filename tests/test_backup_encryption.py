@@ -1,0 +1,166 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+from control_plane.backup_crypto import (
+    BackupEncryptionError,
+    decrypt_file,
+    encrypt_file,
+)
+from control_plane.storage import (
+    LocalFilesystemVolumeProvider,
+)
+
+
+class BackupCryptoTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.key = b"k" * 32
+        self.source = self.root / "source.tar"
+        self.source.write_bytes((b"AEGIS encrypted backup payload\x00" * 10000))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_streaming_encrypt_decrypt_round_trip_and_key_id(self):
+        encrypted = self.root / "encrypted.aegis"
+        restored = self.root / "restored.tar"
+        encrypt_file(self.source, encrypted, key_id="backup-2026", key=self.key)
+        key_id = decrypt_file(
+            encrypted, restored, keyring={"backup-2026": self.key},
+            max_plaintext_bytes=1024 * 1024,
+        )
+        self.assertEqual(key_id, "backup-2026")
+        self.assertEqual(restored.read_bytes(), self.source.read_bytes())
+        self.assertNotEqual(encrypted.read_bytes(), self.source.read_bytes())
+
+    def test_authentication_failure_removes_partial_plaintext(self):
+        encrypted = self.root / "encrypted.aegis"
+        restored = self.root / "restored.tar"
+        encrypt_file(self.source, encrypted, key_id="key-a", key=self.key)
+        data = bytearray(encrypted.read_bytes())
+        data[-20] ^= 0x01
+        encrypted.write_bytes(data)
+        with self.assertRaisesRegex(BackupEncryptionError, "authentication failed"):
+            decrypt_file(
+                encrypted, restored, keyring={"key-a": self.key},
+                max_plaintext_bytes=1024 * 1024,
+            )
+        self.assertFalse(restored.exists())
+
+    def test_unknown_key_and_size_limit_fail_closed(self):
+        encrypted = self.root / "encrypted.aegis"
+        encrypt_file(self.source, encrypted, key_id="key-a", key=self.key)
+        with self.assertRaisesRegex(BackupEncryptionError, "unavailable"):
+            decrypt_file(
+                encrypted, self.root / "unknown.tar", keyring={"key-b": self.key},
+                max_plaintext_bytes=1024 * 1024,
+            )
+        with self.assertRaisesRegex(BackupEncryptionError, "exceeds"):
+            decrypt_file(
+                encrypted, self.root / "oversize.tar", keyring={"key-a": self.key},
+                max_plaintext_bytes=32,
+            )
+
+    def test_rejects_invalid_key_sizes_and_ids(self):
+        with self.assertRaises(ValueError):
+            encrypt_file(self.source, self.root / "bad1", key_id="bad/id", key=self.key)
+        with self.assertRaises(ValueError):
+            encrypt_file(self.source, self.root / "bad2", key_id="valid", key=b"short")
+
+
+class EncryptedBackupProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.key_a = b"a" * 32
+        self.key_b = b"b" * 32
+        self.provider = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "node-a"),
+            node_id="node-a",
+            backup_keyring={"key-a": self.key_a},
+            active_backup_key_id="key-a",
+        )
+
+    def tearDown(self):
+        self.provider.close()
+        self.temp.cleanup()
+
+    def test_backup_is_encrypted_and_round_trips_to_another_node(self):
+        volume = self.provider.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "records.db").write_bytes(b"secret-volume-state")
+        snapshot = self.provider.create_snapshot("project-a", "database")
+        backup = self.provider.create_backup(snapshot.snapshot_id, "encrypted-1")
+        stored = Path(backup.archive_path).read_bytes()
+        self.assertTrue(stored.startswith(b"AEGIS-VOLUME-BACKUP\\x01"))
+        self.assertEqual(backup.encryption_key_id, "key-a")
+        self.assertNotIn(b"secret-volume-state", stored)
+
+        other = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "node-b"),
+            node_id="node-b",
+            backup_keyring={"key-a": self.key_a},
+            active_backup_key_id="key-a",
+        )
+        try:
+            imported = other.import_backup(
+                backup.archive_path, "imported-1",
+                expected_sha256=backup.sha256, scope="project-a",
+            )
+            self.assertEqual(imported.encryption_key_id, "key-a")
+            restored = other.restore_backup(imported.backup_id, "restored-db")
+            self.assertEqual(
+                (Path(restored.path) / "records.db").read_bytes(),
+                b"secret-volume-state",
+            )
+        finally:
+            other.close()
+
+    def test_encrypted_backup_rejects_missing_or_wrong_key(self):
+        volume = self.provider.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "data").write_text("private")
+        snapshot = self.provider.create_snapshot("project-a", "database")
+        backup = self.provider.create_backup(snapshot.snapshot_id, "encrypted-2")
+        other = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "wrong-key"), node_id="node-c",
+            backup_keyring={"key-a": self.key_b}, active_backup_key_id="key-a",
+        )
+        try:
+            imported = other.import_backup(
+                backup.archive_path, "wrong-key-import",
+                expected_sha256=backup.sha256, scope="project-a",
+            )
+            with self.assertRaises(BackupEncryptionError):
+                other.restore_backup(imported.backup_id, "should-not-exist")
+        finally:
+            other.close()
+
+    def test_encryption_requires_explicit_active_key(self):
+        with self.assertRaisesRegex(ValueError, "active_backup_key_id"):
+            LocalFilesystemVolumeProvider(
+                root_dir=str(self.root / "invalid"), node_id="node-z",
+                backup_keyring={"key-a": self.key_a},
+            )
+
+    def test_plaintext_backup_is_rejected_by_encryption_enabled_importer(self):
+        plain = LocalFilesystemVolumeProvider(
+            root_dir=str(self.root / "plain"), node_id="plain"
+        )
+        try:
+            volume = plain.provision("project-a", "database", 1024 * 1024)
+            (Path(volume.path) / "data").write_text("private")
+            snapshot = plain.create_snapshot("project-a", "database")
+            backup = plain.create_backup(snapshot.snapshot_id, "plain-backup")
+            with self.assertRaises(BackupEncryptionError):
+                self.provider.import_backup(
+                    backup.archive_path, "reject-plain",
+                    expected_sha256=backup.sha256, scope="project-a",
+                )
+        finally:
+            plain.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
