@@ -1,5 +1,6 @@
 import subprocess
 import hashlib
+import os
 from types import SimpleNamespace
 import tempfile
 import unittest
@@ -792,6 +793,39 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         finally:
             repository.close()
             remote_inbox.close()
+
+    def test_startup_removes_only_stale_controller_artifact_export_workspaces(self):
+        workspace = self.root / "artifact-exports"
+        workspace.mkdir()
+        stale = workspace / "aegis-artifact-transfer-stale"
+        fresh = workspace / "aegis-artifact-transfer-fresh"
+        unrelated = workspace / "operator-data"
+        stale.mkdir()
+        fresh.mkdir()
+        unrelated.mkdir()
+        (stale / "artifact.tar").write_bytes(b"abandoned")
+        (fresh / "artifact.tar").write_bytes(b"active")
+        old = NOW.timestamp() - 7200
+        os.utime(stale, (old, old))
+
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            artifact_workspace_dir=str(workspace),
+            artifact_workspace_max_age_seconds=3600,
+        )
+        self.assertEqual(service.artifact_workspace_dir, str(workspace.resolve()))
+        self.assertFalse(stale.exists())
+        self.assertTrue(fresh.exists())
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(
+            service.cleanup_stale_artifact_exports(), ()
+        )
 
     def test_automatic_placement_fails_before_build_when_capacity_is_insufficient(self):
         registry = NodeRegistry()
