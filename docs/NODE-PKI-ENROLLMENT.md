@@ -212,6 +212,10 @@ The two-node recovery test in `tests/test_certificate_renewal_transport.py`
 renews independent nodes through one controller, verifies both revoked serials
 are in the durable CRL, reopens the CA and enrollment database, restarts the
 renewal listener, reconstructs both node agents, and confirms the new
-identities remain active while old credentials are rejected. Full live
-`RemoteNodeAgentRuntime` command, heartbeat, and acknowledgement traffic
-during a multi-node controller restart remains a release gate.
+identities remain active while old credentials are rejected. The full
+runtime path is also covered by
+`tests/test_remote_runtime_lifecycle_integration.py`: the supervised node
+runtime renews its encrypted identity while running, preserves endpoint SANs,
+continues heartbeat and acknowledgement traffic, and recovers command delivery
+and acknowledgements after the controller gateway restarts without restarting
+the node process.
