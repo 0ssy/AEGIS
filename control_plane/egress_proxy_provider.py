@@ -144,9 +144,13 @@ class DockerEgressProxyProvider:
                 )
             networks = (existing.get("NetworkSettings") or {}).get("Networks") or {}
             running = bool((existing.get("State") or {}).get("Running"))
+            if old_labels.get("io.aegis.policy-sha256") != digest:
+                raise EgressProxyProvisionError(
+                    "project egress policy already exists with different rules; "
+                    "stop all project workloads and replace the project proxy explicitly"
+                )
             if (
-                old_labels.get("io.aegis.policy-sha256") == digest
-                and (existing.get("Image") == self.expected_image_id)
+                existing.get("Image") == self.expected_image_id
                 and network_name in networks
                 and running
             ):
