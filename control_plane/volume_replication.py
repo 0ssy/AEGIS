@@ -794,3 +794,45 @@ class VolumeReplicationCoordinator:
                     except Exception:
                         pass
             stop_event.wait(policy.interval_seconds)
+
+
+class QuiescedCheckpointProvider:
+    """Run a storage checkpoint inside an application quiesce/resume window.
+
+    The storage callback must provide a storage-native online snapshot. This
+    adapter only coordinates application consistency; it does not turn the
+    detached-volume filesystem provider into an online snapshot provider.
+    """
+
+    def __init__(self, create_checkpoint, *, quiesce, resume):
+        if any(not callable(item) for item in (create_checkpoint, quiesce, resume)):
+            raise ValueError("checkpoint, quiesce, and resume callbacks are required")
+        self.create_checkpoint = create_checkpoint
+        self.quiesce = quiesce
+        self.resume = resume
+
+    def __call__(self, policy: VolumeReplicationPolicy) -> Mapping[str, Any]:
+        token = self.quiesce(policy)
+        if token is None:
+            raise VolumeReplicationError("application quiesce did not return a release token")
+        checkpoint_error = None
+        result = None
+        try:
+            result = self.create_checkpoint(policy)
+            if not isinstance(result, Mapping):
+                raise VolumeReplicationError("checkpoint provider returned an invalid record")
+        except Exception as exc:
+            checkpoint_error = exc
+        try:
+            self.resume(policy, token)
+        except Exception as resume_error:
+            if checkpoint_error is not None:
+                raise VolumeReplicationError(
+                    f"checkpoint failed ({checkpoint_error}); application resume also failed ({resume_error})"
+                ) from resume_error
+            raise VolumeReplicationError(
+                f"application resume failed; checkpoint was not published: {resume_error}"
+            ) from resume_error
+        if checkpoint_error is not None:
+            raise checkpoint_error
+        return result
