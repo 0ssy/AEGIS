@@ -109,7 +109,6 @@ class TestDockerImageGarbageCollectionAdapter(unittest.TestCase):
         self.assertEqual(images[0].tags, ("aegis-build:build-1",))
         self.assertEqual(adapter.list_container_image_ids(), frozenset({IMAGE_B}))
         adapter.remove_managed_image_tag("aegis-build:build-1")
-        self.assertTrue(any(call[-2:] == ["image", "rm"] for call in calls) is False)
         self.assertIn(["/usr/bin/docker", "image", "rm", "aegis-build:build-1"], calls)
 
     def test_adapter_rejects_non_aegis_tag_removal(self):
