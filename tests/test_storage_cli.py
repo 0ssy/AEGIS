@@ -119,7 +119,7 @@ class StorageCLITests(unittest.TestCase):
         )
         self.assertEqual(status, 0, errors)
         self.assertTrue(json.loads(output)["at_rest_encryption_enforced"])
-        verifier_cls.return_value.verify.assert_called_once()
+        self.assertEqual(verifier_cls.return_value.verify.call_count, 2)
 
     def test_cli_returns_nonzero_for_invalid_storage_request(self):
         status, output, errors = self.run_cli(
