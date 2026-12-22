@@ -37,7 +37,7 @@ class NodeFleetTests(unittest.TestCase):
         self.envelope = SignedHeartbeatEnvelope(
             heartbeat=NodeHeartbeat(
                 node_id="node-a", sent_at=datetime.now(timezone.utc).isoformat(),
-                capabilities=("oci",), health={"runtime": "ok"}, actual_states=(),
+                capabilities=("oci",), health={"runtime": "ok", "resource_usage": {\n                    "cpu_count": 4, "cpu_load_1m": 0.5,\n                    "memory_total_mb": 8192, "memory_available_mb": 4096,\n                    "disk_total_gb": 100.0, "disk_available_gb": 60.0,\n                    "observed_at": datetime.now(timezone.utc).isoformat(),\n                }}, actual_states=(),
             ),
             key_id="key-1", nonce="nonce", message_id="message",
             sequence=1, signature="signature",
@@ -87,6 +87,9 @@ class NodeFleetTests(unittest.TestCase):
         self.assertTrue(result["accepted"])
         self.assertEqual(self.fleet.get("node-a").health, NodeHealth.ONLINE)
         self.assertEqual(self.receiver.calls, 1)
+        usage = self.fleet.get("node-a").metadata["resource_usage"]
+        self.assertEqual(usage["cpu_count"], 4)
+        self.assertEqual(usage["memory_available_mb"], 4096)
 
     def test_revoked_node_cannot_publish_heartbeat(self):
         self._register_and_approve()
