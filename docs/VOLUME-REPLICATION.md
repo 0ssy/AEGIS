@@ -92,3 +92,20 @@ replication, application-consistent online snapshots, shared-storage
 reservations, STONITH/IPMI fencing, or a production destination promotion
 adapter. Do not enable automatic failover until a host-specific fencing
 provider has been validated against split-brain and partition scenarios.
+
+
+## Application quiescence adapter
+
+`QuiescedCheckpointProvider` composes an application quiesce/resume protocol with a storage checkpoint callback. The application adapter must pause writes or flush its own transaction/log state and return an opaque release token. A checkpoint is not returned to the replication coordinator until the resume callback succeeds. If snapshot creation fails, resume is still attempted; if resume fails, the checkpoint is deliberately not published as a recovery point. This prevents the coordinator from treating an uncertain application state as verified.
+
+Example:
+
+```python
+checkpoint_provider = QuiescedCheckpointProvider(
+    storage_native_online_checkpoint,
+    quiesce=database_adapter.quiesce,
+    resume=database_adapter.resume,
+)
+```
+
+The storage callback must itself use an online-capable, crash-consistent storage primitive (for example, an appropriately validated LVM thin snapshot). The built-in local filesystem provider still supports detached-volume snapshots only; wrapping it does not remove that limitation. The application adapter and storage provider must be validated together on the target host, including crash, timeout, and resume-failure injection.
