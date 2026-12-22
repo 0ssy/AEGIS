@@ -259,6 +259,14 @@ class DockerCLIAdapter:
                 raise RuntimeExecutionError("Managed OCI container is missing ownership labels")
             try:
                 generation_value = int(generation)
+                expected_name = self._name(
+                    node_id, workload_id, generation_value, labels.get("io.aegis.scope")
+                )
+                actual_name = str(inspected.get("Name") or "").lstrip("/")
+                if actual_name != expected_name:
+                    raise RuntimeExecutionError(
+                        "Managed OCI container labels do not match its deterministic identity"
+                    )
                 cpu_percent = float(str(stats.get("CPUPerc", "0%")).rstrip("%"))
                 memory_parts = str(stats.get("MemUsage", "")).split("/")
                 if len(memory_parts) != 2:
