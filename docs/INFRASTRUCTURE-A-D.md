@@ -62,6 +62,13 @@ developer workflows are deliberately outside this effort.
   accepted controller identity/epoch, and authenticated heartbeat recovery.
   An expired persisted lease is inspectable for recovery diagnostics but never
   authorizes command execution; a fresh authenticated heartbeat must renew it.
+- Two-node separate-process integration runs two independent remote node
+  processes concurrently. Each imports the signed artifact, executes only its
+  addressed scoped workload, and reports a durable acknowledgement. When one
+  process stops, the peer remains online and continues executing. The stopped
+  node restarts with its durable inbox/fence state, rejects a replay without a
+  second execution, renews to a higher controller epoch, and rejects an old
+  controller-epoch command.
 
 ### Still required
 
@@ -70,12 +77,12 @@ developer workflows are deliberately outside this effort.
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
 - Protected CA backup/restore and explicit CA-key recovery procedures.
-- Expand separate-process coverage to two simultaneously active remote node
-  processes with concurrent heartbeat/acknowledgement traffic, network
-  partition/reconnect, and stale-command delivery. Current tests cover one
-  process restarting and recovering durable command/acknowledgement state,
-  plus two independent remote endpoints and per-node NodeAgent execution
-  within a single test process.
+- Extend failure testing from process loss to a real network partition while
+  the node process remains alive, then verify heartbeat recovery and stale
+  command rejection at the node boundary after reconnect. Current process tests
+  cover two concurrent nodes, peer-offline continuity, process restart,
+  duplicate-command idempotency, controller-epoch renewal, and stale-epoch
+  rejection at the controller gateway.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -251,11 +258,12 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #60 (encrypted project overlay foundation and
-  two-node smoke-test procedure) and PR #61 (node-local persistent volumes,
-  snapshots, backups, portable restore, authenticated API, and storage CLI).
-  PR #60's exact-head CI passed 499 tests; PR #61's exact-head CI passed 544.
-  A–D remain in progress: A still needs process-level reconnect/failure tests,
-  C still needs a live two-node Swarm acceptance run and network policy/ingress
-  work, and D still needs hard quotas, encryption, remote mTLS management,
-  and live Docker validation.
+- 2026-12-22: Merged PR #60 (encrypted project overlay foundation), PR #61
+  (persistent storage foundation), PR #63 (separate-process remote node
+  restart and durable lease recovery), and PR #64 (last-known-good workload
+  generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
+  respectively. A two-independent-process A integration test now passes 547
+  tests on its exact head and is awaiting merge. Remaining gates are real
+  network-partition recovery, live two-node Swarm validation, managed ingress
+  and network policy, hard persistent-volume quotas, encryption, remote mTLS
+  storage management, and live Docker storage validation.
