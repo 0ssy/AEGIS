@@ -77,32 +77,32 @@ class SQLiteControllerFenceStore:
         with self._lock:
             self.connection.execute("BEGIN IMMEDIATE")
             try:
-            row = self.connection.execute(
-                "SELECT * FROM controller_fence WHERE singleton=1"
-            ).fetchone()
-            if row is not None:
-                previous_epoch = int(row["epoch"])
-                if epoch < previous_epoch:
-                    raise PermissionError("stale controller epoch")
-                if epoch == previous_epoch and controller_id != row["controller_id"]:
-                    raise PermissionError("controller identity changed without an epoch increment")
-                if (
-                    epoch == previous_epoch
-                    and until < self._parse(row["lease_until"])
-                ):
-                    raise PermissionError("controller lease renewal regressed")
-            self.connection.execute(
-                """
-                INSERT INTO controller_fence(singleton,controller_id,epoch,lease_until)
-                VALUES(1,?,?,?)
-                ON CONFLICT(singleton) DO UPDATE SET
-                    controller_id=excluded.controller_id,
-                    epoch=excluded.epoch,
-                    lease_until=excluded.lease_until
-                """,
-                (controller_id, epoch, until.isoformat()),
-            )
-            self.connection.execute("COMMIT")
+                row = self.connection.execute(
+                    "SELECT * FROM controller_fence WHERE singleton=1"
+                ).fetchone()
+                if row is not None:
+                    previous_epoch = int(row["epoch"])
+                    if epoch < previous_epoch:
+                        raise PermissionError("stale controller epoch")
+                    if epoch == previous_epoch and controller_id != row["controller_id"]:
+                        raise PermissionError("controller identity changed without an epoch increment")
+                    if (
+                        epoch == previous_epoch
+                        and until < self._parse(row["lease_until"])
+                    ):
+                        raise PermissionError("controller lease renewal regressed")
+                self.connection.execute(
+                    """
+                    INSERT INTO controller_fence(singleton,controller_id,epoch,lease_until)
+                    VALUES(1,?,?,?)
+                    ON CONFLICT(singleton) DO UPDATE SET
+                        controller_id=excluded.controller_id,
+                        epoch=excluded.epoch,
+                        lease_until=excluded.lease_until
+                    """,
+                    (controller_id, epoch, until.isoformat()),
+                )
+                self.connection.execute("COMMIT")
             except Exception:
                 self.connection.execute("ROLLBACK")
                 raise
