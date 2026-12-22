@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from control_plane.image_gc import ImageGarbageCollector, ManagedImage
-from control_plane.node_agent import DockerCLIAdapter
+from control_plane.node_agent import DockerCLIAdapter, RuntimeExecutionError
 
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -25,8 +25,8 @@ class FakeImageRuntime:
     def list_container_image_ids(self):
         return self.in_use
 
-    def remove_managed_image_tag(self, tag):
-        self.removed.append(tag)
+    def remove_managed_image_tag(self, tag, *, expected_image_id):
+        self.removed.append((tag, expected_image_id))
 
 
 class TestImageGarbageCollector(unittest.TestCase):
@@ -50,7 +50,7 @@ class TestImageGarbageCollector(unittest.TestCase):
         self.assertEqual(result.in_use_images, 1)
         self.assertEqual(result.eligible_tags, ("aegis-build:old-c",))
         self.assertEqual(result.removed_tags, ("aegis-build:old-c",))
-        self.assertEqual(runtime.removed, ["aegis-build:old-c"])
+        self.assertEqual(runtime.removed, [("aegis-build:old-c", IMAGE_C)])
 
     def test_dry_run_reports_candidates_without_mutating_runtime(self):
         runtime = FakeImageRuntime((
@@ -60,6 +60,22 @@ class TestImageGarbageCollector(unittest.TestCase):
             runtime, protected_image_ids=lambda: (), clock=lambda: NOW
         )
         result = collector.run_once(dry_run=True)
+        self.assertEqual(result.eligible_tags, ("aegis-build:old",))
+        self.assertEqual(result.removed_tags, ())
+        self.assertEqual(runtime.removed, [])
+
+    def test_collector_rechecks_state_before_each_image_tag_removal(self):
+        runtime = FakeImageRuntime((
+            ManagedImage(IMAGE_A, NOW - timedelta(days=60), ("aegis-build:old",)),
+        ))
+        calls = {"count": 0}
+        def protected():
+            calls["count"] += 1
+            return () if calls["count"] == 1 else (IMAGE_A,)
+        collector = ImageGarbageCollector(
+            runtime, protected_image_ids=protected, clock=lambda: NOW
+        )
+        result = collector.run_once()
         self.assertEqual(result.eligible_tags, ("aegis-build:old",))
         self.assertEqual(result.removed_tags, ())
         self.assertEqual(runtime.removed, [])
@@ -108,8 +124,24 @@ class TestDockerImageGarbageCollectionAdapter(unittest.TestCase):
         self.assertEqual(images[0].image_id, IMAGE_A)
         self.assertEqual(images[0].tags, ("aegis-build:build-1",))
         self.assertEqual(adapter.list_container_image_ids(), frozenset({IMAGE_B}))
-        adapter.remove_managed_image_tag("aegis-build:build-1")
+        adapter.remove_managed_image_tag("aegis-build:build-1", expected_image_id=IMAGE_A)
         self.assertIn(["/usr/bin/docker", "image", "rm", "aegis-build:build-1"], calls)
+
+    def test_adapter_refuses_tag_retargeted_to_a_different_image(self):
+        calls = []
+        def runner(command, **kwargs):
+            calls.append(command)
+            if command[1:3] == ["image", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, json.dumps([{
+                    "Id": IMAGE_B,
+                }]), "")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        adapter = DockerCLIAdapter(executable="/usr/bin/docker", runner=runner)
+        with self.assertRaisesRegex(RuntimeExecutionError, "changed after"):
+            adapter.remove_managed_image_tag(
+                "aegis-build:build-1", expected_image_id=IMAGE_A
+            )
+        self.assertFalse(any(command[1:3] == ["image", "rm"] for command in calls))
 
     def test_adapter_rejects_non_aegis_tag_removal(self):
         adapter = DockerCLIAdapter(
