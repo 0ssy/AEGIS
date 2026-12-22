@@ -9,12 +9,14 @@ from cryptography.hazmat.primitives import serialization
 
 from control_plane.artifact_transfer import NodeArtifactReceiver
 from control_plane.agent_commands import (
+    AcknowledgementStatus,
     AgentCommand,
     AgentCommandInbox,
     AgentOperation,
 )
 from control_plane.fleet import NodeFleet
 from control_plane.node_store import NodeStateStore
+from control_plane.node_agent import NodeAgent
 from control_plane.nodes import NodeCapabilities
 from control_plane.pki import NodeCertificateAuthority, generate_identity_csr
 from control_plane.remote_agent_transport import (
