@@ -588,6 +588,16 @@ class LocalFilesystemVolumeProvider:
         self._assert_within(path, self.snapshots_dir)
         return row
 
+    def _verify_snapshot_archive(self, snapshot: SnapshotRecord) -> Path:
+        path = Path(snapshot.archive_path)
+        if path.is_symlink() or not path.is_file():
+            raise SnapshotIntegrityError("snapshot archive is missing or unsafe")
+        self._assert_within(path, self.snapshots_dir)
+        size, digest = self._digest_file(path)
+        if size != snapshot.size_bytes or digest != snapshot.sha256:
+            raise SnapshotIntegrityError("snapshot archive checksum does not match metadata")
+        return path
+
     def create_snapshot(self, scope: str, volume_id: str, snapshot_id: Optional[str] = None) -> SnapshotRecord:
         scope = self._scope(scope)
         volume_id = self._component(volume_id, "volume_id")
@@ -966,7 +976,7 @@ class LocalFilesystemVolumeProvider:
         self, snapshot_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
     ) -> VolumeRecord:
         record = self.get_snapshot(snapshot_id)
-        archive = Path(record.archive_path)
+        archive = self._verify_snapshot_archive(record)
         if record.encryption_key_id is None:
             if self.backup_keyring is not None:
                 raise BackupEncryptionError(
@@ -1000,7 +1010,7 @@ class LocalFilesystemVolumeProvider:
     def create_backup(self, snapshot_id: str, backup_id: Optional[str] = None) -> BackupRecord:
         backup_id = self._component(backup_id or uuid.uuid4().hex, "backup_id")
         snapshot = self.get_snapshot(snapshot_id)
-        source = Path(snapshot.archive_path)
+        source = self._verify_snapshot_archive(snapshot)
         plaintext_snapshot = None
         if snapshot.encryption_key_id is not None:
             if self.backup_keyring is None:
@@ -1407,8 +1417,8 @@ class LocalFilesystemVolumeProvider:
             self._ensure_open()
             self.backup_keyring.update(updated)
             rows = self.connection.execute(
-                "SELECT snapshot_id,archive_path,encryption_key_id FROM snapshots "
-                "ORDER BY created_at,snapshot_id"
+                "SELECT snapshot_id,archive_path,encryption_key_id,size_bytes,sha256 "
+                "FROM snapshots ORDER BY created_at,snapshot_id"
             ).fetchall()
             rotated = 0
             for row in rows:
@@ -1419,6 +1429,14 @@ class LocalFilesystemVolumeProvider:
                         f"snapshot file is missing or unsafe: {snapshot_id}"
                     )
                 self._assert_within(source, self.snapshots_dir)
+                source_size, source_digest = self._digest_file(source)
+                if (
+                    source_size != int(row["size_bytes"])
+                    or source_digest != row["sha256"]
+                ):
+                    raise SnapshotIntegrityError(
+                        f"snapshot checksum mismatch before key rotation: {snapshot_id}"
+                    )
                 fd, plaintext_name = tempfile.mkstemp(
                     prefix=".rotate-snapshot-plain-", suffix=".tar", dir=self.imports_dir
                 )
