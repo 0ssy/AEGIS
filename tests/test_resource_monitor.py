@@ -79,6 +79,45 @@ class HostResourceMonitorTests(unittest.TestCase):
         self.assertIsNone(sample["workloads"])
         self.assertEqual(errors, [("container-resource-usage", "docker daemon unavailable")])
 
+    def test_uses_actual_docker_storage_root_for_disk_admission(self):
+        class Runtime:
+            def storage_root(self):
+                return "/var/lib/docker"
+            def resource_usage(self):
+                return []
+        monitor = Mock()
+        monitor.sample.return_value = {
+            "cpu_count": 4, "disk_total_gb": 10.0, "disk_available_gb": 8.0
+        }
+        with patch(
+            "control_plane.resource_monitor.shutil.disk_usage",
+            return_value=SimpleNamespace(total=200 * 1024**3, free=50 * 1024**3),
+        ) as disk_usage_mock:
+            sample = collect_resource_usage(monitor, Runtime())
+        disk_usage_mock.assert_called_once_with("/var/lib/docker")
+        self.assertEqual(sample["disk_total_gb"], 200.0)
+        self.assertEqual(sample["disk_available_gb"], 50.0)
+        self.assertEqual(sample["workloads"], [])
+
+    def test_unknown_docker_storage_capacity_fails_closed(self):
+        class Runtime:
+            def storage_root(self):
+                raise RuntimeError("docker info unavailable")
+            def resource_usage(self):
+                return []
+        monitor = Mock()
+        monitor.sample.return_value = {
+            "cpu_count": 4, "disk_total_gb": 10.0, "disk_available_gb": 8.0
+        }
+        errors = []
+        sample = collect_resource_usage(
+            monitor, Runtime(),
+            on_error=lambda component, exc: errors.append((component, str(exc))),
+        )
+        self.assertIsNone(sample["disk_total_gb"])
+        self.assertEqual(sample["disk_available_gb"], 0.0)
+        self.assertEqual(errors, [("container-storage-capacity", "docker info unavailable")])
+
     def test_monitor_rejects_naive_clock(self):
         monitor = HostResourceMonitor(clock=lambda: datetime(2026, 12, 22))
         with self.assertRaisesRegex(ValueError, "timezone-aware"):
