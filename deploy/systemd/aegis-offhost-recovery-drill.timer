@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly off-host AEGIS paired-recovery restore drill
+
+[Timer]
+OnCalendar=monthly
+Persistent=true
+RandomizedDelaySec=30m
+Unit=aegis-offhost-recovery-drill.service
+
+[Install]
+WantedBy=timers.target
