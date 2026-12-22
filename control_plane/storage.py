@@ -97,6 +97,7 @@ class LocalFilesystemVolumeProvider:
         node_id: str,
         database_path: Optional[str] = None,
         max_snapshots_per_volume: int = 20,
+        max_backups_per_volume: int = 100,
         clock=lambda: datetime.now(timezone.utc),
     ):
         if not isinstance(root_dir, str) or not root_dir.strip():
@@ -109,6 +110,12 @@ class LocalFilesystemVolumeProvider:
             or max_snapshots_per_volume < 1
         ):
             raise ValueError("max_snapshots_per_volume must be a positive integer")
+        if (
+            not isinstance(max_backups_per_volume, int)
+            or isinstance(max_backups_per_volume, bool)
+            or max_backups_per_volume < 1
+        ):
+            raise ValueError("max_backups_per_volume must be a positive integer")
         if not callable(clock):
             raise ValueError("clock must be callable")
         requested_root = Path(root_dir).expanduser().absolute()
@@ -141,6 +148,7 @@ class LocalFilesystemVolumeProvider:
         db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.database_path = str(db_path)
         self.max_snapshots_per_volume = max_snapshots_per_volume
+        self.max_backups_per_volume = max_backups_per_volume
         self.clock = clock
         self._lock = threading.RLock()
         self._closed = False
@@ -268,7 +276,7 @@ class LocalFilesystemVolumeProvider:
             not isinstance(capacity_bytes, int) or isinstance(capacity_bytes, bool)
             or capacity_bytes < 1 or capacity_bytes > self.MAX_ARCHIVE_BYTES
         ):
-            raise ValueError("capacity_bytes must be between 1 byte and 1 PiB")
+            raise ValueError("capacity_bytes must be between 1 byte and 1 TiB")
         with self._lock:
             self._ensure_open()
             existing = self.connection.execute(
@@ -571,6 +579,8 @@ class LocalFilesystemVolumeProvider:
         }
         if (
             not isinstance(manifest, dict) or set(manifest) != required
+            or not isinstance(manifest.get("format_version"), int)
+            or isinstance(manifest.get("format_version"), bool)
             or manifest.get("format_version") != self.FORMAT_VERSION
             or not isinstance(manifest.get("scope"), str)
             or not isinstance(manifest.get("volume_id"), str)
@@ -580,6 +590,7 @@ class LocalFilesystemVolumeProvider:
             or not isinstance(manifest.get("used_bytes"), int)
             or isinstance(manifest.get("used_bytes"), bool)
             or manifest["capacity_bytes"] < 1
+            or manifest["capacity_bytes"] > self.MAX_ARCHIVE_BYTES
             or manifest["used_bytes"] < 0
             or manifest["used_bytes"] > manifest["capacity_bytes"]
         ):
@@ -629,6 +640,9 @@ class LocalFilesystemVolumeProvider:
                 raise StorageCapacityError("insufficient unreserved filesystem capacity for restore")
             target = self._volume_path(scope, new_volume_id)
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if target.parent.is_symlink():
+                raise StorageError("restore target parent is unsafe")
+            self._assert_within(target.parent, self.volumes_dir)
             if target.exists() or target.is_symlink():
                 raise VolumeConflictError("restore target path already exists")
             stage = Path(tempfile.mkdtemp(prefix=".restore-", dir=target.parent))
@@ -750,6 +764,7 @@ class LocalFilesystemVolumeProvider:
                 Path(temporary).unlink(missing_ok=True)
                 final_path.unlink(missing_ok=True)
                 raise
+            self.prune_backups(snapshot.scope, snapshot.volume_id, keep_last=self.max_backups_per_volume)
             return self.get_backup(backup_id)
 
     def get_backup(self, backup_id: str) -> BackupRecord:
@@ -786,6 +801,8 @@ class LocalFilesystemVolumeProvider:
         source = Path(source_path).expanduser().absolute()
         if source.is_symlink() or not source.is_file():
             raise SnapshotIntegrityError("import source must be a regular non-symlink file")
+        if source.stat().st_size > self.MAX_ARCHIVE_BYTES:
+            raise SnapshotIntegrityError("imported backup exceeds the maximum archive size")
         size, digest = self._digest_file(source)
         if digest != expected_sha256:
             raise SnapshotIntegrityError("imported backup SHA-256 integrity check failed")
@@ -824,6 +841,7 @@ class LocalFilesystemVolumeProvider:
                 Path(temporary).unlink(missing_ok=True)
                 final_path.unlink(missing_ok=True)
                 raise
+            self.prune_backups(scope, manifest["volume_id"], keep_last=self.max_backups_per_volume)
             return self.get_backup(backup_id)
 
     def restore_backup(
@@ -834,6 +852,32 @@ class LocalFilesystemVolumeProvider:
             Path(backup.archive_path), backup.sha256, backup.scope,
             new_volume_id, capacity_bytes,
         )
+
+    def prune_backups(self, scope: str, volume_id: str, *, keep_last: int) -> int:
+        scope = self._scope(scope)
+        volume_id = self._component(volume_id, "volume_id")
+        if not isinstance(keep_last, int) or isinstance(keep_last, bool) or keep_last < 1:
+            raise ValueError("keep_last must be a positive integer")
+        with self._lock:
+            rows = self.connection.execute(
+                """
+                SELECT backup_id,archive_path FROM backups
+                WHERE scope=? AND volume_id=? ORDER BY created_at DESC,backup_id DESC
+                """,
+                (scope, volume_id),
+            ).fetchall()
+            removed = 0
+            for row in rows[keep_last:]:
+                path = Path(row["archive_path"])
+                if path.is_symlink():
+                    raise SnapshotIntegrityError("refusing to prune a symlinked backup")
+                self._assert_within(path, self.backups_dir)
+                path.unlink(missing_ok=True)
+                self.connection.execute(
+                    "DELETE FROM backups WHERE backup_id=?", (row["backup_id"],)
+                )
+                removed += 1
+            return removed
 
     def delete_backup(self, backup_id: str) -> bool:
         backup_id = self._component(backup_id, "backup_id")
