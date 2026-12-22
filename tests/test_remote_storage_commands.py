@@ -5,8 +5,7 @@ import unittest
 from control_plane.agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
 )
-from control_plane.fleet import NodeTrustState
-from control_plane.nodes import NodeHealth
+from control_plane.nodes import NodeHealth, NodeTrustState
 from control_plane.node_agent import NodeAgent
 from control_plane.remote_gateway import RemoteTransportGateway
 
@@ -85,7 +84,7 @@ class RemoteStorageCommandTests(unittest.TestCase):
         self.assertEqual(result[0].status, AcknowledgementStatus.SUCCEEDED)
         self.assertEqual(self.provider.provisioned, [("project-a", "database", 8192)])
         row = self.inbox.get(accepted.command_id)
-        self.assertNotIn("/private/node/path", row["acknowledgement_detail"])
+        self.assertNotIn("/private/node/path", row["ack_detail"])
         self.assertIn('"quota_enforced":true', row["acknowledgement_detail"])
 
     def test_storage_commands_do_not_poison_workload_generation_fences(self):
