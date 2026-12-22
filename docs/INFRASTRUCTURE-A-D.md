@@ -169,11 +169,11 @@ not overcommit nodes under concurrent deployment requests.
   storage, and runtime-specific constraints as well as CPU and memory.
 - Per-container counters are observable but not yet integrated into predictive
   placement, throttling or automated scaling.
-- Per-container disk accounting, hard persistent-volume quota enforcement,
+- Per-container disk accounting, hard ephemeral writable-layer quotas,
   bounded cleanup of abandoned build/artifact data, and storage-provider
-  failover. The D provider implements node-local capacity admission
-  reservations, but these are not kernel-enforced write quotas. Ephemeral
-  writable-layer quotas do not apply to persistent volumes.
+  failover. Persistent-volume hard block and inode quotas are now available
+  through the opt-in XFS project-quota backend (PR #93); non-XFS enforcement
+  and live host acceptance remain D release gates.
 - Traffic switching, operator-visible rollout history, post-promotion health
   rollback, cross-node rollout coordination, and volume-aware zero-downtime
   replacement. The node-side same-node health gate now preserves the previous
@@ -251,9 +251,12 @@ The node-local persistent-storage foundation is now part of `main`:
 - A private local-filesystem provider with durable SQLite metadata, capacity
   admission reservations, safe path handling, and deletion protection.
 - An optional XFS project-quota backend applies and verifies kernel-enforced
-  hard block limits per volume. It requires an XFS mount with prjquota/pquota
-  and fails closed on unsupported filesystems or missing mount options. The
-  volume record exposes whether kernel quota enforcement is active.
+  hard block and inode-count limits per volume (PR #93). It requires an XFS
+  mount with prjquota/pquota and fails closed on unsupported filesystems or
+  missing mount options. Optional `inode_limit` is persisted and exposed as
+  `inode_quota_enforced`; the local volume API and remote node command carry
+  the requested inode quota. Admission-only providers reject inode-limit
+  requests instead of pretending to enforce them.
 - Docker bind-mount integration through provider-resolved paths only; workload
   requests cannot supply host paths.
 - Authenticated loopback API for volume create/list/inspect/delete, snapshots,
@@ -286,9 +289,12 @@ The node-local persistent-storage foundation is now part of `main`:
 
 ### Still required
 
-- Hard quotas on non-XFS filesystems, inode-count quotas, and live acceptance
-  on a participating XFS host. The XFS backend enforces hard block limits only
-  when explicitly configured; the default provider remains admission-only.
+- Hard quotas on non-XFS filesystems and live acceptance on a participating
+  XFS host. CI exercises quota command contracts and provider rollback, but
+  the live script `scripts/verify_xfs_project_quotas.sh` must still be run as
+  root on an actual XFS/prjquota host to prove both block and inode writes fail
+  with EDQUOT. The default provider remains admission-only unless explicitly
+  configured with the XFS backend.
 - Live acceptance of the host-encryption gate on a participating LUKS host,
   including boot-time unlock, reboot recovery, and workload I/O while the
   encrypted mapper is mounted. PR #75 adds fail-closed
@@ -333,7 +339,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; exact-head CI passed 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
