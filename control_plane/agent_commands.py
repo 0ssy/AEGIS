@@ -770,7 +770,7 @@ class AgentCommandInbox:
                 if not isinstance(volume_mounts, list) or len(volume_mounts) > 16:
                     raise ValueError("config.volumes must be a list of at most 16 volume mounts")
                 mount_paths = []
-        volume_ids = set()
+                volume_ids = set()
                 for mount in volume_mounts:
                     if (
                         not isinstance(mount, Mapping)
