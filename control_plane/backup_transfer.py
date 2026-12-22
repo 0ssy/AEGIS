@@ -32,6 +32,8 @@ class BackupExportRequest:
     nonce: str
     message_id: str
     sequence: int
+    issued_at: str
+    deadline: str
     signature: str
 
 
@@ -62,6 +64,8 @@ class BackupExportSigner:
             "nonce": request.nonce,
             "message_id": request.message_id,
             "sequence": request.sequence,
+            "issued_at": request.issued_at,
+            "deadline": request.deadline,
         }, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
     @staticmethod
@@ -86,11 +90,14 @@ class BackupExportSigner:
         self, *, node_id: str, backup_id: str, scope: str,
         credential: AgentCredential, sequence: int,
     ) -> BackupExportRequest:
+        issued_at = datetime.now(timezone.utc)
         request = BackupExportRequest(
             node_id=node_id, controller_id=credential.node_id,
             backup_id=backup_id, scope=scope, key_id=credential.key_id,
             nonce=secrets.token_urlsafe(24), message_id=secrets.token_urlsafe(24),
-            sequence=sequence, signature="",
+            sequence=sequence, issued_at=issued_at.isoformat(),
+            deadline=(issued_at + __import__("datetime").timedelta(seconds=30)).isoformat(),
+            signature="",
         )
         signature = hmac.new(
             credential.secret, self._request_body(request), hashlib.sha256
@@ -98,7 +105,7 @@ class BackupExportSigner:
         return BackupExportRequest(
             request.node_id, request.controller_id, request.backup_id,
             request.scope, request.key_id, request.nonce, request.message_id,
-            request.sequence, signature,
+            request.sequence, request.issued_at, request.deadline, signature,
         )
 
     def verify_request(
@@ -206,6 +213,8 @@ class NodeBackupHTTPClient:
             "X-AEGIS-Nonce": request.nonce,
             "X-AEGIS-Message-ID": request.message_id,
             "X-AEGIS-Sequence": str(request.sequence),
+            "X-AEGIS-Issued-At": request.issued_at,
+            "X-AEGIS-Deadline": request.deadline,
             "X-AEGIS-Signature": request.signature,
         }
         connection = http.client.HTTPSConnection(
