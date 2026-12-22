@@ -1,4 +1,5 @@
 import subprocess
+import hashlib
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -346,6 +347,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                     "artifact_id": artifact_id,
                     "archive_path": destination,
                     "size_bytes": len(b"verified-oci-archive"),
+                    "archive_sha256": hashlib.sha256(b"verified-oci-archive").hexdigest(),
                 }
                 exports.append(result)
                 return result
@@ -389,6 +391,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                     "artifact_id": artifact_id,
                     "archive_path": destination,
                     "size_bytes": 7,
+                    "archive_sha256": hashlib.sha256(b"archive").hexdigest(),
                 }
 
             def fail_distribution(node_id, artifact_id, archive_path):
