@@ -46,6 +46,7 @@ class ZFSBlockReplicationProvider:
         ssh_executable: str = "ssh",
         port: int = 22,
         timeout_seconds: float = 1800.0,
+        retention_count: int = 8,
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -61,6 +62,8 @@ class ZFSBlockReplicationProvider:
             raise ValueError("SSH port must be between 1 and 65535")
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        if not isinstance(retention_count, int) or isinstance(retention_count, bool) or retention_count < 2:
+            raise ValueError("retention_count must be at least two snapshots")
         if not callable(runner) or not callable(clock) or not callable(destination_mountpoint):
             raise ValueError("runner, clock, and destination_mountpoint must be callable")
         self.source_node_id = source_node_id
@@ -81,6 +84,7 @@ class ZFSBlockReplicationProvider:
         self.ssh_executable = ssh_executable
         self.port = port
         self.timeout_seconds = float(timeout_seconds)
+        self.retention_count = retention_count
         self.runner = runner
         self.clock = clock
 
@@ -325,6 +329,54 @@ class ZFSBlockReplicationProvider:
             "zfs get -H -o value readonly " + shlex.quote(remote_dataset)
         )
         return guid == checkpoint.get("snapshot_guid") and readonly == "on"
+
+    def _remote_snapshot_names(self, dataset: str) -> tuple[str, ...]:
+        try:
+            output = self._remote(
+                "zfs list -H -t snapshot -o name -s creation -r "
+                + shlex.quote(dataset)
+            )
+        except VolumeReplicationError as exc:
+            if "does not exist" in str(exc).lower() or "no datasets available" in str(exc).lower():
+                return ()
+            raise
+        prefix = dataset + "@"
+        return tuple(
+            line.strip().split("@", 1)[1]
+            for line in output.splitlines()
+            if line.strip().startswith(prefix)
+            and _SNAPSHOT.fullmatch(line.strip().split("@", 1)[-1])
+        )
+
+    def prune(self, policy: VolumeReplicationPolicy) -> tuple[str, ...]:
+        """Retain a bounded snapshot window while preserving the last common base."""
+        local_dataset = self._dataset(self.local_dataset_root, policy)
+        remote_dataset = self._dataset(self.remote_dataset_root, policy)
+        local_output = self._local([
+            "list", "-H", "-t", "snapshot", "-o", "name",
+            "-s", "creation", "-r", local_dataset,
+        ])
+        local_prefix = local_dataset + "@"
+        local_names = [
+            line.strip().split("@", 1)[1]
+            for line in local_output.splitlines()
+            if line.strip().startswith(local_prefix)
+            and _SNAPSHOT.fullmatch(line.strip().split("@", 1)[-1])
+        ]
+        remote_names = list(self._remote_snapshot_names(remote_dataset))
+        common_base = remote_names[-1] if remote_names else None
+        keep_local = set(local_names[-self.retention_count:])
+        if common_base is not None:
+            keep_local.add(common_base)
+        removed = []
+        for name in local_names:
+            if name not in keep_local:
+                self._local(["destroy", f"{local_dataset}@{name}"])
+                removed.append(f"local:{name}")
+        for name in remote_names[:-self.retention_count]:
+            self._remote("zfs destroy " + shlex.quote(f"{remote_dataset}@{name}"))
+            removed.append(f"remote:{name}")
+        return tuple(removed)
 
     def promote_replica(
         self, policy: VolumeReplicationPolicy, checkpoint: Any, proof: FencingProof
