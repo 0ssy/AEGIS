@@ -483,3 +483,6 @@ Docker-daemon acceptance remains a separate operator validation.
 
 
 - 2026-12-22: Added automated monthly off-host paired-recovery restore drills. The runner discovers the newest remote recovery set, verifies remote and downloaded SHA-256 digests over strict-host-key SSH/SFTP, runs isolated restore checks, and atomically records a secret-free report. Real destination connectivity remains an operator acceptance check.
+
+
+- 2026-12-22: Added restart acceptance for durable controller fencing and desired-state-backed placement reservation recovery. The tests reopen SQLite state as a new process would and verify expired controller leases advance the fencing epoch while persisted workload placement continues to reserve node capacity.
