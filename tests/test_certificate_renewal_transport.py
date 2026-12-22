@@ -249,10 +249,12 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
 
         new_pairs = {}
         for node_id in node_ids:
+            previous_context = self.server.server.tls_context
             self.assertEqual(
                 agents[node_id].renew_if_due(), RenewalAgentStatus.RENEWED
             )
             self.assertEqual(self.authority.crl_reload_errors, ())
+            self.assertIsNot(self.server.server.tls_context, previous_context)
             self.assertEqual(rotated.count(node_id), 1)
             old_cert_path, old_key_path, old_cert_pem = old_pairs[node_id]
             new_cert_path = agents[node_id].certificate_path
@@ -263,11 +265,14 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
             self.assertFalse(
                 self.authority.verify_identity(old_cert_pem, "node", node_id)
             )
+            old_serial = x509.load_pem_x509_certificate(old_cert_pem).serial_number
+            crl = x509.load_pem_x509_crl(self.authority.crl_pem)
+            self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(old_serial))
             self.assertTrue(
                 self.authority.verify_identity(new_cert_pem, "node", node_id)
             )
             passphrase = (node_id + "-private-key-passphrase").encode()
-            with self.assertRaises((ssl.SSLError, OSError)):
+            with self.assertRaises((ssl.SSLError, OSError), msg=f"{node_id} old certificate must be rejected"):
                 tls_handshake(old_cert_path, old_key_path, passphrase)
             self.assertTrue(tls_handshake(new_cert_path, new_key_path, passphrase))
             self.assertFalse((identity_dirs[node_id] / "reload-required").exists())
