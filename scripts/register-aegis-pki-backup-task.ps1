@@ -7,6 +7,11 @@ param(
     [Parameter(Mandatory = $true)][string]$CaPassphraseFile,
     [Parameter(Mandatory = $true)][string]$BackupPassphraseFile,
     [string]$EnrollmentDatabasePath,
+    [string]$NodeRegistryPath,
+    [string]$DesiredStateDatabasePath,
+    [string]$SchedulerDatabasePath,
+    [string]$ControllerServiceName = "AEGIS",
+    [int]$LeaseWaitTimeoutSeconds = 300,
     [string]$TaskName = "AEGIS-PKI-Backup",
     [string]$DailyAt = "02:15",
     [int]$RetentionCount = 30,
@@ -58,14 +63,45 @@ foreach ($secretPath in @($CaPassphraseFile, $BackupPassphraseFile)) {
 & icacls $BackupDirectory /inheritance:r /grant:r "$($taskIdentity):(OI)(CI)(M)" "SYSTEM:(OI)(CI)(F)" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on backup directory." }
 
-$arguments = @(
-    "-m", "control_plane.pki_backup_cli", "backup-once",
-    "--pki-dir", $PkiDirectory,
-    "--backup-dir", $BackupDirectory,
-    "--ca-passphrase-file", $CaPassphraseFile,
-    "--backup-passphrase-file", $BackupPassphraseFile,
-    "--retention-count", "$RetentionCount"
-)
+$controllerPaths = @($NodeRegistryPath, $DesiredStateDatabasePath, $SchedulerDatabasePath)
+$pairedBackupRequested = [bool]($controllerPaths | Where-Object { $_ })
+if ($pairedBackupRequested) {
+    if ($controllerPaths | Where-Object { -not $_ }) {
+        throw "Paired recovery requires node registry, desired-state database, and scheduler database paths together."
+    }
+    foreach ($storePath in $controllerPaths) {
+        if (-not (Test-Path -LiteralPath $storePath -PathType Leaf)) {
+            throw "Controller state store must be an existing file: $storePath"
+        }
+        & icacls $storePath /grant "$($taskIdentity):(M)" "SYSTEM:(F)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not grant scheduled task access to controller state store: $storePath" }
+        $storeDirectory = Split-Path -Parent $storePath
+        & icacls $storeDirectory /grant "$($taskIdentity):(OI)(CI)(M)" "SYSTEM:(OI)(CI)(F)" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Could not grant scheduled task access to controller state directory: $storeDirectory" }
+    }
+    $arguments = @(
+        (Join-Path $RepoRoot "scripts\\run_paired_backup.py"),
+        "--controller-service", $ControllerServiceName,
+        "--pki-dir", $PkiDirectory,
+        "--backup-dir", $BackupDirectory,
+        "--ca-passphrase-file", $CaPassphraseFile,
+        "--backup-passphrase-file", $BackupPassphraseFile,
+        "--node-registry", $NodeRegistryPath,
+        "--desired-state-db", $DesiredStateDatabasePath,
+        "--scheduler-db", $SchedulerDatabasePath,
+        "--lease-wait-timeout", "$LeaseWaitTimeoutSeconds",
+        "--retention-count", "$RetentionCount"
+    )
+} else {
+    $arguments = @(
+        "-m", "control_plane.pki_backup_cli", "backup-once",
+        "--pki-dir", $PkiDirectory,
+        "--backup-dir", $BackupDirectory,
+        "--ca-passphrase-file", $CaPassphraseFile,
+        "--backup-passphrase-file", $BackupPassphraseFile,
+        "--retention-count", "$RetentionCount"
+    )
+}
 if ($EnrollmentDatabasePath) {
     $arguments += @("--enrollment-db", $EnrollmentDatabasePath)
 }
