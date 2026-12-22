@@ -87,7 +87,7 @@ class DockerSwarmOverlayNetworkProvider:
             or network.get("Attachable") is not True
             or labels.get("io.aegis.managed") != "true"
             or labels.get("io.aegis.scope") != scope
-            or str(options.get("encrypted", "")).lower() != "true"
+            or "encrypted" not in options
         ):
             raise OverlayNetworkError(
                 "Existing project network does not satisfy AEGIS overlay isolation policy"
@@ -107,7 +107,7 @@ class DockerSwarmOverlayNetworkProvider:
                 "--driver", "overlay",
                 "--attachable",
                 "--internal",
-                "--opt", "encrypted=true",
+                "--opt", "encrypted",
                 "--label", "io.aegis.managed=true",
                 "--label", f"io.aegis.scope={scope}",
                 name,
