@@ -46,7 +46,10 @@ class LinuxLUKSEncryptionVerifier:
     def verify(self, path: str | Path) -> bool:
         if not sys.platform.startswith("linux"):
             raise VolumeEncryptionError("LUKS storage verification is supported only on Linux")
-        target = Path(path).resolve(strict=True)
+        try:
+            target = Path(path).resolve(strict=True)
+        except OSError as exc:
+            raise VolumeEncryptionError("storage root must exist and be accessible") from exc
         try:
             mounted = self.runner(
                 [
