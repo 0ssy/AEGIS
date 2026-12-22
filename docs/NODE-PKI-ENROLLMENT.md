@@ -155,3 +155,48 @@ consumption, certificate issuance, rotation, and CRL generation.
   revocation consensus are not included.
 - Operators must separately approve nodes in NodeFleet. A valid certificate
   alone does not make a node trusted for scheduling or execution.
+
+## mTLS certificate renewal transport
+
+The controller can supervise a separate `NodeCertificateRenewalHTTPServer`
+when `RemoteTransportGateway` receives an `enrollment_service`. It binds to
+`0.0.0.0:9447` by default because remote nodes must reach it; restrict this
+listener to the private management network with host firewall rules. It
+requires a client certificate issued by the configured AEGIS CA and checks
+the live revocation database during the request.
+
+A node uses `NodeCertificateRenewalHTTPClient` with its currently installed
+client certificate and private key to submit a new locally generated CSR to
+`POST /v1/renewals/<node_id>`. The request body contains only the CSR. The
+server obtains the old certificate from the TLS handshake, verifies that it
+belongs to the requested node and is still valid, issues the replacement,
+then revokes the old serial. A caller cannot substitute another certificate
+through a JSON field.
+
+Example:
+
+```python
+from control_plane.certificate_renewal_transport import (
+    NodeCertificateRenewalHTTPClient,
+)
+
+client = NodeCertificateRenewalHTTPClient(
+    "https://control-plane.internal:9447",
+    server_ca="/etc/aegis/pki/ca-cert.pem",
+    client_cert="/var/lib/aegis/pki/node-cert.pem",
+    client_key="/var/lib/aegis/pki/node-key.pem",
+    client_key_password=node_key_passphrase,
+)
+result = client.renew("worker-a", replacement_csr_pem)
+```
+
+The client validates the returned CA pin, certificate signature, node URI
+identity, common name, validity interval, and CSR public key before returning
+the replacement certificate.
+
+**Lifecycle boundary:** this endpoint and client provide the authenticated
+renewal transport, but they do not yet schedule renewal automatically,
+persist the replacement key/certificate pair atomically, or reload already-
+running TLS contexts. A node supervisor must retain the old credential until
+the replacement is durably installed and the new mTLS connection succeeds.
+These steps remain explicit A-workstream acceptance requirements.
