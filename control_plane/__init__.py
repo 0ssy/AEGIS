@@ -45,6 +45,10 @@ from .agent_protocol import AcceptedAgentMessage, NodeAgentMessage, NodeAgentTra
 from .node_agent import AgentRunResult, DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError, WorkloadRuntime
 from .nodes import NodeCapabilities, NodeHealth, NodeRecord, NodeRegistry, NodeTrustState
 from .node_store import NodeStateStore, PersistentNodeRegistry
+from .controller_state_backup import (
+    ControllerStateBackupError, create_controller_state_backup,
+    restore_controller_state_backup,
+)
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
@@ -123,7 +127,9 @@ __all__ = [
     "FencingError", "HmacEnvelopeSigner", "InMemoryCredentialProvider", "LeaseBusyError",
     "LifecycleStage", "MultiNodeOrchestrator", "NodeAgentMessage", "NodeAgentTransportBoundary",
     "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
-    "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry", "Ownership", "PlacementDecision",
+    "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry",
+    "ControllerStateBackupError", "create_controller_state_backup",
+    "restore_controller_state_backup", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
     "ResourceState", "PersistedStateSnapshot", "SQLiteStateRepository", "StateRevision",
     "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",

@@ -74,6 +74,15 @@ developer workflows are deliberately outside this effort.
   enrollment state was included; systemd and Windows scheduling can include the
   active enrollment database. Exact-head CI passed 673 tests. See
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- Encrypted controller-state backup v1 (PR #101) captures the persistent
+  fleet registry, desired/actual state and durable command outbox/acknowledgements,
+  plus the scheduler's controller epoch/lease, workload leases, and dispatch
+  records. It uses a fixed cross-store lock order, SQLite online snapshots,
+  non-destructive restore, and pre-publication schema/integrity validation.
+  Operators must pause deployments, reconciliation, and fleet mutations while
+  creating a globally aligned snapshot because the stores do not share a
+  cross-database transaction. Exact-head CI passed 684 tests.
+  See [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Scheduled local backup automation (systemd timer and Windows Scheduled Task),
   process-safe overlap prevention, restore-before-publish verification, local
   retention, and optional OpenSSH SFTP replication with strict host-key
@@ -123,14 +132,18 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- The fleet registry and controller desired-state/scheduler databases
-  are not yet included in the encrypted PKI backup bundle. Full controller
-  disaster recovery must back up and restore those stores with explicit
-  consistency/fencing semantics, then prove recovery of trusted-node state,
-  desired workloads, command outbox/inbox state, and controller epochs.
-  Remote-destination retention and periodic off-host restore drills remain
-  operator-managed; CA key rotation and multi-CA migration are separate release
-  gates. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- The PKI and controller-state archives are separate artifacts and are
+  not yet produced as one scheduled, atomic recovery set. Controller-state
+  backup creation/replication is currently an API workflow, not yet wired into
+  the PKI scheduler's retention and off-host SFTP task. Operators must preserve
+  matching recovery points and restore both archives into the same isolated
+  environment, then verify trust, controller fencing, and reconciliation
+  before dispatch resumes. Node-local command inboxes, runtime state, OCI
+  images, and volume data are excluded and require node/storage recovery
+  procedures. Periodic off-host restore drills remain operator-managed; CA key
+  rotation and multi-CA migration are separate release gates. See
+  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) and
+  [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
@@ -359,7 +372,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #101 (encrypted fleet, desired-state, and scheduler backup v1; 684 tests), PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
