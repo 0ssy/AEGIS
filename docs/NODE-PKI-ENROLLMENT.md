@@ -208,5 +208,10 @@ listener with its own lifecycle. If a listener reload fails, the CA retains
 the error in `crl_reload_errors` and the live peer-identity verifier still
 rejects the revoked serial. Reloads affect future TLS handshakes; established
 sessions remain open until they naturally close.
-Multi-node renewal/restart fault-injection and controller restart acceptance
-remain release gates.
+The two-node recovery test in `tests/test_certificate_renewal_transport.py`
+renews independent nodes through one controller, verifies both revoked serials
+are in the durable CRL, reopens the CA and enrollment database, restarts the
+renewal listener, reconstructs both node agents, and confirms the new
+identities remain active while old credentials are rejected. Full live
+`RemoteNodeAgentRuntime` command, heartbeat, and acknowledgement traffic
+during a multi-node controller restart remains a release gate.
