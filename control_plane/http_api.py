@@ -248,7 +248,7 @@ class AegisHTTPAPI:
                                 raise APIError(400, "volume ID and exactly one scope query parameter are required")
                             if method == "GET":
                                 volume = api.volume_provider.get_volume(scopes[0], volume_id)
-                                self._send(200, {"volume": _json_value(volume)})
+                                self._send(200, {"volume": _storage_value(volume)})
                                 return
                             deleted = api.volume_provider.delete(scopes[0], volume_id)
                             self._send(200 if deleted else 404, {"deleted": deleted})
@@ -331,7 +331,7 @@ class AegisHTTPAPI:
                             payload["filename"], payload["backup_id"],
                             expected_sha256=payload["sha256"], scope=payload["scope"],
                         )
-                        self._send(201, {"backup": _json_value(backup)})
+                        self._send(201, {"backup": _storage_value(backup)})
                         return
 
                     if path.startswith("/v1/backups/"):
