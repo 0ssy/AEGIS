@@ -909,16 +909,28 @@ class LocalFilesystemVolumeProvider:
                 "SELECT 1 FROM backups WHERE backup_id=?", (backup_id,)
             ).fetchone():
                 raise VolumeConflictError("backup ID already exists")
+            source_size, source_digest = self._digest_file(source)
+            if source_digest != snapshot.sha256 or source_size != snapshot.size_bytes:
+                raise SnapshotIntegrityError("snapshot changed while creating backup")
             fd, temporary = tempfile.mkstemp(prefix=".backup-", suffix=".tmp", dir=self.backups_dir)
             os.close(fd)
             final_path = self.backups_dir / f"{backup_id}.tar"
+            encryption_key_id = None
             try:
-                shutil.copyfile(source, temporary)
-                with open(temporary, "rb") as handle:
-                    os.fsync(handle.fileno())
+                if self.backup_keyring is not None:
+                    Path(temporary).unlink()
+                    encryption_key_id = self.active_backup_key_id
+                    encrypt_file(
+                        source,
+                        Path(temporary),
+                        key_id=encryption_key_id,
+                        key=self.backup_keyring[encryption_key_id],
+                    )
+                else:
+                    shutil.copyfile(source, temporary)
+                    with open(temporary, "rb") as handle:
+                        os.fsync(handle.fileno())
                 size, digest = self._digest_file(Path(temporary))
-                if digest != snapshot.sha256 or size != snapshot.size_bytes:
-                    raise SnapshotIntegrityError("snapshot changed while creating backup")
                 os.replace(temporary, final_path)
                 self._fsync_directory(self.backups_dir)
                 created_at = self._now()
@@ -926,12 +938,13 @@ class LocalFilesystemVolumeProvider:
                     """
                     INSERT INTO backups(
                         backup_id,scope,volume_id,source_node_id,archive_path,
-                        size_bytes,sha256,created_at
-                    ) VALUES(?,?,?,?,?,?,?,?)
+                        size_bytes,sha256,created_at,encryption_key_id
+                    ) VALUES(?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         backup_id, snapshot.scope, snapshot.volume_id,
-                        snapshot.source_node_id, str(final_path), size, digest, created_at,
+                        snapshot.source_node_id, str(final_path), size, digest,
+                        created_at, encryption_key_id,
                     ),
                 )
             except Exception:
@@ -954,10 +967,17 @@ class LocalFilesystemVolumeProvider:
             if path.is_symlink() or not path.is_file():
                 raise SnapshotIntegrityError("backup archive is missing or unsafe")
             self._assert_within(path, self.backups_dir)
+            stored_key_id = row["encryption_key_id"]
+            try:
+                actual_key_id = encrypted_backup_key_id(path) if is_encrypted_backup(path) else None
+            except BackupEncryptionError as exc:
+                raise SnapshotIntegrityError("backup encryption metadata is malformed") from exc
+            if actual_key_id != stored_key_id:
+                raise SnapshotIntegrityError("backup encryption metadata does not match the archive")
             return BackupRecord(
                 row["backup_id"], row["scope"], row["volume_id"],
                 row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
-                row["sha256"], row["created_at"],
+                row["sha256"], row["created_at"], row["encryption_key_id"],
             )
 
     def list_backups(
