@@ -113,6 +113,7 @@ class RemoteBackupStreamingTests(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.thread.join(timeout=3)
+        self.server.server.server_close()
         self.client.sequence_store.close()
         self.provider.close()
         self.fence.close()
