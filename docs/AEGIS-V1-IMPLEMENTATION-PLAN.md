@@ -182,6 +182,7 @@ Partial failures are first-class tests: interrupted builds, exhausted disks, exp
 - PR #46 merged deterministic capacity-aware placement for trusted ONLINE nodes, with serialized CPU/memory reservations and no unsafe automatic migration.
 - PR #47 merged the self-hosted node PKI foundation: identity-bound certificates, one-time hashed enrollment tokens, certificate rotation, revocation/CRL, and optional mTLS peer identity enforcement. Its exact-head CI passed 442 tests.
 - PR #51 merged real two-node mTLS command routing and signed OCI artifact distribution tests; the exact-head CI passed 454 tests. The follow-up integration now also executes routed commands through each node's NodeAgent and verifies scoped generation/controller fencing; that incremental validation is pending.
+- PR #54 merged authenticated controller-lease renewal and node-side command-plane fencing. Expired leases block new commands while preserving already-running workloads; exact-head CI passed 458 tests.
 - Remote deployments can now build locally, transfer and verify immutable OCI artifacts on trusted ONLINE nodes, and dispatch commands. Automatic node-loss migration remains disabled pending storage and recovery semantics.
 
 - A local build-to-deployment orchestration service is implemented on the current feature branch. It connects immutable local builds to desired-state updates, policy-governed reconciliation, and local node inbox dispatch; remote artifact distribution and rollout/rollback remain planned.
