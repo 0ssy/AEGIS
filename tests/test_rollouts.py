@@ -123,6 +123,16 @@ class TestRolloutCoordinator(unittest.TestCase):
         self.assertEqual(result.phase, RolloutPhase.SUCCEEDED)
         self.assertIn("old generation busy", result.cleanup_error)
 
+    def test_same_node_rollout_uses_existing_node_agent_promotion(self):
+        with self.assertRaisesRegex(RolloutError, "distinct target node"):
+            self.coordinator.start(
+                scope="project-a", workload_id="web",
+                previous_generation=1, previous_node_id="node-a",
+                target_generation=2, target_node_id="node-a",
+                deploy=lambda: SimpleNamespace(status=SimpleNamespace(value="DISPATCHED")),
+            )
+        self.assertEqual(self.store.list(), ())
+
     def test_stateful_cross_node_rollout_is_rejected(self):
         with self.assertRaisesRegex(RolloutError, "stateful rollouts are disabled"):
             self.start(stateful=True)
