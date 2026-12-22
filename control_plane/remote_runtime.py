@@ -170,6 +170,7 @@ class RemoteNodeAgentRuntime:
             fence_store=self.fence_store,
             replay_guard=self.command_replay_guard,
         )
+        self.node_credential = AgentCredential(node_id, node_key_id, node_secret)
         self.command_server = NodeCommandHTTPServer(
             self.command_receiver,
             host=listen_host,
@@ -181,13 +182,13 @@ class RemoteNodeAgentRuntime:
             max_artifact_bytes=max_artifact_bytes,
             peer_identity_verifier=peer_identity_verifier,
             client_crl=controller_client_crl,
+            backup_provider=self.volume_provider,
+            node_credential=self.node_credential,
+            max_backup_bytes=max_artifact_bytes,
         )
 
         self.sequence_store = SQLiteSequenceStore(
             str(self.data_dir / "outbound-sequences.sqlite")
-        )
-        self.node_credential = AgentCredential(
-            node_id, node_key_id, node_secret
         )
         self.acknowledgement_client = NodeAcknowledgementHTTPClient(
             acknowledgement_url,
