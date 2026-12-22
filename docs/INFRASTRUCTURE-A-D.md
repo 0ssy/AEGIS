@@ -235,8 +235,10 @@ The node-local persistent-storage foundation is now part of `main`:
 - Hard quotas on non-XFS filesystems, inode-count quotas, and live acceptance
   on a participating XFS host. The XFS backend enforces hard block limits only
   when explicitly configured; the default provider remains admission-only.
-- Encrypted volume and backup storage with managed key rotation. The current
-  provider relies on OS-level disk encryption and private filesystem permissions.
+- Encryption of live volume contents and snapshot archives at rest. Portable
+  backups now support optional AES-256-GCM encryption and journaled key
+  rotation (PR #71); the live volume and snapshot data paths still rely on
+  host-level disk encryption and private filesystem permissions.
 - Controller-managed remote volume provisioning/inspection over the mTLS
   gateway. The current controller API manages its local node provider; remote
   nodes can mount volumes provisioned on their own host, and portable backups
@@ -274,8 +276,10 @@ Docker-daemon acceptance remains a separate operator validation.
 
 - 2026-12-22: Merged PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
-  restart and durable lease recovery), and PR #64 (last-known-good workload
-  generation protection). Exact-head CI passed 499, 544, 546, and 548 tests
+  restart and durable lease recovery), PR #64 (last-known-good workload
+  generation protection), PR #70 (XFS hard project quotas), and PR #71
+  (encrypted portable backups and journaled key rotation). Exact-head CI passed
+  499, 544, 546, 549, 575, and 587 tests respectively; 548 tests
   respectively. PR #66 adds two independent node processes and live heartbeat
   partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
   tests. PR #67 adds encrypted offline CA backup and staged non-destructive
