@@ -810,6 +810,8 @@ class NodeAgentService:
         monotonic: Callable[[], float] = time.monotonic,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         max_retry_seconds: float = 60.0,
+        lease_guard: Optional[Callable[[], Any]] = None,
+        fence_action: Optional[Callable[[], Any]] = None,
     ):
         intervals = (poll_interval_seconds, heartbeat_interval_seconds, max_retry_seconds)
         if any(
@@ -824,6 +826,12 @@ class NodeAgentService:
             raise ValueError("health_provider must be callable")
         if on_error is not None and not callable(on_error):
             raise ValueError("on_error must be callable")
+        if lease_guard is not None and not callable(lease_guard):
+            raise ValueError("lease_guard must be callable")
+        if lease_guard is not None and not callable(fence_action):
+            raise ValueError("fence_action is required when lease_guard is configured")
+        if lease_guard is None and fence_action is not None:
+            raise ValueError("fence_action requires lease_guard")
         if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
             raise ValueError("batch_size must be a positive integer")
         if not isinstance(capabilities, tuple) or any(
@@ -840,6 +848,10 @@ class NodeAgentService:
         self.monotonic = monotonic
         self.on_error = on_error
         self.max_retry_seconds = float(max_retry_seconds)
+        self.lease_guard = lease_guard
+        self.fence_action = fence_action
+        self._fenced = False
+        self._fence_confirmed = False
         self._last_heartbeat_success: Optional[float] = None
         self._next_heartbeat_attempt = 0.0
         self._heartbeat_failures = 0
@@ -868,6 +880,8 @@ class NodeAgentService:
         if not self._tick_lock.acquire(blocking=False):
             return ()
         try:
+            if self.lease_guard is not None:
+                return self._tick_with_lease()
             try:
                 results = self.agent.run_once(limit=self.batch_size)
             except Exception as exc:
@@ -898,6 +912,55 @@ class NodeAgentService:
             return results
         finally:
             self._tick_lock.release()
+
+
+    def _tick_with_lease(self) -> tuple[AgentRunResult, ...]:
+        """Renew controller authority and stop managed workloads after lease expiry."""
+        now = self.monotonic()
+        if now >= self._next_heartbeat_attempt:
+            try:
+                health = self.health_provider()
+                if not isinstance(health, Mapping):
+                    raise ValueError("health provider must return a mapping")
+                health = dict(health)
+                health["controller_lease_fenced"] = self._fenced
+                health["controller_lease_fence_confirmed"] = self._fence_confirmed
+                self.agent.send_heartbeat(
+                    self.heartbeat_sink,
+                    capabilities=self.capabilities,
+                    health=health,
+                )
+                self._last_heartbeat_success = now
+                self._heartbeat_failures = 0
+                self._next_heartbeat_attempt = now + self.heartbeat_interval_seconds
+            except Exception as exc:
+                self._heartbeat_failures += 1
+                delay = min(
+                    self.heartbeat_interval_seconds * (2 ** min(self._heartbeat_failures - 1, 30)),
+                    self.max_retry_seconds,
+                )
+                self._next_heartbeat_attempt = now + delay
+                self._report("heartbeat", exc)
+        try:
+            self.lease_guard()
+        except PermissionError as exc:
+            if not self._fenced:
+                try:
+                    self.fence_action()
+                    self._fence_confirmed = True
+                except Exception as fence_error:
+                    self._fence_confirmed = False
+                    self._report("lease-fence", fence_error)
+                self._fenced = True
+                self._report("controller-lease", exc)
+            return ()
+        self._fenced = False
+        self._fence_confirmed = False
+        try:
+            return self.agent.run_once(limit=self.batch_size)
+        except Exception as exc:
+            self._report("command-poll", exc)
+            return ()
 
     def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
         """Run until the owner requests shutdown; errors do not kill the loop."""
