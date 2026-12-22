@@ -261,7 +261,12 @@ class AegisHTTPAPI:
                         if not node_id or "/" in node_id:
                             raise APIError(400, "node ID is invalid")
                         payload = self._body()
-                        result = api.remote_gateway.manage_remote_storage(node_id, payload)
+                        idempotency_key = self.headers.get("Idempotency-Key")
+                        if not idempotency_key:
+                            raise APIError(400, "Idempotency-Key header is required")
+                        result = api.remote_gateway.manage_remote_storage(
+                            node_id, payload, idempotency_key=idempotency_key
+                        )
                         self._send(202, {"command": result})
                         return
                     if path == "/v1/volumes":
