@@ -344,23 +344,28 @@ class ZFSBlockReplicationProvider:
             or "\\" in mountpoint or "," in mountpoint
         ):
             raise ValueError("destination mountpoint must be an absolute normalized non-root path")
+        reference = checkpoint.remote_reference
+        prefix = f"zfs://{self.remote_host}/{remote_dataset}@"
+        if not isinstance(reference, str) or not reference.startswith(prefix) or "?guid=" not in reference:
+            raise VolumeReplicationError("recorded ZFS checkpoint reference is invalid")
+        snapshot_name, snapshot_guid = reference[len(prefix):].split("?guid=", 1)
+        if (
+            snapshot_name != checkpoint.backup_id
+            or not _SNAPSHOT.fullmatch(snapshot_name)
+            or not _GUID.fullmatch(snapshot_guid)
+        ):
+            raise VolumeReplicationError("recorded ZFS checkpoint identity is invalid")
         if not self.verify_checkpoint(
             policy,
             {
-                "snapshot_name": checkpoint.backup_id,
-                "snapshot_guid": checkpoint.sha256 if False else self._remote(
-                    "zfs get -H -o value guid "
-                    + shlex.quote(f"{remote_dataset}@{checkpoint.backup_id}")
-                ),
+                "snapshot_name": snapshot_name,
+                "snapshot_guid": snapshot_guid,
                 "sha256": checkpoint.sha256,
             },
             {
                 "destination_node_id": policy.destination_node_id,
                 "sha256": checkpoint.sha256,
-                "snapshot_guid": self._remote(
-                    "zfs get -H -o value guid "
-                    + shlex.quote(f"{remote_dataset}@{checkpoint.backup_id}")
-                ),
+                "snapshot_guid": snapshot_guid,
             },
         ):
             raise VolumeReplicationError("destination ZFS checkpoint is not verified")
