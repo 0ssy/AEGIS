@@ -239,12 +239,12 @@ The node-local persistent-storage foundation is now part of `main`:
   backups now support optional AES-256-GCM encryption and journaled key
   rotation (PR #71); the live volume and snapshot data paths still rely on
   host-level disk encryption and private filesystem permissions.
-- Export/transfer of remote-node backup bytes through an authenticated
-  streaming endpoint. Remote provision, inspect, delete, snapshot, restore,
-  backup creation, listing, and deletion now run through the durable command
-  outbox and signed mTLS node-agent transport; final acknowledgements are
-  persisted and queryable. The controller does not yet stream a remote backup
-  archive back to itself or to another node.
+- Replication and automatic failover of live volumes, plus
+  application-consistent online snapshots. Remote provision, inspect, delete,
+  snapshot, restore, backup creation, listing, deletion, and signed
+  node-to-controller backup export/import now run over the durable outbox or
+  replay-protected mTLS streaming channel. Backups can be imported to another
+  node through the controller, but this is not live volume replication.
 - Online/application-consistent snapshots, replication, automatic failover,
   and policy-driven recovery-point retention.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
@@ -283,7 +283,8 @@ Docker-daemon acceptance remains a separate operator validation.
   (encrypted portable backups and journaled key rotation). Exact-head CI passed
   499, 544, 546, 549, 575, and 587 tests respectively; PR #72 adds durable
   outbox-dispatched remote volume/snapshot/backup management over signed mTLS
-  with node acknowledgements and status polling. 548 tests
+  with node acknowledgements and status polling; PR #73 adds signed streaming
+  remote backup export/import with integrity verification. 548 tests
   respectively. PR #66 adds two independent node processes and live heartbeat
   partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
   tests. PR #67 adds encrypted offline CA backup and staged non-destructive
