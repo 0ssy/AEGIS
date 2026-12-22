@@ -246,6 +246,18 @@ class LocalFilesystemVolumeProvider:
         }
         if "encryption_key_id" not in backup_columns:
             self.connection.execute("ALTER TABLE backups ADD COLUMN encryption_key_id TEXT")
+        self.connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS backup_rotation_journal(
+                backup_id TEXT PRIMARY KEY,
+                temporary_path TEXT NOT NULL,
+                new_key_id TEXT NOT NULL,
+                new_size_bytes INTEGER NOT NULL,
+                new_sha256 TEXT NOT NULL
+            )
+            """
+        )
+        self._recover_backup_rotations()
 
     @staticmethod
     def _component(value: str, label: str) -> str:
@@ -1173,6 +1185,113 @@ class LocalFilesystemVolumeProvider:
             )
         finally:
             Path(temporary).unlink(missing_ok=True)
+
+    def _recover_backup_rotations(self) -> None:
+        """Finish interrupted per-file rotations before serving backup records."""
+        rows = self.connection.execute(
+            "SELECT * FROM backup_rotation_journal ORDER BY backup_id"
+        ).fetchall()
+        for row in rows:
+            backup = self.connection.execute(
+                "SELECT archive_path FROM backups WHERE backup_id=?", (row["backup_id"],)
+            ).fetchone()
+            temporary = Path(row["temporary_path"])
+            if backup is None:
+                temporary.unlink(missing_ok=True)
+                self.connection.execute(
+                    "DELETE FROM backup_rotation_journal WHERE backup_id=?",
+                    (row["backup_id"],),
+                )
+                continue
+            final_path = Path(backup["archive_path"])
+            self._assert_within(final_path, self.backups_dir)
+            self._assert_within(temporary, self.backups_dir)
+            candidate = temporary if temporary.exists() else final_path
+            if not candidate.is_file() or candidate.is_symlink():
+                raise BackupEncryptionError(
+                    f"cannot recover interrupted backup key rotation: {row['backup_id']}"
+                )
+            size, digest = self._digest_file(candidate)
+            if size != row["new_size_bytes"] or digest != row["new_sha256"]:
+                raise BackupEncryptionError(
+                    f"rotated backup checksum mismatch during recovery: {row['backup_id']}"
+                )
+            if candidate == temporary:
+                os.replace(temporary, final_path)
+                self._fsync_directory(self.backups_dir)
+            self.connection.execute(
+                "UPDATE backups SET size_bytes=?,sha256=?,encryption_key_id=? WHERE backup_id=?",
+                (size, digest, row["new_key_id"], row["backup_id"]),
+            )
+            self.connection.execute(
+                "DELETE FROM backup_rotation_journal WHERE backup_id=?",
+                (row["backup_id"],),
+            )
+
+    def rotate_backup_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
+        """Re-encrypt every retained backup with a new key, journaling each file."""
+        if self.backup_keyring is None:
+            raise BackupEncryptionError("backup encryption must be enabled before key rotation")
+        updated = validate_keyring({new_key_id: new_key})
+        with self._lock:
+            self._ensure_open()
+            self.backup_keyring.update(updated)
+            rows = self.connection.execute(
+                "SELECT backup_id,archive_path,encryption_key_id FROM backups "
+                "ORDER BY created_at,backup_id"
+            ).fetchall()
+            rotated = 0
+            for row in rows:
+                backup_id = row["backup_id"]
+                source = Path(row["archive_path"])
+                if source.is_symlink() or not source.is_file():
+                    raise BackupEncryptionError(f"backup file is missing or unsafe: {backup_id}")
+                self._assert_within(source, self.backups_dir)
+                fd, plaintext_name = tempfile.mkstemp(
+                    prefix=".rotate-plain-", suffix=".tar", dir=self.imports_dir
+                )
+                os.close(fd)
+                plaintext = Path(plaintext_name)
+                plaintext.unlink()
+                encrypted_temp = self.backups_dir / f".rotate-{backup_id}.tmp"
+                try:
+                    if row["encryption_key_id"] is None:
+                        shutil.copyfile(source, plaintext)
+                    else:
+                        decrypt_file(
+                            source, plaintext, keyring=self.backup_keyring,
+                            max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+                        )
+                    encrypt_file(
+                        plaintext, encrypted_temp, key_id=new_key_id, key=new_key
+                    )
+                    new_size, new_digest = self._digest_file(encrypted_temp)
+                    self.connection.execute(
+                        """
+                        INSERT OR REPLACE INTO backup_rotation_journal(
+                            backup_id,temporary_path,new_key_id,new_size_bytes,new_sha256
+                        ) VALUES(?,?,?,?,?)
+                        """,
+                        (backup_id, str(encrypted_temp), new_key_id, new_size, new_digest),
+                    )
+                    self.connection.commit()
+                    os.replace(encrypted_temp, source)
+                    self._fsync_directory(self.backups_dir)
+                    self.connection.execute(
+                        "UPDATE backups SET size_bytes=?,sha256=?,encryption_key_id=? "
+                        "WHERE backup_id=?",
+                        (new_size, new_digest, new_key_id, backup_id),
+                    )
+                    self.connection.execute(
+                        "DELETE FROM backup_rotation_journal WHERE backup_id=?", (backup_id,)
+                    )
+                    self.connection.commit()
+                    rotated += 1
+                finally:
+                    plaintext.unlink(missing_ok=True)
+                    encrypted_temp.unlink(missing_ok=True)
+            self.active_backup_key_id = new_key_id
+            return rotated
 
     def prune_backups(self, scope: str, volume_id: str, *, keep_last: int) -> int:
         scope = self._scope(scope)
