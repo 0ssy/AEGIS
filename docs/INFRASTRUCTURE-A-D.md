@@ -65,13 +65,21 @@ developer workflows are deliberately outside this effort.
   The gateway registers with the CA and reloads all three listeners after
   every CRL publication, including out-of-band revocation. A live peer
   verifier rejects revoked serials even if a TLS context reload fails.
-- Encrypted CA backup/restore plus scheduled local backup automation
-  (systemd timer and Windows Scheduled Task), process-safe overlap prevention,
-  restore-before-publish verification, local retention, and optional OpenSSH
-  SFTP replication with strict host-key checking and remote SHA-256 verification
-  (PR #91). Failed remote replication preserves the verified local backup and
-  does not prune previous history. The exact-head suite passed 665 tests. See
+- Encrypted CA-only backup format v1 and full controller security-state
+  backup format v2, including the CA key/certificate/CRL/revocations and the
+  separate NodeEnrollmentService bootstrap-token database (PR #95). Version 2
+  takes coordinated enrollment-then-CA locks, uses SQLite online snapshots,
+  verifies both restored databases before publishing, and preserves token
+  consumption/replay state across recovery. The CLI explicitly reports whether
+  enrollment state was included; systemd and Windows scheduling can include the
+  active enrollment database. Exact-head CI passed 673 tests. See
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- Scheduled local backup automation (systemd timer and Windows Scheduled Task),
+  process-safe overlap prevention, restore-before-publish verification, local
+  retention, and optional OpenSSH SFTP replication with strict host-key
+  checking and remote SHA-256 verification (PR #91). Failed remote replication
+  preserves the verified local backup and does not prune previous history.
+  Exact-head CI passed 665 tests.
 - Node PKI lifecycle acceptance is now covered end to end. PR #86 verifies
   two-node renewal, durable revocation, CA/enrollment database recovery, and
   controller renewal-listener restart. PR #88 exercises the real supervised
@@ -115,14 +123,14 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- Full controller security-state recovery remains open because the
-  `NodeEnrollmentService` bootstrap-token database is not yet included in the
-  scheduled backup bundle. Implement a consistent encrypted backup/restore of
-  that database with the CA state, then test token replay prevention and full
-  controller disaster recovery. Remote-destination retention and periodic
-  off-host restore drills also remain operator-managed; CA key rotation and
-  multi-CA migration are separate release gates. See
-  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
+- The fleet registry and controller desired-state/scheduler databases
+  are not yet included in the encrypted PKI backup bundle. Full controller
+  disaster recovery must back up and restore those stores with explicit
+  consistency/fencing semantics, then prove recovery of trusted-node state,
+  desired workloads, command outbox/inbox state, and controller epochs.
+  Remote-destination retention and periodic off-host restore drills remain
+  operator-managed; CA key rotation and multi-CA migration are separate release
+  gates. See [PKI backup and recovery](PKI-BACKUP-RECOVERY.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
 - A documented active-controller failure model and stronger multi-host
