@@ -79,8 +79,9 @@ developer workflows are deliberately outside this effort.
   plus the scheduler's controller epoch/lease, workload leases, and dispatch
   records. It uses a fixed cross-store lock order, SQLite online snapshots,
   non-destructive restore, and pre-publication schema/integrity validation.
-  Combined with the separate PKI archive, this closes the missing controller
-  fleet/desired-state/scheduler backup path. Exact-head CI passed 684 tests.
+  Operators must pause deployments, reconciliation, and fleet mutations while
+  creating a globally aligned snapshot because the stores do not share a
+  cross-database transaction. Exact-head CI passed 684 tests.
   See [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Scheduled local backup automation (systemd timer and Windows Scheduled Task),
   process-safe overlap prevention, restore-before-publish verification, local
