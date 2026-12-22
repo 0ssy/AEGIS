@@ -113,6 +113,36 @@ class DeterministicScheduler:
         self._reserved_memory: dict[str, int] = {}
         self._reservations: dict[str, tuple[str, int, int]] = {}
 
+
+    def reserve(self, workload: WorkloadSpec, node_id: str) -> PlacementDecision:
+        """Restore or explicitly reserve a workload on an eligible node."""
+        node = self.registry.get(node_id)
+        existing = self._reservations.get(workload.workload_id)
+        if existing is not None and existing[0] != node_id:
+            self.release(workload.workload_id)
+            existing = None
+        if not self._eligible(
+            node, workload, ignore_workload_id=workload.workload_id
+        ):
+            raise RuntimeError(
+                f"node {node_id!r} does not satisfy workload capacity or capabilities"
+            )
+        previous = self._reservations.get(workload.workload_id)
+        if previous is not None:
+            self._reserved_cpu[node_id] = max(
+                0, self._reserved_cpu.get(node_id, 0) - previous[1]
+            )
+            self._reserved_memory[node_id] = max(
+                0, self._reserved_memory.get(node_id, 0) - previous[2]
+            )
+        self._assignments[workload.workload_id] = node_id
+        self._reserved_cpu[node_id] = self._reserved_cpu.get(node_id, 0) + workload.cpu_cores
+        self._reserved_memory[node_id] = self._reserved_memory.get(node_id, 0) + workload.memory_mb
+        self._reservations[workload.workload_id] = (
+            node_id, workload.cpu_cores, workload.memory_mb
+        )
+        return self._decision(workload, node_id, 1, "restored-or-explicit-reservation")
+
     def placement(self, workload: WorkloadSpec, *, attempt: int = 1) -> PlacementDecision:
         existing = self._assignments.get(workload.workload_id)
         if existing and self._eligible(
