@@ -155,6 +155,7 @@ class RemoteGatewayStorageTests(unittest.TestCase):
     def gateway(self, *, lease_until=None):
         gateway = object.__new__(RemoteTransportGateway)
         gateway.repository = SQLiteStateRepository()
+        self.addCleanup(gateway.repository.close)
         gateway.fleet = SimpleNamespace(get=lambda node_id: SimpleNamespace(
             trust_state=NodeTrustState.TRUSTED, health=NodeHealth.ONLINE
         ))
@@ -179,7 +180,6 @@ class RemoteGatewayStorageTests(unittest.TestCase):
         self.assertEqual(command.target_node_id, "node-a")
         self.assertEqual(command.payload["volume_id"], "database")
         self.assertEqual(result["status"], "DELIVERED")
-        gateway.repository.close()
 
     def test_gateway_rejects_expired_controller_lease(self):
         gateway = self.gateway(
