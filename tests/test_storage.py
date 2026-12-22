@@ -134,6 +134,34 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         attached = self.provider.get_volume("project-a", "data").attached_to
         self.assertIn(attached, {"web-a", "web-b"})
 
+    def test_concurrent_attach_and_delete_never_leave_a_dangling_claim(self):
+        self.create_volume()
+        barrier = threading.Barrier(2)
+
+        def attach():
+            barrier.wait()
+            try:
+                self.provider.attach("project-a", "data", "web", generation=1)
+                return "attached"
+            except VolumeNotFoundError:
+                return "missing"
+
+        def delete():
+            barrier.wait()
+            try:
+                self.provider.delete("project-a", "data")
+                return "deleted"
+            except VolumeConflictError:
+                return "blocked"
+            except VolumeNotFoundError:
+                return "missing"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attach_result = pool.submit(attach)
+            delete_result = pool.submit(delete)
+            outcomes = {attach_result.result(), delete_result.result()}
+        self.assertIn(outcomes, ({"attached", "blocked"}, {"missing", "deleted"}))
+
     def test_attached_volume_cannot_be_deleted_or_snapshotted(self):
         self.create_volume()
         self.provider.attach("project-a", "data", "web")
@@ -208,6 +236,18 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
             self.assertEqual(len(provider.list_snapshots("project-a", "data")), 2)
         finally:
             provider.close()
+
+    def test_interrupted_snapshot_write_leaves_no_partial_archive_or_record(self):
+        self.create_volume()
+        with patch(
+            "control_plane.storage.tarfile.open",
+            side_effect=OSError("simulated storage write failure"),
+        ):
+            with self.assertRaisesRegex(OSError, "simulated storage write failure"):
+                self.provider.create_snapshot("project-a", "data", "interrupted")
+        self.assertEqual(self.provider.list_snapshots("project-a", "data"), ())
+        self.assertEqual(list(self.provider.snapshots_dir.glob("*.tar")), ())
+        self.assertEqual(list(self.provider.snapshots_dir.glob(".snapshot-*.tmp")), ())
 
     def test_snapshot_can_be_deleted_without_deleting_volume(self):
         self.create_volume()
@@ -307,6 +347,20 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
                 )
         finally:
             other.close()
+
+    def test_interrupted_backup_copy_leaves_no_partial_backup(self):
+        volume = self.create_volume()
+        (Path(volume.path) / "file.txt").write_text("data", encoding="utf-8")
+        snapshot = self.provider.create_snapshot("project-a", "data")
+        with patch(
+            "control_plane.storage.shutil.copyfile",
+            side_effect=OSError("simulated backup copy failure"),
+        ):
+            with self.assertRaisesRegex(OSError, "simulated backup copy failure"):
+                self.provider.create_backup(snapshot.snapshot_id, "interrupted-backup")
+        self.assertEqual(self.provider.list_backups("project-a", "data"), ())
+        self.assertEqual(list(self.provider.backups_dir.glob("*.tar")), ())
+        self.assertEqual(list(self.provider.backups_dir.glob(".backup-*.tmp")), ())
 
     def test_backup_retention_keeps_only_configured_count(self):
         provider = LocalFilesystemVolumeProvider(
