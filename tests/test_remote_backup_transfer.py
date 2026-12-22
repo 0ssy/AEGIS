@@ -253,6 +253,35 @@ class RemoteBackupStreamingTests(unittest.TestCase):
                 encryption_key_id=self.backup.encryption_key_id,
             )
             self.assertTrue(duplicate.duplicate)
+
+            with self.assertRaises(BackupTransferError):
+                destination_client.push(
+                    "node-b", "wrong-scope-backup", "other-project",
+                    self.backup.archive_path,
+                    archive_sha256=self.backup.sha256,
+                    size_bytes=self.backup.size_bytes,
+                    encryption_key_id=self.backup.encryption_key_id,
+                )
+            self.assertEqual(destination_provider.list_backups("other-project"), [])
+
+            conflict_volume = destination_provider.provision(
+                "project-a", "conflicting-volume", 1024 * 1024
+            )
+            (Path(conflict_volume.path) / "records.db").write_bytes(b"different-backup")
+            conflict_snapshot = destination_provider.create_snapshot(
+                "project-a", "conflicting-volume"
+            )
+            destination_provider.create_backup(
+                conflict_snapshot.snapshot_id, "conflicting-backup"
+            )
+            with self.assertRaises(BackupTransferError):
+                destination_client.push(
+                    "node-b", "conflicting-backup", "project-a",
+                    self.backup.archive_path,
+                    archive_sha256=self.backup.sha256,
+                    size_bytes=self.backup.size_bytes,
+                    encryption_key_id=self.backup.encryption_key_id,
+                )
         finally:
             destination_server.shutdown()
             destination_thread.join(timeout=3)
