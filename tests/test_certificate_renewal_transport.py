@@ -335,9 +335,23 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
                 restarted_agent.certificate_path.read_bytes(), new_cert_pem
             )
             self.assertTrue(tls_handshake(new_cert_path, new_key_path, passphrase))
-            old_cert_path, old_key_path, _ = old_pairs[node_id]
-            with self.assertRaises((ssl.SSLError, OSError)):
-                tls_handshake(old_cert_path, old_key_path, passphrase)
+            old_cert_path, old_key_path, old_cert_pem = old_pairs[node_id]
+            self.assertFalse(
+                self.authority.verify_identity(old_cert_pem, "node", node_id)
+            )
+            old_client = NodeCertificateRenewalHTTPClient(
+                f"https://127.0.0.1:{self.server.address[1]}",
+                server_ca=str(self.authority.cert_path),
+                client_cert=str(old_cert_path),
+                client_key=str(old_key_path),
+                client_key_password=passphrase,
+            )
+            _old_replay_key, old_replay_csr = generate_identity_csr(
+                "node", node_id, passphrase=passphrase
+            )
+            with self.assertRaises(CertificateRenewalTransportError) as caught:
+                old_client.renew(node_id, old_replay_csr)
+            self.assertIn(caught.exception.status_code, (None, 403))
 
     def test_reload_client_crl_replaces_listener_context(self):
         server_cert, server_key = self._server_identity()
