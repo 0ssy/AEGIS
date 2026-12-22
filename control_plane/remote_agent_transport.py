@@ -1476,8 +1476,14 @@ class NodeCommandHTTPServer:
                     raise BackupTransferError("backup archive integrity check failed")
 
             node_credential = self.node_credential
-            if node_credential.node_id != self.receiver.node_id or node_credential.revoked:
-                raise PermissionError("node backup signing credential is invalid")
+            if (
+                node_credential.node_id != self.receiver.node_id or node_credential.revoked
+                or (node_credential.expires_at and (
+                    datetime.fromisoformat(node_credential.expires_at).tzinfo is None
+                    or datetime.fromisoformat(node_credential.expires_at).astimezone(timezone.utc) <= now
+                ))
+            ):
+                raise PermissionError("node backup signing credential is invalid or expired")
             signature = self.backup_signer.sign_response(
                 node_id=self.receiver.node_id,
                 backup_id=backup_id,
