@@ -345,6 +345,32 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         finally:
             encrypted.close()
 
+    def test_key_rotation_rejects_reusing_existing_key_id_with_different_material(self):
+        volume = self.provider.provision("project-a", "key-id-reuse", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"key-id-reuse-protection")
+        snapshot = self.provider.create_snapshot(
+            "project-a", "key-id-reuse", "key-id-reuse-snapshot"
+        )
+        backup = self.provider.create_backup(snapshot.snapshot_id, "key-id-reuse-backup")
+        with self.assertRaisesRegex(BackupEncryptionError, "reuse a key ID"):
+            self.provider.rotate_snapshot_encryption_key("key-a", self.key_b)
+        with self.assertRaisesRegex(BackupEncryptionError, "reuse a key ID"):
+            self.provider.rotate_backup_encryption_key("key-a", self.key_b)
+        restored_snapshot = self.provider.restore_snapshot(
+            snapshot.snapshot_id, "key-id-reuse-snapshot-restored"
+        )
+        restored_backup = self.provider.restore_backup(
+            backup.backup_id, "key-id-reuse-backup-restored"
+        )
+        self.assertEqual(
+            (Path(restored_snapshot.path) / "data").read_bytes(),
+            b"key-id-reuse-protection",
+        )
+        self.assertEqual(
+            (Path(restored_backup.path) / "data").read_bytes(),
+            b"key-id-reuse-protection",
+        )
+
     def test_encryption_requires_explicit_active_key(self):
         with self.assertRaisesRegex(ValueError, "active_backup_key_id"):
             LocalFilesystemVolumeProvider(
