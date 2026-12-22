@@ -1342,6 +1342,137 @@ class LocalFilesystemVolumeProvider:
             if orphan.is_file():
                 orphan.unlink()
 
+    def _recover_snapshot_rotations(self) -> None:
+        """Finish interrupted snapshot-key rotations before serving snapshot records."""
+        rows = self.connection.execute(
+            "SELECT * FROM snapshot_rotation_journal ORDER BY snapshot_id"
+        ).fetchall()
+        for row in rows:
+            snapshot = self.connection.execute(
+                "SELECT archive_path FROM snapshots WHERE snapshot_id=?",
+                (row["snapshot_id"],),
+            ).fetchone()
+            temporary = Path(row["temporary_path"])
+            if snapshot is None:
+                temporary.unlink(missing_ok=True)
+                self.connection.execute(
+                    "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                    (row["snapshot_id"],),
+                )
+                continue
+            final_path = Path(snapshot["archive_path"])
+            self._assert_within(final_path, self.snapshots_dir)
+            self._assert_within(temporary, self.snapshots_dir)
+            candidate = temporary if temporary.exists() else final_path
+            if not candidate.is_file() or candidate.is_symlink():
+                raise BackupEncryptionError(
+                    f"cannot recover interrupted snapshot key rotation: {row['snapshot_id']}"
+                )
+            size, digest = self._digest_file(candidate)
+            if size != row["new_size_bytes"] or digest != row["new_sha256"]:
+                raise BackupEncryptionError(
+                    f"rotated snapshot checksum mismatch during recovery: {row['snapshot_id']}"
+                )
+            if candidate == temporary:
+                os.replace(temporary, final_path)
+                self._fsync_directory(self.snapshots_dir)
+            self.connection.execute(
+                "UPDATE snapshots SET size_bytes=?,sha256=?,encryption_key_id=? "
+                "WHERE snapshot_id=?",
+                (size, digest, row["new_key_id"], row["snapshot_id"]),
+            )
+            self.connection.execute(
+                "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                (row["snapshot_id"],),
+            )
+        journaled = {
+            str(row["temporary_path"])
+            for row in self.connection.execute(
+                "SELECT temporary_path FROM snapshot_rotation_journal"
+            ).fetchall()
+        }
+        for orphan in self.snapshots_dir.glob(".rotate-snapshot-*.tmp"):
+            if str(orphan) in journaled:
+                continue
+            if orphan.is_symlink():
+                raise BackupEncryptionError(
+                    "refusing to clean a symlinked snapshot rotation temporary file"
+                )
+            if orphan.is_file():
+                orphan.unlink()
+
+    def rotate_snapshot_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
+        """Encrypt or re-encrypt every retained snapshot with a new key."""
+        if self.backup_keyring is None:
+            raise BackupEncryptionError("storage encryption must be enabled before snapshot key rotation")
+        updated = validate_keyring({new_key_id: new_key})
+        with self._lock:
+            self._ensure_open()
+            self.backup_keyring.update(updated)
+            rows = self.connection.execute(
+                "SELECT snapshot_id,archive_path,encryption_key_id FROM snapshots "
+                "ORDER BY created_at,snapshot_id"
+            ).fetchall()
+            rotated = 0
+            for row in rows:
+                snapshot_id = row["snapshot_id"]
+                source = Path(row["archive_path"])
+                if source.is_symlink() or not source.is_file():
+                    raise BackupEncryptionError(
+                        f"snapshot file is missing or unsafe: {snapshot_id}"
+                    )
+                self._assert_within(source, self.snapshots_dir)
+                fd, plaintext_name = tempfile.mkstemp(
+                    prefix=".rotate-snapshot-plain-", suffix=".tar", dir=self.imports_dir
+                )
+                os.close(fd)
+                plaintext = Path(plaintext_name)
+                plaintext.unlink()
+                encrypted_temp = self.snapshots_dir / f".rotate-snapshot-{snapshot_id}.tmp"
+                journaled = False
+                try:
+                    if row["encryption_key_id"] is None:
+                        shutil.copyfile(source, plaintext)
+                    else:
+                        decrypt_file(
+                            source, plaintext, keyring=self.backup_keyring,
+                            max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+                        )
+                    encrypt_file(
+                        plaintext, encrypted_temp, key_id=new_key_id, key=new_key
+                    )
+                    new_size, new_digest = self._digest_file(encrypted_temp)
+                    self.connection.execute(
+                        """
+                        INSERT OR REPLACE INTO snapshot_rotation_journal(
+                            snapshot_id,temporary_path,new_key_id,new_size_bytes,new_sha256
+                        ) VALUES(?,?,?,?,?)
+                        """,
+                        (snapshot_id, str(encrypted_temp), new_key_id, new_size, new_digest),
+                    )
+                    self.connection.commit()
+                    journaled = True
+                    os.replace(encrypted_temp, source)
+                    self._fsync_directory(self.snapshots_dir)
+                    self.connection.execute(
+                        "UPDATE snapshots SET size_bytes=?,sha256=?,encryption_key_id=? "
+                        "WHERE snapshot_id=?",
+                        (new_size, new_digest, new_key_id, snapshot_id),
+                    )
+                    self.connection.execute(
+                        "DELETE FROM snapshot_rotation_journal WHERE snapshot_id=?",
+                        (snapshot_id,),
+                    )
+                    self.connection.commit()
+                    journaled = False
+                    rotated += 1
+                finally:
+                    plaintext.unlink(missing_ok=True)
+                    if not journaled:
+                        encrypted_temp.unlink(missing_ok=True)
+            self.active_backup_key_id = new_key_id
+            return rotated
+
     def rotate_backup_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
         """Re-encrypt every retained backup with a new key, journaling each file."""
         if self.backup_keyring is None:
