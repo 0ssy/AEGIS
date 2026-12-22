@@ -109,18 +109,23 @@ class XFSProjectQuotaBackend:
         # guarantees the enforced limit never exceeds the requested byte cap.
         return capacity_bytes // 1024
 
-    def _project_command(self, path: Path, project_id: int, operation: str) -> None:
+    def _resolve_project_path(self, path: Path, *, strict: bool) -> Path:
         mountpoint = self._require_mount()
-        requested = path.expanduser()
+        requested = Path(path).expanduser()
         if requested.is_symlink():
             raise XFSQuotaError("quota project path cannot be a symbolic link")
-        resolved = requested.resolve(strict=True)
+        resolved = requested.resolve(strict=strict)
         try:
             resolved.relative_to(mountpoint)
         except ValueError as exc:
             raise XFSQuotaError("quota project path is outside the XFS mount") from exc
-        if resolved.is_symlink() or not resolved.is_dir():
+        if strict and not resolved.is_dir():
             raise XFSQuotaError("quota project path must be a real directory")
+        return resolved
+
+    def _project_command(self, path: Path, project_id: int, operation: str) -> subprocess.CompletedProcess:
+        mountpoint = self._require_mount()
+        resolved = self._resolve_project_path(path, strict=True)
         command = f"project {operation} -p {shlex.quote(str(resolved))} {project_id}"
         return self._run([
             self.xfs_quota_executable, "-x", "-c", command, str(mountpoint)
@@ -128,13 +133,9 @@ class XFSProjectQuotaBackend:
 
     def apply(self, path: Path, project_id: int, capacity_bytes: int) -> None:
         limit_kib = self._validate_project(project_id, capacity_bytes)
-        project_path = Path(path)
-        # Validate the target before entering the rollback block so a rejected
-        # symlink or out-of-mount path is never passed to cleanup commands.
-        if project_path.expanduser().is_symlink():
-            raise XFSQuotaError("quota project path cannot be a symbolic link")
-        self._project_command(project_path, project_id, "-s")
+        project_path = self._resolve_project_path(Path(path), strict=True)
         try:
+            self._project_command(project_path, project_id, "-s")
             self._run([
                 self.xfs_quota_executable, "-x", "-c",
                 f"limit -p bhard={limit_kib}k {project_id}",
@@ -177,14 +178,7 @@ class XFSProjectQuotaBackend:
 
     def remove(self, path: Path, project_id: int) -> None:
         mountpoint = self._require_mount()
-        requested = path.expanduser()
-        if requested.is_symlink():
-            raise XFSQuotaError("quota project path cannot be a symbolic link")
-        resolved = requested.resolve(strict=False)
-        try:
-            resolved.relative_to(mountpoint)
-        except ValueError as exc:
-            raise XFSQuotaError("quota project path is outside the XFS mount") from exc
+        resolved = self._resolve_project_path(Path(path), strict=False)
         if resolved.exists():
             self._project_command(resolved, project_id, "-C")
         self._run([
