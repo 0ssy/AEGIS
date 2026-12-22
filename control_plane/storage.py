@@ -1143,10 +1143,36 @@ class LocalFilesystemVolumeProvider:
         self, backup_id: str, new_volume_id: str, *, capacity_bytes: Optional[int] = None
     ) -> VolumeRecord:
         backup = self.get_backup(backup_id)
-        return self._restore_archive(
-            Path(backup.archive_path), backup.sha256, backup.scope,
-            new_volume_id, capacity_bytes,
+        archive = Path(backup.archive_path)
+        if backup.encryption_key_id is None:
+            if self.backup_keyring is not None:
+                raise BackupEncryptionError(
+                    "plaintext backups are rejected when backup encryption is enabled"
+                )
+            return self._restore_archive(
+                archive, backup.sha256, backup.scope, new_volume_id, capacity_bytes,
+            )
+        if self.backup_keyring is None:
+            raise BackupEncryptionError("backup decryption keyring is not configured")
+        fd, temporary = tempfile.mkstemp(
+            prefix=".backup-restore-", suffix=".tar", dir=self.imports_dir
         )
+        os.close(fd)
+        Path(temporary).unlink()
+        try:
+            key_id = decrypt_file(
+                archive, Path(temporary), keyring=self.backup_keyring,
+                max_plaintext_bytes=self.MAX_ARCHIVE_BYTES,
+            )
+            if key_id != backup.encryption_key_id:
+                raise SnapshotIntegrityError("backup encryption key metadata mismatch")
+            _, plaintext_digest = self._digest_file(Path(temporary))
+            return self._restore_archive(
+                Path(temporary), plaintext_digest, backup.scope,
+                new_volume_id, capacity_bytes,
+            )
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def prune_backups(self, scope: str, volume_id: str, *, keep_last: int) -> int:
         scope = self._scope(scope)
