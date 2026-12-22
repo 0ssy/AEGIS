@@ -231,8 +231,18 @@ class NodeArtifactHTTPClient:
         parsed = urlsplit(base_url)
         if parsed.scheme != "https" or not parsed.hostname:
             raise ValueError("artifact transfer requires an HTTPS base URL")
-        if timeout_seconds <= 0:
+        if (
+            not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool)
+            or timeout_seconds <= 0
+        ):
             raise ValueError("timeout_seconds must be positive")
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError("artifact base URL must not include a path, query, or fragment")
+        if (
+            not isinstance(max_archive_bytes, int) or isinstance(max_archive_bytes, bool)
+            or max_archive_bytes < 1
+        ):
+            raise ValueError("max_archive_bytes must be positive")
         if not isinstance(credential, AgentCredential):
             raise TypeError("credential must be an AgentCredential")
         self.parsed = parsed
@@ -249,6 +259,8 @@ class NodeArtifactHTTPClient:
     def send(
         self, target_node_id: str, artifact_id: str, archive_path: str,
     ) -> ArtifactTransferReceipt:
+        if not isinstance(target_node_id, str) or not target_node_id.strip():
+            raise ValueError("target_node_id is required")
         if not isinstance(artifact_id, str) or not _IMAGE_ID.fullmatch(artifact_id):
             raise ValueError("artifact_id must be an immutable sha256 image ID")
         path = Path(archive_path).expanduser()
