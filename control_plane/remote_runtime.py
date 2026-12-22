@@ -81,6 +81,7 @@ class RemoteNodeAgentRuntime:
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         controller_client_crl: Optional[str] = None,
         certificate_renewal_agent: Any = None,
+        node_tls_key_password: str | bytes | None = None,
     ):
         required = {
             "node_id": node_id,
@@ -119,7 +120,10 @@ class RemoteNodeAgentRuntime:
         if certificate_renewal_agent is not None and (
             getattr(certificate_renewal_agent, "node_id", None) != node_id
             or not callable(getattr(certificate_renewal_agent, "run_forever", None))
-            or not callable(getattr(certificate_renewal_agent, "on_identity_rotated", None))
+            or (
+                getattr(certificate_renewal_agent, "on_identity_rotated", None) is not None
+                and not callable(certificate_renewal_agent.on_identity_rotated)
+            )
         ):
             raise ValueError(
                 "certificate_renewal_agent must match node_id and have a reload callback"
@@ -128,6 +132,7 @@ class RemoteNodeAgentRuntime:
         self.node_id = node_id
         self._on_error = on_error
         self.certificate_renewal_agent = certificate_renewal_agent
+        self.node_tls_key_password = node_tls_key_password
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if volume_provider is not None and (
@@ -201,6 +206,7 @@ class RemoteNodeAgentRuntime:
             port=listen_port,
             server_cert=node_server_cert,
             server_key=node_server_key,
+            server_key_password=node_tls_key_password,
             client_ca=controller_client_ca,
             artifact_receiver=self.artifact_receiver,
             max_artifact_bytes=max_artifact_bytes,
@@ -219,6 +225,7 @@ class RemoteNodeAgentRuntime:
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,
+            client_key_password=node_tls_key_password,
             credential=self.node_credential,
             sequence_store=self.sequence_store,
         )
@@ -227,6 +234,7 @@ class RemoteNodeAgentRuntime:
             server_ca=control_plane_ca,
             client_cert=node_client_cert,
             client_key=node_client_key,
+            client_key_password=node_tls_key_password,
             credential=self.node_credential,
             sequence_store=self.sequence_store,
         )
@@ -268,9 +276,18 @@ class RemoteNodeAgentRuntime:
                 )
             previous_reload = self.certificate_renewal_agent.on_identity_rotated
             def reload_node_identity(certificate_path: str, private_key_path: str):
-                self.command_server.reload_tls_identity(certificate_path, private_key_path)
-                self.acknowledgement_client.reload_identity(certificate_path, private_key_path)
-                self.heartbeat_client.reload_identity(certificate_path, private_key_path)
+                self.command_server.reload_tls_identity(
+                    certificate_path, private_key_path,
+                    private_key_password=self.node_tls_key_password,
+                )
+                self.acknowledgement_client.reload_identity(
+                    certificate_path, private_key_path,
+                    private_key_password=self.node_tls_key_password,
+                )
+                self.heartbeat_client.reload_identity(
+                    certificate_path, private_key_path,
+                    private_key_password=self.node_tls_key_password,
+                )
                 if previous_reload is not None:
                     previous_reload(certificate_path, private_key_path)
             self.certificate_renewal_agent.on_identity_rotated = reload_node_identity
