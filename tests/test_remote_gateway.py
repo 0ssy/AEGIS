@@ -72,6 +72,29 @@ class TestRemoteTransportGateway(unittest.TestCase):
         )
 
     @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCertificateRenewalHTTPServer")
+    @patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer")
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_gateway_reloads_crl_on_all_controller_mtls_listeners(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls, enrollment_server_cls, renewal_server_cls,
+    ):
+        gateway = self._gateway(enrollment_service=object())
+        gateway.reload_pki_trust()
+        ack_server_cls.return_value.reload_client_trust.assert_called_once_with()
+        heartbeat_server_cls.return_value.reload_client_trust.assert_called_once_with()
+        renewal_server_cls.return_value.reload_trust_material.assert_called_once_with()
+        callback = renewal_server_cls.call_args.kwargs["on_crl_updated"]
+        self.assertTrue(callable(callback))
+        callback()
+        self.assertEqual(ack_server_cls.return_value.reload_client_trust.call_count, 2)
+        self.assertEqual(heartbeat_server_cls.return_value.reload_client_trust.call_count, 2)
+        self.assertEqual(renewal_server_cls.return_value.reload_trust_material.call_count, 2)
+        gateway.close()
+
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
