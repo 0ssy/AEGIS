@@ -30,14 +30,14 @@ class ZFSRunner:
         if command[0] == "zfs":
             args = command[1:]
             if args[:3] == ["list", "-H", "-o"]:
-                return subprocess.CompletedProcess(command, 0, args[-1] + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, args[-1] + "\n", "")
             if args[:4] == ["get", "-H", "-o", "value"]:
                 prop, target = args[4], args[5]
                 if prop == "encryption":
-                    return subprocess.CompletedProcess(command, 0, "aes-256-gcm\\n", "")
+                    return subprocess.CompletedProcess(command, 0, "aes-256-gcm\n", "")
                 if prop == "guid":
                     value = SOURCE_GUID if "previous" in target else CURRENT_GUID
-                    return subprocess.CompletedProcess(command, 0, value + "\\n", "")
+                    return subprocess.CompletedProcess(command, 0, value + "\n", "")
             if args[0] == "snapshot":
                 return subprocess.CompletedProcess(command, 0, "", "")
             if args[0] == "send":
@@ -50,17 +50,17 @@ class ZFSRunner:
             if remote.startswith("zfs list"):
                 return subprocess.CompletedProcess(
                     command, 0,
-                    "tank/replica/project/volume@aegis-20261221T120000Z-previous\\n", "",
+                    "tank/replica/project/volume@aegis-20261221T120000Z-previous\n", "",
                 )
             if "guid" in remote:
                 value = SOURCE_GUID if "previous" in remote else CURRENT_GUID
-                return subprocess.CompletedProcess(command, 0, value + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, value + "\n", "")
             if "readonly" in remote and remote.startswith("zfs get"):
-                return subprocess.CompletedProcess(command, 0, self.readonly + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, self.readonly + "\n", "")
             if "mounted" in remote and remote.startswith("zfs get"):
-                return subprocess.CompletedProcess(command, 0, self.mounted + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, self.mounted + "\n", "")
             if "keystatus" in remote:
-                return subprocess.CompletedProcess(command, 0, self.keystatus + "\\n", "")
+                return subprocess.CompletedProcess(command, 0, self.keystatus + "\n", "")
             if remote.startswith("zfs mount"):
                 self.mounted = "yes"
                 return subprocess.CompletedProcess(command, 0, "", "")
@@ -88,7 +88,7 @@ class TestZFSBlockReplicationProvider(unittest.TestCase):
         self.identity = self.root / "id_ed25519"
         self.known_hosts = self.root / "known_hosts"
         self.identity.write_text("private-key", encoding="utf-8")
-        self.known_hosts.write_text("backup.example ssh-ed25519 AAAA\\n", encoding="utf-8")
+        self.known_hosts.write_text("backup.example ssh-ed25519 AAAA\n", encoding="utf-8")
         if os.name != "nt":
             self.identity.chmod(0o600)
             self.known_hosts.chmod(0o600)
@@ -152,7 +152,7 @@ class TestZFSBlockReplicationProvider(unittest.TestCase):
             def __call__(self, command, **kwargs):
                 if command[0] == "zfs" and command[1:5] == ["get", "-H", "-o", "value"]:
                     if command[5] == "encryption":
-                        return subprocess.CompletedProcess(command, 0, "off\\n", "")
+                        return subprocess.CompletedProcess(command, 0, "off\n", "")
                 return super().__call__(command, **kwargs)
         provider = ZFSBlockReplicationProvider(
             source_node_id="node-a", destination_node_id="node-b",
