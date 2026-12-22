@@ -54,7 +54,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.authority.close()
         self.temp.cleanup()
 
-    def _agent(self, *, clock, client_factory, callback=None):
+    def _agent(self, *, clock, client_factory, callback=None, valid_days=30):
         return NodeCertificateRenewalAgent(
             node_id="worker-a",
             identity_dir=str(self.identity_dir),
@@ -62,7 +62,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             server_ca=str(self.authority.cert_path),
             key_passphrase=self.passphrase,
             renew_before_days=10,
-            valid_days=30,
+            valid_days=valid_days,
             client_factory=client_factory,
             on_identity_rotated=callback,
             clock=clock,
@@ -155,6 +155,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             clock=lambda: datetime.now(timezone.utc) + timedelta(days=25),
             client_factory=lambda *args, **kwargs: FakeClient(**kwargs),
             callback=callback,
+            valid_days=90,
         )
         old_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
         with self.assertRaisesRegex(RuntimeError, "reload failure"):
