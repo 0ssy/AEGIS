@@ -226,6 +226,8 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             [{"container_port":0,"host_port":18080}],
             [{"container_port":8080,"host_port":70000}],
             [{"container_port":8080,"host_port":18080,"protocol":"icmp"}],
+            [{"container_port":8080,"host_port":18080,"host_ip":"192.168.1.5"}],
+            [{"container_port":8080,"host_port":18080,"host_ip":[]}],
             [
                 {"container_port":8080,"host_port":18080},
                 {"container_port":8081,"host_port":18080},
