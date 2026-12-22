@@ -188,6 +188,37 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(status,400)
         self.assertIn("scope",body["error"])
 
+    def test_remote_storage_endpoint_submits_to_authenticated_node_gateway(self):
+        from types import SimpleNamespace
+        calls = []
+        self.api.remote_gateway = SimpleNamespace(
+            manage_remote_storage=lambda node_id, payload: (
+                calls.append((node_id, payload)) or {
+                    "node_id": node_id, "command_id": "command-remote-1",
+                    "accepted": True, "status": "ACCEPTED",
+                }
+            )
+        )
+        payload = {
+            "action": "provision", "scope": "project-a",
+            "volume_id": "database", "capacity_bytes": 8192,
+        }
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST", body=payload
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(body["command"]["command_id"], "command-remote-1")
+        self.assertEqual(calls, [("node-b", payload)])
+
+    def test_remote_storage_endpoint_requires_bearer_token(self):
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST",
+            body={"action": "list_volumes", "scope": "project-a"},
+            token=None,
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"], "unauthorized")
+
     def test_unknown_route_returns_404(self):
         status,body=self.request("/v1/not-a-route")
         self.assertEqual(status,404)
