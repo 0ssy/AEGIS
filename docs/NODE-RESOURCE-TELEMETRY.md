@@ -13,7 +13,8 @@ heartbeat paths. It reports:
 - `memory_total_mb` and `memory_available_mb`: Linux `/proc/meminfo`
   values when available.
 - `disk_total_gb` and `disk_available_gb`: filesystem capacity for the
-  configured node data path.
+  Docker daemon's `DockerRootDir` when OCI runtime discovery is available;
+  otherwise the configured node data path is used.
 - `observed_at`: timezone-aware UTC timestamp.
 - `workloads`: optional per-container counters for AEGIS-owned running OCI
   containers: scope/workload/generation identity, CPU percent, memory used and
