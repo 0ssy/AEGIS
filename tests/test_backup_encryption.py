@@ -119,6 +119,18 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         finally:
             other.close()
 
+    def test_stored_backup_checksum_is_verified_before_record_is_returned(self):
+        volume = self.provider.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "data").write_bytes(b"checksum-protected")
+        snapshot = self.provider.create_snapshot("project-a", "database")
+        backup = self.provider.create_backup(snapshot.snapshot_id, "tamper-stored")
+        archive = Path(backup.archive_path)
+        data = bytearray(archive.read_bytes())
+        data[-1] ^= 0x01
+        archive.write_bytes(data)
+        with self.assertRaisesRegex(Exception, "checksum"):
+            self.provider.get_backup(backup.backup_id)
+
     def test_encrypted_backup_rejects_missing_or_wrong_key(self):
         volume = self.provider.provision("project-a", "database", 1024 * 1024)
         (Path(volume.path) / "data").write_text("private")
