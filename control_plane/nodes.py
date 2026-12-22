@@ -137,18 +137,27 @@ class NodeRegistry:
         self._nodes[node_id] = updated
         return updated
 
-    def heartbeat(self, node_id: str, *, identity_fingerprint: str) -> NodeRecord:
+    def heartbeat(
+        self, node_id: str, *, identity_fingerprint: str,
+        resource_usage: Optional[Mapping[str, Any]] = None,
+    ) -> NodeRecord:
         record = self.get(node_id)
         if record.trust_state != NodeTrustState.TRUSTED:
             raise PermissionError("only trusted nodes may publish health evidence")
         if record.identity_fingerprint != identity_fingerprint:
             raise PermissionError("node identity fingerprint does not match")
 
+        metadata = dict(record.metadata)
+        if resource_usage is not None:
+            if not isinstance(resource_usage, Mapping):
+                raise ValueError("resource_usage must be an object")
+            metadata["resource_usage"] = dict(resource_usage)
         updated = self._replace(
             record,
             health=NodeHealth.ONLINE,
             last_heartbeat=datetime.now(timezone.utc).isoformat(),
             generation=record.generation + 1,
+            metadata=metadata,
         )
         self._nodes[node_id] = updated
         return updated
