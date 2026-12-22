@@ -225,12 +225,13 @@ The node-local persistent-storage foundation is now part of `main`:
 - Portable backup import and restore onto a second provider with a different
   node identity.
 - Remote node runtime composition includes its own node-local volume provider.
-- Optional fail-closed live-volume encryption enforcement verifies that the
-  storage root is backed by an active LUKS1/LUKS2 mapper. Local and remote
-  runtime constructors can require this check; encrypted-volume metadata is
-  persisted and the provider refuses to reopen such a database without a
-  successful verifier. The operator retains responsibility for device setup,
-  unlock, recovery keys, and boot-time availability.
+- Optional fail-closed live-volume encryption enforcement (PR #75) verifies
+  both the storage root and its dedicated `volumes` directory against an
+  active LUKS1/LUKS2 mapper. Local and remote runtime constructors can require
+  this check; encrypted-volume metadata is persisted and the provider refuses
+  to reopen such a database without a successful verifier. The operator
+  retains responsibility for device setup, unlock, recovery keys, and
+  boot-time availability. Exact-head CI passed all 627 tests.
 - Signed, replay-protected mTLS streaming exports node-local backup archives to
   the controller. The controller verifies the node-signed metadata, scope,
   credential identity, byte count, and SHA-256 before importing the archive;
@@ -249,11 +250,11 @@ The node-local persistent-storage foundation is now part of `main`:
   when explicitly configured; the default provider remains admission-only.
 - Live acceptance of the host-encryption gate on a participating LUKS host,
   including boot-time unlock, reboot recovery, and workload I/O while the
-  encrypted mapper is mounted. The provider now supports fail-closed
+  encrypted mapper is mounted. PR #75 adds fail-closed
   `require_encrypted_storage` enforcement with the built-in direct-LUKS
   verifier or an operator-supplied verifier. Snapshot archives and portable
   backups separately support optional AES-256-GCM encryption with durable
-  rotation journals and runtime keyring injection.
+  rotation journals and runtime keyring injection (PR #74).
 - Live-volume replication and automatic failover, application-consistent
   online snapshots, and policy-driven recovery-point retention. Remote volume,
   snapshot, and backup management uses the durable command outbox and signed
