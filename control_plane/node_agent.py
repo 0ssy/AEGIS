@@ -372,6 +372,8 @@ class DockerCLIAdapter:
         if network_mode == "project" and scope is not None:
             project_network = self._ensure_project_network(node_id, scope)
         elif network_mode == "overlay" and scope is not None:
+            if self.overlay_network_provider is None:
+                raise RuntimeExecutionError("overlay network provider is unavailable")
             try:
                 project_network = self.overlay_network_provider.ensure_project_network(scope)
             except OverlayNetworkError as exc:
