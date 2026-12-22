@@ -1,6 +1,7 @@
 import json
 import multiprocessing
 from pathlib import Path
+from types import SimpleNamespace
 import queue
 import socket
 import tempfile
@@ -78,7 +79,7 @@ def _remote_node_worker(config, state_path, ready_queue, stop_event, error_queue
             workload_runtime=ProcessRecordingWorkloadRuntime(state_path),
             on_error=on_error,
         )
-        fence_before_start = runtime.fence_store.current()
+        fence_before_start = runtime.fence_store.last_accepted()
         runtime.start()
         ready_queue.put({
             "ready": True,
@@ -152,6 +153,11 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
             credentials=credentials,
             controller_credential=self.controller_credential,
             controller_lease=lambda: ("controller-a", 1, self.lease_until),
+            controller_lease_provider=lambda node_id: SimpleNamespace(
+                controller_id="controller-a",
+                epoch=1,
+                lease_until=self.lease_until,
+            ),
             data_dir=str(self.root / "gateway"),
             server_cert=str(self.controller_cert),
             server_key=str(self.controller_key),
@@ -365,7 +371,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
 
         restarted = self._start_worker()
         self.assertEqual(
-            tuple(restarted["fence_before_start"]),
+            tuple(restarted["fence_before_start"][:2]),
             ("controller-a", 1),
         )
         self._wait_for(
