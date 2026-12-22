@@ -407,80 +407,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         self.assertEqual(len(records_after_restart), 1)
         self.assertEqual(self._drain_errors(), [])
 
-    def test_live_node_survives_heartbeat_network_partition_and_rejects_stale_epoch_after_recovery(self):
-        proxy = PartitionableTCPProxy(("127.0.0.1", self.heartbeat_port))
-        self.addCleanup(proxy.close)
-        self.nodes["node-a"]["heartbeat_url"] = (
-            f"https://127.0.0.1:{proxy.address[1]}"
-        )
 
-        self._start_node("node-a")
-        self._start_node("node-b")
-        self._wait_for(
-            lambda: all(
-                self.fleet.get(node_id).health == NodeHealth.ONLINE
-                for node_id in self.nodes
-            ),
-            "both nodes authenticate before partition",
-        )
-
-        artifact = self.root / "partition-image.tar"
-        artifact.write_bytes(b"network-partition OCI fixture")
-        artifact_id = "sha256:" + "e" * 64
-        for node_id in self.nodes:
-            self.assertTrue(
-                self.gateway.distribute_artifact(
-                    node_id, artifact_id, str(artifact)
-                ).imported
-            )
-
-        proxy.blocked = True
-        self._wait_for(
-            lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
-            "heartbeat loss marks node-a offline",
-            timeout=8,
-        )
-        self.assertTrue(self.processes["node-a"]["process"].is_alive())
-        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
-
-        # The node process and its command endpoint remain alive during the
-        # partition. The controller advances its epoch while node-a is isolated.
-        self.controller_epoch = 2
-        self.lease_until = (
-            datetime.now(timezone.utc) + timedelta(hours=1)
-        ).isoformat()
-        proxy.blocked = False
-        self._wait_for(
-            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
-            "node-a heartbeat recovers through the restored network path",
-            timeout=10,
-        )
-        self.assertTrue(self.processes["node-a"]["process"].is_alive())
-
-        stale, stale_now = self._command(
-            "node-a", "stale-after-partition", 1,
-            "partition-stale-epoch-command", 1,
-        )
-        with self.assertRaises(PermissionError):
-            self._send("node-a", stale, stale_now, 2)
-        self.assertEqual(self._execution_records("node-a"), [])
-
-        fresh, fresh_now = self._command(
-            "node-a", "recovered-workload", 1,
-            "partition-recovered-epoch-command", 2,
-        )
-        self.assertTrue(self._send("node-a", fresh, fresh_now, 2).accepted)
-        self._wait_for(
-            lambda: len(self._execution_records("node-a")) == 1
-            and len(self.repository.agent_acknowledgements("project-shared")) >= 1,
-            "new-epoch workload executes after network recovery",
-        )
-        self.assertEqual(
-            self._execution_records("node-a")[0]["workload_id"],
-            "recovered-workload",
-        )
-        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
-        self.assertEqual(self._drain_node_errors("node-b"), [])
 
 
 if __name__ == "__main__":
@@ -908,6 +835,81 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             self._send("node-a", stale, stale_now, 2)
         self.assertEqual(self._execution_records("node-a")[-1]["workload_id"], "web-a")
         self.assertEqual(self._drain_node_errors("node-a"), [])
+        self.assertEqual(self._drain_node_errors("node-b"), [])
+
+    def test_live_node_survives_heartbeat_network_partition_and_rejects_stale_epoch_after_recovery(self):
+        proxy = PartitionableTCPProxy(("127.0.0.1", self.heartbeat_port))
+        self.addCleanup(proxy.close)
+        self.nodes["node-a"]["heartbeat_url"] = (
+            f"https://127.0.0.1:{proxy.address[1]}"
+        )
+
+        self._start_node("node-a")
+        self._start_node("node-b")
+        self._wait_for(
+            lambda: all(
+                self.fleet.get(node_id).health == NodeHealth.ONLINE
+                for node_id in self.nodes
+            ),
+            "both nodes authenticate before partition",
+        )
+
+        artifact = self.root / "partition-image.tar"
+        artifact.write_bytes(b"network-partition OCI fixture")
+        artifact_id = "sha256:" + "e" * 64
+        for node_id in self.nodes:
+            self.assertTrue(
+                self.gateway.distribute_artifact(
+                    node_id, artifact_id, str(artifact)
+                ).imported
+            )
+
+        proxy.blocked = True
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.OFFLINE,
+            "heartbeat loss marks node-a offline",
+            timeout=8,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
+
+        # The node process and its command endpoint remain alive during the
+        # partition. The controller advances its epoch while node-a is isolated.
+        self.controller_epoch = 2
+        self.lease_until = (
+            datetime.now(timezone.utc) + timedelta(hours=1)
+        ).isoformat()
+        proxy.blocked = False
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "node-a heartbeat recovers through the restored network path",
+            timeout=10,
+        )
+        self.assertTrue(self.processes["node-a"]["process"].is_alive())
+
+        stale, stale_now = self._command(
+            "node-a", "stale-after-partition", 1,
+            "partition-stale-epoch-command", 1,
+        )
+        with self.assertRaises(PermissionError):
+            self._send("node-a", stale, stale_now, 2)
+        self.assertEqual(self._execution_records("node-a"), [])
+
+        fresh, fresh_now = self._command(
+            "node-a", "recovered-workload", 1,
+            "partition-recovered-epoch-command", 2,
+        )
+        self.assertTrue(self._send("node-a", fresh, fresh_now, 2).accepted)
+        self._wait_for(
+            lambda: len(self._execution_records("node-a")) == 1
+            and len(self.repository.agent_acknowledgements("project-shared")) >= 1,
+            "new-epoch workload executes after network recovery",
+        )
+        self.assertEqual(
+            self._execution_records("node-a")[0]["workload_id"],
+            "recovered-workload",
+        )
+        self.assertEqual(self.fleet.get("node-b").health, NodeHealth.ONLINE)
         self.assertEqual(self._drain_node_errors("node-b"), [])
 
 
