@@ -1,0 +1,79 @@
+# Remote node storage management
+
+## Architecture
+
+The controller submits storage operations through the durable command outbox.
+The outbox dispatcher sends the versioned command over the node's existing
+signed mTLS command transport. The node verifies controller identity, lease,
+epoch, replay protection, and command deadline before accepting the operation.
+The node agent executes the operation against its own node-local volume
+provider and returns a terminal acknowledgement over the authenticated
+acknowledgement channel.
+
+Remote commands are asynchronous. HTTP 202 means the node accepted the command
+for execution, not that the volume operation has completed. Poll the command
+status endpoint until it reports a terminal `SUCCEEDED`, `FAILED`, or
+`REJECTED` result.
+
+## API
+
+The local control-plane API remains loopback-only and requires its bearer token.
+Remote storage operations use:
+
+```http
+POST /v1/nodes/{node_id}/storage
+Authorization: Bearer <local-control-plane-token>
+Content-Type: application/json
+```
+
+Supported action payloads:
+
+```json
+{"action":"provision","scope":"project-a","volume_id":"database","capacity_bytes":1073741824}
+{"action":"inspect","scope":"project-a","volume_id":"database"}
+{"action":"delete","scope":"project-a","volume_id":"database"}
+{"action":"snapshot","scope":"project-a","volume_id":"database"}
+{"action":"restore_snapshot","scope":"project-a","snapshot_id":"snapshot-id","new_volume_id":"database-restored"}
+{"action":"backup","scope":"project-a","snapshot_id":"snapshot-id"}
+{"action":"list_volumes","scope":"project-a"}
+{"action":"list_snapshots","scope":"project-a","volume_id":"database"}
+{"action":"list_backups","scope":"project-a","volume_id":"database"}
+{"action":"delete_snapshot","scope":"project-a","snapshot_id":"snapshot-id"}
+{"action":"delete_backup","scope":"project-a","backup_id":"backup-id"}
+```
+
+The response includes a `command_id`. Poll:
+
+```http
+GET /v1/nodes/{node_id}/storage/commands/{command_id}?scope=project-a
+Authorization: Bearer <local-control-plane-token>
+```
+
+Before terminal acknowledgement, the response reports outbox delivery state.
+After acknowledgement, it returns the terminal node status and structured
+result. Node-local filesystem paths are deliberately omitted from all remote
+responses.
+
+## Safety properties
+
+- The target node must be TRUSTED and ONLINE at submission time.
+- The command is staged in SQLite before delivery; the normal at-least-once
+  outbox dispatcher and node inbox idempotency protect retries.
+- The signed mTLS command envelope carries the live controller identity,
+  epoch, sequence, nonce, and lease deadline.
+- Storage commands do not modify workload-generation fencing records.
+- Every operation requires an explicit project scope. Snapshot and backup
+  restore/delete operations verify the resource's stored scope before acting.
+- The node only operates on its own configured volume provider. The controller
+  cannot supply a host path.
+- Host paths and archive filesystem paths are never returned to the controller.
+- The final acknowledgement is persisted only when it matches the staged
+  outbox command identity.
+
+## Limitations
+
+This provides remote management of node-local volumes, snapshots, and backups.
+It does not replicate live volume contents, provide application-consistent
+online snapshots, automatically fail over volumes, or make node-local storage
+portable without an explicit backup/restore transfer. Backup bytes still need
+a separate authenticated transfer path when the controller must export them.
