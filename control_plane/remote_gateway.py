@@ -138,6 +138,15 @@ class RemoteTransportGateway:
         self.controller_lease_provider = controller_lease_provider
         self.local_inbox_for_node = local_inbox_for_node
         self.on_error = on_error
+        authority_crl = getattr(
+            getattr(enrollment_service, "authority", None), "crl_path", None
+        )
+        self.node_client_crl = (
+            node_client_crl or (str(authority_crl) if authority_crl is not None else None)
+        )
+        if node_client_crl is not None and authority_crl is not None:
+            if Path(node_client_crl).expanduser().resolve() != Path(authority_crl).expanduser().resolve():
+                raise ValueError("node_client_crl must match the enrollment authority CRL")
 
         self.ack_replay_guard = SQLiteReplayGuard(
             str(self.data_dir / "acknowledgement-replay.sqlite")
@@ -172,7 +181,7 @@ class RemoteTransportGateway:
             server_key=server_key,
             client_ca=node_client_ca,
             peer_identity_verifier=peer_identity_verifier,
-            client_crl=node_client_crl,
+            client_crl=self.node_client_crl,
         )
         self.heartbeat_server = ControlPlaneHeartbeatHTTPServer(
             self.heartbeat_receiver,
