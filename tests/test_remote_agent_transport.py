@@ -464,14 +464,16 @@ class TestControlPlaneTLSReload(unittest.TestCase):
             )
             server.server = SimpleNamespace(socket=Mock())
             context = Mock()
-            with patch("control_plane.remote_agent_transport.ssl.SSLContext", return_value=context):
-                server.reload_client_trust()
-            context.load_cert_chain.assert_called_once_with(
-                "/certs/controller.pem", "/certs/controller.key"
+            context.verify_flags = 0
+            server._tls_context = context
+            server.reload_client_trust()
+            self.assertEqual(
+                context.load_verify_locations.call_args_list,
+                [
+                    unittest.mock.call(cafile="/certs/node-ca.pem"),
+                    unittest.mock.call(cafile="/certs/node-crl.pem"),
+                ],
             )
-            context.load_verify_locations.assert_any_call(cafile="/certs/node-ca.pem")
-            context.load_verify_locations.assert_any_call(cafile="/certs/node-crl.pem")
-            self.assertIs(server.server.socket.context, context)
             self.assertIs(server._tls_context, context)
 
 
