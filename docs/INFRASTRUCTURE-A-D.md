@@ -340,5 +340,6 @@ Docker-daemon acceptance remains a separate operator validation.
   and enforcement (627 tests). PR #76 adds authenticated certificate renewal
   without a second bootstrap token (632 tests). PR #77 adds the mTLS renewal
   HTTP transport and real client/server integration coverage (633 tests).
-  PR #78 adds authenticated encrypted backup replication between trusted
-  online nodes; exact-head CI passed 631 tests.
+  PR #80 adds authenticated encrypted backup replication between trusted
+  online nodes; exact-head CI passed 637 tests after incorporating the
+  certificate-renewal work merged on main.
