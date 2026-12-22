@@ -8,13 +8,17 @@ from pathlib import Path
 import unittest
 from types import SimpleNamespace
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from control_plane.agent_commands import AgentCommand, AgentOperation
 from control_plane.fleet import NodeFleet
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeHealth
-from control_plane.pki import NodeCertificateAuthority, generate_identity_csr
+from control_plane.pki import (
+    NodeCertificateAuthority, NodeEnrollmentService, generate_identity_csr,
+)
+from control_plane.certificate_renewal_agent import NodeCertificateRenewalAgent
 from control_plane.remote_gateway import RemoteNodeEndpoint, RemoteTransportGateway
 from control_plane.remote_runtime import RemoteNodeAgentRuntime
 from control_plane.secure_transport import AgentCredential, InMemoryCredentialProvider
@@ -174,6 +178,9 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
     def tearDown(self):
         self.node_runtime.close()
         self.gateway.close()
+        enrollment = getattr(self, "enrollment_service", None)
+        if enrollment is not None:
+            enrollment.close()
         self.repository.close()
         self.authority.close()
         self.temp.cleanup()
@@ -207,6 +214,237 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail(f"timed out waiting for {description}; observed errors={self.errors!r}")
+
+    def test_runtime_rotates_node_identity_and_keeps_command_heartbeat_ack_live_after_controller_restart(self):
+        # Replace the static test runtime with one using an enrolled, encrypted
+        # generation-based identity and a supervised renewal agent.
+        self.node_runtime.close()
+        self.gateway.close()
+
+        self.enrollment_service = NodeEnrollmentService(
+            fleet=self.fleet,
+            authority=self.authority,
+            database_path=str(self.root / "enrollment.sqlite"),
+        )
+        passphrase = b"runtime-renewal-private-key-passphrase"
+        encrypted_key, csr = generate_identity_csr(
+            "node",
+            "node-a",
+            passphrase=passphrase,
+            ip_addresses=("127.0.0.1",),
+        )
+        token = self.enrollment_service.issue_bootstrap_token("node-a")
+        initial_certificate = self.enrollment_service.enroll(
+            "node-a", token, csr, valid_days=30
+        )
+        identity_dir = self.root / "node-a-identity"
+        NodeCertificateRenewalAgent.install_initial_identity(
+            str(identity_dir), initial_certificate, encrypted_key
+        )
+        certificate_path = str(identity_dir / "current" / "cert.pem")
+        private_key_path = str(identity_dir / "current" / "key.pem")
+        self.renewal_port = unused_port()
+        self.enrollment_port = unused_port()
+
+        renewal_agent = NodeCertificateRenewalAgent(
+            node_id="node-a",
+            identity_dir=str(identity_dir),
+            renewal_url=f"https://127.0.0.1:{self.renewal_port}",
+            server_ca=str(self.ca_path),
+            key_passphrase=passphrase,
+            renew_before_days=30,
+            valid_days=90,
+        )
+        self.node_runtime = RemoteNodeAgentRuntime(
+            node_id="node-a",
+            data_dir=str(self.root / "node-a-renewal-runtime"),
+            controller_id="controller-a",
+            controller_key_id="controller-key",
+            controller_secret=self.controller_credential.secret,
+            node_key_id="node-key",
+            node_secret=self.node_credential.secret,
+            acknowledgement_url=f"https://127.0.0.1:{self.ack_port}",
+            heartbeat_url=f"https://127.0.0.1:{self.heartbeat_port}",
+            control_plane_ca=str(self.ca_path),
+            node_client_cert=certificate_path,
+            node_client_key=private_key_path,
+            node_server_cert=certificate_path,
+            node_server_key=private_key_path,
+            controller_client_ca=str(self.ca_path),
+            listen_host="127.0.0.1",
+            listen_port=self.node_port,
+            poll_interval_seconds=0.05,
+            heartbeat_interval_seconds=0.1,
+            capabilities=("oci",),
+            workload_runtime=self.runtime,
+            on_error=lambda component, exc: self.errors.append((component, str(exc))),
+            peer_identity_verifier=self.authority.verify_peer_identity,
+            certificate_renewal_agent=renewal_agent,
+            node_tls_key_password=passphrase,
+        )
+
+        def build_gateway():
+            return RemoteTransportGateway(
+                repository=self.repository,
+                fleet=self.fleet,
+                credentials=self.credentials,
+                controller_credential=self.controller_credential,
+                controller_lease=lambda: (
+                    "controller-a", 1, self.lease_until
+                ),
+                controller_lease_provider=lambda node_id: SimpleNamespace(
+                    controller_id="controller-a",
+                    epoch=1,
+                    lease_until=self.lease_until,
+                ),
+                data_dir=str(self.root / "gateway"),
+                server_cert=str(self.controller_cert),
+                server_key=str(self.controller_key),
+                node_client_ca=str(self.ca_path),
+                controller_client_cert=str(self.controller_cert),
+                controller_client_key=str(self.controller_key),
+                remote_nodes=(
+                    RemoteNodeEndpoint(
+                        "node-a",
+                        f"https://127.0.0.1:{self.node_port}",
+                        str(self.ca_path),
+                    ),
+                ),
+                acknowledgement_host="127.0.0.1",
+                acknowledgement_port=self.ack_port,
+                heartbeat_host="127.0.0.1",
+                heartbeat_port=self.heartbeat_port,
+                heartbeat_timeout_seconds=10,
+                monitor_interval_seconds=0.1,
+                on_error=lambda component, exc: self.errors.append((component, str(exc))),
+                peer_identity_verifier=self.authority.verify_peer_identity,
+                enrollment_service=self.enrollment_service,
+                enrollment_host="127.0.0.1",
+                enrollment_port=self.enrollment_port,
+                renewal_host="127.0.0.1",
+                renewal_port=self.renewal_port,
+            )
+
+        self.gateway = build_gateway()
+        self.gateway.start()
+        self.node_runtime.start()
+
+        self._wait_for(
+            lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
+            "initial mTLS heartbeat from enrolled node",
+        )
+        heartbeat_before_rotation = self.repository.node_heartbeats()[0]["received_at"]
+        old_certificate = initial_certificate
+
+        self._wait_for(
+            lambda: (identity_dir / "current" / "cert.pem").read_bytes() != old_certificate,
+            "automatic node certificate renewal and atomic identity switch",
+            timeout=15,
+        )
+        new_certificate = (identity_dir / "current" / "cert.pem").read_bytes()
+        self.assertFalse(
+            self.authority.verify_identity(old_certificate, "node", "node-a")
+        )
+        self.assertTrue(
+            self.authority.verify_identity(new_certificate, "node", "node-a")
+        )
+        self.assertEqual(self.authority.crl_reload_errors, ())
+        self._wait_for(
+            lambda: self.repository.node_heartbeats()[0]["received_at"]
+            != heartbeat_before_rotation,
+            "heartbeat authenticated with rotated node identity",
+        )
+
+        artifact_id = "sha256:" + "e" * 64
+        archive = self.root / "renewal-runtime-artifact.tar"
+        archive.write_bytes(b"deterministic OCI archive for renewal runtime")
+        receipt = self.gateway.distribute_artifact(
+            "node-a", artifact_id, str(archive)
+        )
+        self.assertTrue(receipt.imported)
+        self.assertIn(artifact_id, self.runtime.imported)
+
+        def deliver_command(command_id, expected_ack_count):
+            now = datetime.now(timezone.utc)
+            scope = "project-renewal-runtime"
+            command = AgentCommand(
+                target_node_id="node-a",
+                workload_id="web",
+                workload_generation=expected_ack_count,
+                operation=AgentOperation.START_WORKLOAD,
+                controller_id="controller-a",
+                controller_epoch=1,
+                idempotency_key=f"renewal-runtime-{expected_ack_count}",
+                correlation_id=f"renewal-runtime-trace-{expected_ack_count}",
+                issued_at=(now - timedelta(seconds=1)).isoformat(),
+                deadline=(now + timedelta(minutes=2)).isoformat(),
+                payload={
+                    "artifact_id": artifact_id,
+                    "runtime": "oci",
+                    "scope": scope,
+                },
+                command_id=command_id,
+            )
+            revisions = self.repository.revisions(scope)
+            self.repository.enqueue_commands(
+                scope,
+                expected_desired_revision=revisions.desired_revision,
+                expected_actual_revision=revisions.actual_revision,
+                commands=(command,),
+                now=now,
+            )
+            accepted = self.gateway.inbox_for_node("node-a").accept(
+                command,
+                current_controller_id="controller-a",
+                current_controller_epoch=1,
+                now=now,
+            )
+            self.assertTrue(accepted.accepted)
+            self._wait_for(
+                lambda: len(self.repository.agent_acknowledgements(scope))
+                >= expected_ack_count,
+                f"durable acknowledgement {expected_ack_count}",
+            )
+            self.assertEqual(
+                self.node_runtime.inbox.get(command_id)["status"], "SUCCEEDED"
+            )
+
+        deliver_command("renewal-runtime-command-before-restart", 1)
+        self.assertEqual(len(self.runtime.started), 1)
+
+        # Restart the controller gateway while leaving the node runtime alive.
+        # Its next heartbeat and acknowledgement must reconnect with the new
+        # certificate and the controller must rehydrate CA/CRL listener state.
+        heartbeat_before_restart = self.repository.node_heartbeats()[0]["received_at"]
+        self.gateway.close()
+        self.gateway = build_gateway()
+        self.gateway.start()
+        self._wait_for(
+            lambda: self.repository.node_heartbeats()[0]["received_at"]
+            != heartbeat_before_restart,
+            "node heartbeat after controller gateway restart",
+            timeout=12,
+        )
+        self.assertEqual(self.fleet.get("node-a").health, NodeHealth.ONLINE)
+        deliver_command("renewal-runtime-command-after-restart", 2)
+        self.assertEqual(len(self.runtime.started), 2)
+        old_certificate_der = x509.load_pem_x509_certificate(
+            old_certificate
+        ).public_bytes(serialization.Encoding.DER)
+        new_certificate_der = x509.load_pem_x509_certificate(
+            new_certificate
+        ).public_bytes(serialization.Encoding.DER)
+        self.assertFalse(
+            self.authority.verify_peer_identity(
+                old_certificate_der, "node", "node-a"
+            )
+        )
+        self.assertTrue(
+            self.authority.verify_peer_identity(
+                new_certificate_der, "node", "node-a"
+            )
+        )
+        self.assertEqual(self.authority.crl_reload_errors, ())
 
     def test_remote_node_heartbeats_receives_artifact_executes_and_reports_ack(self):
         self._wait_for(

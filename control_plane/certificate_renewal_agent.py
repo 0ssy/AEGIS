@@ -142,7 +142,12 @@ class NodeCertificateRenewalAgent:
                 raise ValueError("renewal clock must be timezone-aware")
             try:
                 old_cert = x509.load_pem_x509_certificate(self.certificate_path.read_bytes())
-                old_uris = old_cert.extensions.get_extension_for_class(SubjectAlternativeName).value.get_values_for_type(UniformResourceIdentifier)
+                old_san = old_cert.extensions.get_extension_for_class(SubjectAlternativeName).value
+                old_uris = old_san.get_values_for_type(UniformResourceIdentifier)
+                old_dns_names = tuple(old_san.get_values_for_type(x509.DNSName))
+                old_ip_addresses = tuple(
+                    str(address) for address in old_san.get_values_for_type(x509.IPAddress)
+                )
             except (ValueError, x509.ExtensionNotFound) as exc:
                 raise RenewalAgentError("current node certificate is invalid") from exc
             if old_uris != [NodeCertificateAuthority.identity_uri("node", self.node_id)]:
@@ -154,7 +159,16 @@ class NodeCertificateRenewalAgent:
             if old_expiry - now > self.renew_before:
                 return RenewalAgentStatus.NOT_DUE
 
-            new_key, csr = generate_identity_csr("node", self.node_id, passphrase=self.key_passphrase)
+            # Preserve endpoint SANs (DNS/IP) from the active certificate.
+            # A renewal must not silently remove the names used by the node's
+            # inbound HTTPS command endpoint.
+            new_key, csr = generate_identity_csr(
+                "node",
+                self.node_id,
+                passphrase=self.key_passphrase,
+                dns_names=old_dns_names,
+                ip_addresses=old_ip_addresses,
+            )
             client = self.client_factory(
                 self.renewal_url, server_ca=self.server_ca,
                 client_cert=str(self.certificate_path), client_key=str(self.private_key_path),
@@ -219,7 +233,17 @@ class NodeCertificateRenewalAgent:
             cert = x509.load_pem_x509_certificate(certificate_pem)
             csr = x509.load_pem_x509_csr(csr_pem)
             ca = x509.load_pem_x509_certificate(Path(self.server_ca).read_bytes())
-            uris = cert.extensions.get_extension_for_class(SubjectAlternativeName).value.get_values_for_type(UniformResourceIdentifier)
+            new_san = cert.extensions.get_extension_for_class(SubjectAlternativeName).value
+            uris = new_san.get_values_for_type(UniformResourceIdentifier)
+            dns_names = tuple(new_san.get_values_for_type(x509.DNSName))
+            ip_addresses = tuple(
+                str(address) for address in new_san.get_values_for_type(x509.IPAddress)
+            )
+            old_san = old_cert.extensions.get_extension_for_class(SubjectAlternativeName).value
+            old_dns_names = tuple(old_san.get_values_for_type(x509.DNSName))
+            old_ip_addresses = tuple(
+                str(address) for address in old_san.get_values_for_type(x509.IPAddress)
+            )
             names = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         except (ValueError, x509.ExtensionNotFound) as exc:
             raise RenewalAgentError("renewal response contains an invalid certificate") from exc
@@ -227,6 +251,7 @@ class NodeCertificateRenewalAgent:
         if (cert.issuer != ca.subject or uris != [NodeCertificateAuthority.identity_uri("node", self.node_id)]
             or len(names) != 1 or names[0].value != self.node_id
             or cert.public_key().public_numbers() != csr.public_key().public_numbers()
+            or dns_names != old_dns_names or ip_addresses != old_ip_addresses
             or self._not_before(cert) > now or self._not_after(cert) <= now
             or self._not_after(cert) < self._not_after(old_cert)):
             raise RenewalAgentError("renewal certificate identity, validity, or CSR key is invalid")
