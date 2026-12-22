@@ -340,7 +340,8 @@ class ZFSBlockReplicationProvider:
         mountpoint = self.destination_mountpoint(policy)
         if (
             not isinstance(mountpoint, str) or not mountpoint.startswith("/")
-            or mountpoint == "/" or ".." in mountpoint.split("/")
+            or mountpoint == "/" or posixpath.normpath(mountpoint) != mountpoint
+            or ".." in mountpoint.split("/")
             or "\\" in mountpoint or "," in mountpoint
         ):
             raise ValueError("destination mountpoint must be an absolute normalized non-root path")
