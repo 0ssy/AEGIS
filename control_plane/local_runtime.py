@@ -6,7 +6,9 @@ loopback API without claiming multi-node control-plane HA.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
+import hashlib
 import os
 from pathlib import Path
 import threading
@@ -17,7 +19,7 @@ from typing import Any, Callable, Mapping, Optional
 from .agent_commands import AgentCommandInbox
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
 from .contracts import Ownership
-from .deployment import DeploymentError, DeploymentService
+from .deployment import DeploymentError, DeploymentRequest, DeploymentService
 from .durable_scheduler import DurableSchedulerStore
 from .http_api import AegisHTTPAPI
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
@@ -276,6 +278,7 @@ class LocalControlPlaneRuntime:
             secret_store=self.secret_store,
             volume_provider=self.volume_provider,
             rollout_store=self.rollout_store,
+            rollout_submitter=None,
             volume_replication_store=self.volume_replication_store,
             host="127.0.0.1",
             port=api_port,
@@ -288,6 +291,175 @@ class LocalControlPlaneRuntime:
         self._started = False
         self._closed = False
         self._lifecycle_lock = threading.Lock()
+
+    def configure_managed_rollouts(
+        self, ingress_controller: Any, *, stabilization_seconds: float = 30.0,
+        readiness_timeout_seconds: float = 120.0,
+    ) -> None:
+        """Wire deployment, node health, ingress, rollback, and cleanup adapters."""
+        with self._lifecycle_lock:
+            if self._started or self._closed:
+                raise LocalRuntimeError("managed rollouts must be configured before runtime startup")
+            if not callable(getattr(ingress_controller, "switch_rollout_target", None)):
+                raise ValueError("ingress_controller must expose switch_rollout_target")
+            if not callable(getattr(getattr(ingress_controller, "store", None), "get", None)):
+                raise ValueError("ingress_controller must expose its durable route store")
+
+            def readiness(record):
+                snapshot = self.repository.load_snapshot(record.scope)
+                observed = next((item for item in snapshot.actual.resources
+                    if item.resource.resource_id == record.target_instance_id
+                    and item.resource.provider == "local"
+                    and item.resource.resource_type == "workload"
+                    and item.resource.metadata.get("node_id") == record.target_node_id), None)
+                if observed is None:
+                    return None
+                spec = observed.spec
+                if spec.get("generation") != record.target_generation:
+                    return False
+                status = spec.get("_aegis_status", spec.get("status"))
+                running = spec.get("_aegis_running", status == "running")
+                if status in {"exited", "dead", "stopped", "failed"} or running is False:
+                    return False
+                if status != "running" or running is not True:
+                    return None
+                health = spec.get("_aegis_health_status")
+                if health == "healthy":
+                    return True
+                if health == "unhealthy":
+                    return False
+                return None
+
+            def restore_previous(record):
+                if record.previous_generation is None:
+                    return
+                snapshot = self.repository.load_snapshot(record.scope)
+                previous = next((item for item in snapshot.desired.resources
+                    if item.resource.resource_id == record.previous_instance_id
+                    and item.resource.metadata.get("node_id") == record.previous_node_id), None)
+                if previous is None or previous.spec.get("generation") != record.previous_generation:
+                    raise LocalRuntimeError("previous workload generation is no longer present in desired state")
+
+            def remove_instance(record, instance_id, generation, node_id):
+                deliveries = self.deployment_service.remove_workload(
+                    record.scope, instance_id,
+                    expected_generation=generation,
+                    expected_node_id=node_id,
+                )
+                snapshot = self.repository.load_snapshot(record.scope)
+                still_running = any(
+                    item.resource.resource_id == instance_id
+                    and item.resource.metadata.get("node_id") == node_id
+                    for item in snapshot.actual.resources
+                )
+                if still_running and not deliveries:
+                    raise LocalRuntimeError(
+                        f"stop for workload instance {instance_id!r} is deferred until its node is reachable"
+                    )
+                return deliveries
+
+            def stop_candidate(record):
+                remove_instance(
+                    record, record.target_instance_id,
+                    record.target_generation, record.target_node_id,
+                )
+
+            def stop_previous(record):
+                if record.previous_generation is None or record.previous_node_id is None:
+                    return
+                remove_instance(
+                    record, record.previous_instance_id,
+                    record.previous_generation, record.previous_node_id,
+                )
+
+            self._ingress_controller = ingress_controller
+            self.rollout_coordinator = RolloutCoordinator(
+                self.rollout_store,
+                readiness=readiness,
+                switch_traffic=ingress_controller.switch_rollout_target,
+                restore_previous=restore_previous,
+                stop_candidate=stop_candidate,
+                stop_previous=stop_previous,
+                stabilization_seconds=stabilization_seconds,
+                readiness_timeout_seconds=readiness_timeout_seconds,
+                clock=self._clock,
+            )
+            self.api.rollout_submitter = self.start_progressive_rollout
+
+    def start_progressive_rollout(
+        self, request: DeploymentRequest, target_node_id: str,
+    ):
+        """Deploy a distinct candidate instance on another trusted node."""
+        coordinator = self.rollout_coordinator
+        ingress = getattr(self, "_ingress_controller", None)
+        if coordinator is None or ingress is None:
+            raise DeploymentError("managed progressive rollouts are not configured")
+        if not isinstance(request, DeploymentRequest):
+            raise TypeError("request must be a DeploymentRequest")
+        if request.readiness_probe != "oci_healthcheck":
+            raise DeploymentError("progressive rollouts require the OCI health-check readiness probe")
+        if request.config.get("volumes"):
+            raise DeploymentError("stateful cross-node rollouts remain disabled until volume handoff is fenced")
+        if not isinstance(target_node_id, str) or not target_node_id.strip():
+            raise ValueError("target_node_id is required")
+        if request.node_id not in {"auto", target_node_id}:
+            raise DeploymentError("request node_id conflicts with the rollout target node")
+        if target_node_id != self.node_id:
+            if self.remote_gateway is None:
+                raise DeploymentError("cross-node rollouts require an attached trusted RemoteTransportGateway")
+            from .nodes import NodeHealth, NodeTrustState
+            try:
+                target = self.remote_gateway.fleet.get(target_node_id)
+            except KeyError as exc:
+                raise DeploymentError("rollout target node is not enrolled") from exc
+            if target.trust_state != NodeTrustState.TRUSTED or target.health != NodeHealth.ONLINE:
+                raise DeploymentError("rollout target node must be trusted and ONLINE")
+        try:
+            ingress.store.get(request.build.scope, request.workload_id)
+        except KeyError as exc:
+            raise DeploymentError("a managed ingress route must be published before progressive rollout") from exc
+
+        snapshot = self.repository.load_snapshot(request.build.scope)
+        previous = [item for item in snapshot.desired.resources
+            if item.resource.provider == "local"
+            and item.resource.resource_type == "workload"
+            and item.resource.ownership == Ownership.AEGIS
+            and item.resource.metadata.get("logical_workload_id", item.resource.resource_id) == request.workload_id]
+        if len(previous) > 1:
+            raise DeploymentError("logical workload has multiple desired instances; resolve the existing rollout first")
+        previous_item = previous[0] if previous else None
+        previous_generation = None
+        previous_node_id = None
+        previous_instance_id = None
+        if previous_item is not None:
+            previous_generation = previous_item.spec.get("generation")
+            previous_node_id = previous_item.resource.metadata.get("node_id")
+            previous_instance_id = previous_item.resource.resource_id
+            if not isinstance(previous_generation, int) or isinstance(previous_generation, bool):
+                raise DeploymentError("previous workload has an invalid generation")
+            if not isinstance(previous_node_id, str) or not previous_node_id.strip():
+                raise DeploymentError("previous workload has no node identity")
+            if previous_node_id == target_node_id:
+                raise DeploymentError("progressive rollout requires a different target node")
+            if request.generation <= previous_generation:
+                raise DeploymentError("target generation must be newer than the current desired generation")
+        target_digest = hashlib.sha256(
+            f"{request.build.scope}\\0{request.workload_id}\\0{request.generation}\\0{target_node_id}".encode("utf-8")
+        ).hexdigest()[:24]
+        target_instance_id = "aegis-rollout-" + target_digest
+        candidate = replace(request, node_id=target_node_id, instance_id=target_instance_id)
+        return coordinator.start(
+            scope=request.build.scope,
+            workload_id=request.workload_id,
+            previous_generation=previous_generation,
+            previous_node_id=previous_node_id,
+            previous_instance_id=previous_instance_id,
+            target_generation=request.generation,
+            target_node_id=target_node_id,
+            target_instance_id=target_instance_id,
+            deploy=lambda: self.deployment_service.deploy(candidate),
+            stateful=False,
+        )
 
     def attach_remote_gateway(self, gateway: Any) -> None:
         """Attach controller-side mTLS transports before runtime startup."""
@@ -495,6 +667,17 @@ class LocalControlPlaneRuntime:
                         name=f"aegis-volume-replication-{policy.replication_id[:8]}",
                         daemon=True,
                     ))
+            if self.rollout_coordinator is not None:
+                self._threads.append(threading.Thread(
+                    target=self.rollout_coordinator.run_forever,
+                    args=(self._stop,),
+                    kwargs={
+                        "interval_seconds": min(1.0, self.reconciliation_interval_seconds),
+                        "on_error": lambda exc: self._report("rollout", exc),
+                    },
+                    name="aegis-rollout-coordinator",
+                    daemon=True,
+                ))
             for thread in self._threads:
                 thread.start()
             self._started = True

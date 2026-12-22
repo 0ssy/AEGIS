@@ -54,6 +54,7 @@ class DeploymentRequest:
     config: Mapping[str, Any]
     readiness_probe: Optional[str] = None
     resource_contract_version: str = "1.0"
+    instance_id: Optional[str] = None
 
     def __post_init__(self):
         if not isinstance(self.build, BuildRequest):
@@ -62,6 +63,11 @@ class DeploymentRequest:
             raise ValueError("workload_id is required")
         if not isinstance(self.node_id, str) or not self.node_id.strip():
             raise ValueError("node_id is required")
+        if self.instance_id is not None and (
+            not isinstance(self.instance_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.instance_id)
+        ):
+            raise ValueError("instance_id must be a safe workload instance identifier")
         if (
             not isinstance(self.generation, int) or isinstance(self.generation, bool)
             or self.generation < 1
@@ -459,13 +465,7 @@ class DeploymentService:
                     reason=f"remote artifact distribution failed: {str(exc)[:500]}",
                     target_node_id=target_node_id,
                 )
-        resource = ResourceRef(
-            resource_id=request.workload_id,
-            resource_type="workload",
-            provider="local",
-            ownership=Ownership.AEGIS,
-            metadata={"node_id": target_node_id},
-        )
+        resource = self._resource_ref(request, node_id=target_node_id)
         runtime_config = {
             key: value for key, value in request.config.items()
             if key != "egress_policy"
@@ -526,7 +526,7 @@ class DeploymentService:
             controller_epoch=controller_epoch,
         )
         decision = next(
-            (item for item in batch.decisions if item.resource_id == request.workload_id),
+            (item for item in batch.decisions if item.resource_id == self._instance_id(request)),
             None,
         )
         if decision is None:
@@ -569,6 +569,80 @@ class DeploymentService:
         )
 
 
+    def remove_workload(
+        self, scope: str, instance_id: str, *,
+        expected_generation: int, expected_node_id: str,
+    ) -> tuple[Any, ...]:
+        """Remove one exact workload instance and enqueue its stop when reachable."""
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("scope is required")
+        if not isinstance(instance_id, str) or not instance_id.strip():
+            raise ValueError("instance_id is required")
+        if not isinstance(expected_generation, int) or isinstance(expected_generation, bool) or expected_generation < 1:
+            raise ValueError("expected_generation must be a positive integer")
+        if not isinstance(expected_node_id, str) or not expected_node_id.strip():
+            raise ValueError("expected_node_id is required")
+        snapshot = self.repository.load_snapshot(scope)
+        desired = next((item for item in snapshot.desired.resources
+                        if item.resource.resource_id == instance_id
+                        and item.resource.provider == "local"
+                        and item.resource.resource_type == "workload"), None)
+        actual = next((item for item in snapshot.actual.resources
+                       if item.resource.resource_id == instance_id
+                       and item.resource.provider == "local"
+                       and item.resource.resource_type == "workload"), None)
+        current = desired or actual
+        if current is None:
+            if self.placement_scheduler is not None:
+                self.placement_scheduler.release(f"{scope}:{instance_id}")
+            return ()
+        for item in (desired, actual):
+            if item is None:
+                continue
+            if item.resource.ownership != Ownership.AEGIS:
+                raise DeploymentConflictError("only AEGIS-managed workload instances can be removed")
+            if item.resource.metadata.get("node_id") != expected_node_id:
+                raise DeploymentConflictError("workload instance node identity changed")
+            if item.spec.get("generation") != expected_generation:
+                raise DeploymentConflictError("workload instance generation changed")
+        if desired is not None:
+            resources = tuple(
+                item for item in snapshot.desired.resources
+                if item.resource.resource_id != instance_id
+            )
+            now = self.clock()
+            if now.tzinfo is None:
+                raise ValueError("deployment clock must be timezone-aware")
+            self.repository.replace_desired(
+                DesiredState(
+                    resources=resources, scope=scope,
+                    observed_at=now.astimezone(timezone.utc).isoformat(),
+                ),
+                expected_revision=snapshot.revision.desired_revision,
+            )
+        if actual is None:
+            if self.placement_scheduler is not None:
+                self.placement_scheduler.release(f"{scope}:{instance_id}")
+            return ()
+        controller_id, controller_epoch = self.current_controller()
+        batch = self.reconciliation.plan(
+            scope, controller_id=controller_id, controller_epoch=controller_epoch,
+        )
+        decision = next((item for item in batch.decisions
+                         if item.resource_id == instance_id), None)
+        if decision is None or decision.action == "NOOP" or not decision.authorized or decision.command is None:
+            return ()
+        deliveries = self.reconciliation.enqueue(
+            replace(batch, decisions=(decision,)),
+            inbox_for_node=self.inbox_for_node,
+            current_controller_id=controller_id,
+            current_controller_epoch=controller_epoch,
+            current_controller=self.current_controller,
+        )
+        if self.placement_scheduler is not None and deliveries:
+            self.placement_scheduler.release(f"{scope}:{instance_id}")
+        return tuple(deliveries)
+
     def _volume_affinity(self, request: DeploymentRequest) -> Optional[str]:
         mounts = request.config.get("volumes", ())
         if not mounts:
@@ -610,11 +684,12 @@ class DeploymentService:
         self, request: DeploymentRequest, *, forced_node_id: Optional[str] = None,
     ) -> tuple[str, Optional[str], bool]:
         scope = request.build.scope
-        workload_key = f"{scope}:{request.workload_id}"
+        instance_id = self._instance_id(request)
+        workload_key = f"{scope}:{instance_id}"
         existing_snapshot = self.repository.load_snapshot(scope)
         existing = next(
             (item for item in existing_snapshot.desired.resources
-             if item.resource.resource_id == request.workload_id
+             if item.resource.resource_id == instance_id
              and item.resource.resource_type == "workload"
              and item.resource.provider == "local"),
             None,
@@ -719,7 +794,7 @@ class DeploymentService:
         all_resources = snapshot.desired.resources + snapshot.actual.resources
         for item in all_resources:
             if (
-                item.resource.resource_id == request.workload_id
+                item.resource.resource_id == self._instance_id(request)
                 and not (
                     item.resource.provider == "local"
                     and item.resource.resource_type == "workload"
@@ -729,7 +804,7 @@ class DeploymentService:
                     "workload_id collides with another resource identity in this project"
                 )
             if (
-                item.resource.resource_id == request.workload_id
+                item.resource.resource_id == self._instance_id(request)
                 and item.resource.provider == "local"
                 and item.resource.resource_type == "workload"
                 and item.resource.ownership != Ownership.AEGIS
@@ -775,13 +850,22 @@ class DeploymentService:
                 )
 
     @staticmethod
-    def _resource_ref(request: DeploymentRequest) -> ResourceRef:
+    def _instance_id(request: DeploymentRequest) -> str:
+        return request.instance_id or request.workload_id
+
+    @staticmethod
+    def _resource_ref(
+        request: DeploymentRequest, *, node_id: Optional[str] = None,
+    ) -> ResourceRef:
         return ResourceRef(
-            resource_id=request.workload_id,
+            resource_id=DeploymentService._instance_id(request),
             resource_type="workload",
             provider="local",
             ownership=Ownership.AEGIS,
-            metadata={"node_id": request.node_id},
+            metadata={
+                "node_id": node_id or request.node_id,
+                "logical_workload_id": request.workload_id,
+            },
         )
 
     def _upsert_desired(self, scope: str, resource_state: ResourceState) -> int:

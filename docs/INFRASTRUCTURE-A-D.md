@@ -213,9 +213,13 @@ destination in an isolated environment and retain the drill report and digest.
 - PR #110 allows the node agent to stop any exact non-current generation while
   still rejecting attempts to stop the currently desired generation. This is
   required to clean up a failed future candidate after desired-state rollback.
-- `LocalControlPlaneRuntime.configure_rollouts()` composes the durable
-  coordinator with the Caddy ingress switch callback and explicit
-  deployment/readiness/restore/cleanup adapters.
+- Managed cross-node blue/green rollouts are wired through
+  `LocalControlPlaneRuntime.configure_managed_rollouts()` and authenticated
+  `POST /v1/rollouts`. The deployment service gives each generation a unique
+  instance identity while preserving its logical workload ID. Candidate
+  dispatch, trusted/ONLINE target admission, actual-state OCI health checks,
+  ingress switching, readiness timeout, stabilization, automatic rollback,
+  and generation-specific stop dispatch are connected to durable state.
 - PR #106 adds a Caddy ingress adapter with health-aware upstream routing,
   automatic or provided TLS, and rollback-safe route reloads. Its
   `switch_rollout_target` method supplies the traffic-switch callback for the
@@ -230,13 +234,12 @@ destination in an isolated environment and retain the drill report and digest.
   Persistent-volume hard block and inode quotas are available through the
   opt-in XFS project-quota backend (PR #93); non-XFS enforcement and live host
   acceptance remain D release gates.
-- The built-in DeploymentService still enforces existing workload node
-  affinity, and the state repository currently keys a workload by logical ID
-  rather than allowing simultaneous per-node generations. A rollout-specific
-  desired/actual identity and command-outbox integration is required before
-  the coordinator can drive a real blue/green cross-node deployment.
-  Complete two-node rollout/rollback drills remain required before production
-  promotion is enabled.
+- Managed stateless blue/green deployment and rollback are implemented,
+  but two-node live acceptance remains required: verify artifact transfer,
+  readiness heartbeat authenticity, route switching, rollback during node
+  partition, and deferred cleanup after a disconnected node returns. Stateful
+  rollouts remain fail-closed until volume handoff and single-writer fencing
+  are implemented.
 - Bounded cleanup of abandoned build/artifact data and storage-provider
   failover remain open. Persistent-volume-backed replacement remains
   fail-closed under the existing single-writer generation affinity.
@@ -246,12 +249,13 @@ destination in an isolated environment and retain the drill report and digest.
 
 ### Acceptance gate
 
-On local and remote nodes, tests must prove digest verification, resource
-limits, isolation defaults, readiness handling, restart policy, idempotent
-start/stop/restart, bounded failure behavior, and correct actual-state
-reporting. A failed or unhealthy replacement must not silently destroy the last
-known-good workload; the old generation may be retired only after the new
-candidate reports healthy.
+On two real trusted nodes, prove digest verification, resource limits,
+isolation defaults, generation-specific desired/actual state, authenticated
+health reporting, route switching, readiness timeout, rollback during node
+partition, and deferred cleanup after reconnection. A failed or unhealthy
+replacement must not silently destroy the last known-good workload; the old
+generation may be retired only after the new candidate remains healthy for the
+full stabilization window.
 
 ## C — Networking
 

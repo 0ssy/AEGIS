@@ -53,8 +53,10 @@ class RolloutRecord:
     workload_id: str
     previous_generation: Optional[int]
     previous_node_id: Optional[str]
+    previous_instance_id: Optional[str]
     target_generation: int
     target_node_id: str
+    target_instance_id: str
     phase: RolloutPhase
     created_at: str
     updated_at: str
@@ -90,8 +92,10 @@ class RolloutStore:
                 workload_id TEXT NOT NULL,
                 previous_generation INTEGER,
                 previous_node_id TEXT,
+                previous_instance_id TEXT,
                 target_generation INTEGER NOT NULL,
                 target_node_id TEXT NOT NULL,
+                target_instance_id TEXT NOT NULL,
                 phase TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -115,6 +119,19 @@ class RolloutStore:
                 ON rollout_event(rollout_id, event_id);
             """
         )
+        columns = {row[1] for row in self.connection.execute("PRAGMA table_info(rollout)")}
+        if "previous_instance_id" not in columns:
+            self.connection.execute("ALTER TABLE rollout ADD COLUMN previous_instance_id TEXT")
+        if "target_instance_id" not in columns:
+            self.connection.execute("ALTER TABLE rollout ADD COLUMN target_instance_id TEXT")
+        self.connection.execute(
+            "UPDATE rollout SET target_instance_id=workload_id "
+            "WHERE target_instance_id IS NULL OR target_instance_id=''"
+        )
+        self.connection.execute(
+            "UPDATE rollout SET previous_instance_id=workload_id "
+            "WHERE previous_generation IS NOT NULL AND previous_instance_id IS NULL"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -130,8 +147,12 @@ class RolloutStore:
                 if row["previous_generation"] is not None else None
             ),
             previous_node_id=row["previous_node_id"],
+            previous_instance_id=row["previous_instance_id"] or (
+                row["workload_id"] if row["previous_generation"] is not None else None
+            ),
             target_generation=int(row["target_generation"]),
             target_node_id=row["target_node_id"],
+            target_instance_id=row["target_instance_id"] or row["workload_id"],
             phase=RolloutPhase(row["phase"]),
             created_at=row["created_at"], updated_at=row["updated_at"],
             stable_until=row["stable_until"], last_error=row["last_error"],
@@ -143,8 +164,21 @@ class RolloutStore:
         self, *, scope: str, workload_id: str,
         previous_generation: Optional[int], previous_node_id: Optional[str],
         target_generation: int, target_node_id: str, stateful: bool,
-        now: datetime,
+        now: datetime, previous_instance_id: Optional[str] = None,
+        target_instance_id: Optional[str] = None,
     ) -> RolloutRecord:
+        previous_instance_id = previous_instance_id or (
+            workload_id if previous_generation is not None else None
+        )
+        target_instance_id = target_instance_id or workload_id
+        if previous_generation is None and previous_instance_id is not None:
+            raise ValueError("previous_instance_id requires a previous generation")
+        if previous_instance_id is not None and (
+            not isinstance(previous_instance_id, str) or not previous_instance_id.strip()
+        ):
+            raise ValueError("previous_instance_id must be a non-empty string")
+        if not isinstance(target_instance_id, str) or not target_instance_id.strip():
+            raise ValueError("target_instance_id must be a non-empty string")
         stamp = now.astimezone(timezone.utc).isoformat()
         rollout_id = str(uuid.uuid4())
         with self._lock:
@@ -163,14 +197,16 @@ class RolloutStore:
                     """
                     INSERT INTO rollout(
                         rollout_id,scope,workload_id,previous_generation,
-                        previous_node_id,target_generation,target_node_id,phase,
-                        created_at,updated_at,version,stateful
-                    ) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)
+                        previous_node_id,previous_instance_id,target_generation,
+                        target_node_id,target_instance_id,phase,created_at,updated_at,
+                        version,stateful
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,1,?)
                     """,
                     (
                         rollout_id, scope, workload_id, previous_generation,
-                        previous_node_id, target_generation, target_node_id,
-                        RolloutPhase.PREPARING.value, stamp, stamp, int(stateful),
+                        previous_node_id, previous_instance_id, target_generation,
+                        target_node_id, target_instance_id, RolloutPhase.PREPARING.value,
+                        stamp, stamp, int(stateful),
                     ),
                 )
                 self.connection.execute(
@@ -280,6 +316,7 @@ class RolloutCoordinator:
         stop_candidate: Callable[[RolloutRecord], None],
         stop_previous: Callable[[RolloutRecord], None],
         stabilization_seconds: float = 30.0,
+        readiness_timeout_seconds: float = 120.0,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
         callbacks = (
@@ -300,7 +337,14 @@ class RolloutCoordinator:
         self.restore_previous = restore_previous
         self.stop_candidate = stop_candidate
         self.stop_previous = stop_previous
+        if (
+            isinstance(readiness_timeout_seconds, bool)
+            or not isinstance(readiness_timeout_seconds, (int, float))
+            or readiness_timeout_seconds <= 0
+        ):
+            raise ValueError("readiness_timeout_seconds must be positive")
         self.stabilization_seconds = float(stabilization_seconds)
+        self.readiness_timeout_seconds = float(readiness_timeout_seconds)
         self.clock = clock
         self._lock = threading.RLock()
 
@@ -309,6 +353,8 @@ class RolloutCoordinator:
         previous_generation: Optional[int], previous_node_id: Optional[str],
         target_generation: int, target_node_id: str,
         deploy: Callable[[], Any], stateful: bool = False,
+        previous_instance_id: Optional[str] = None,
+        target_instance_id: Optional[str] = None,
     ) -> RolloutRecord:
         now = self.clock()
         if now.tzinfo is None:
@@ -355,6 +401,8 @@ class RolloutCoordinator:
                 target_generation=target_generation,
                 target_node_id=target_node_id,
                 stateful=False, now=now,
+                previous_instance_id=previous_instance_id,
+                target_instance_id=target_instance_id,
             )
             try:
                 result = deploy()
@@ -371,6 +419,11 @@ class RolloutCoordinator:
                     detail="candidate deployment accepted by durable command path",
                 )
             except Exception as exc:
+                cleanup_error = None
+                try:
+                    self.stop_candidate(record)
+                except Exception as cleanup_exc:
+                    cleanup_error = str(cleanup_exc)[:1500]
                 return self.store.transition(
                     record.rollout_id,
                     expected_phase=RolloutPhase.PREPARING,
@@ -378,6 +431,7 @@ class RolloutCoordinator:
                     now=self.clock(),
                     detail="candidate deployment failed before readiness",
                     last_error=str(exc)[:2000],
+                    cleanup_error=cleanup_error,
                 )
 
     def advance(self, rollout_id: str) -> RolloutRecord:
@@ -389,8 +443,14 @@ class RolloutCoordinator:
             if now.tzinfo is None:
                 raise ValueError("rollout clock must be timezone-aware")
             if record.phase == RolloutPhase.WAITING_READINESS:
-                ready = self.readiness(record)
+                try:
+                    ready = self.readiness(record)
+                except Exception as exc:
+                    return self._rollback(record, now, "candidate readiness check failed: " + str(exc)[:1000])
                 if ready is None:
+                    started_at = datetime.fromisoformat(record.updated_at)
+                    if now.astimezone(timezone.utc) - started_at.astimezone(timezone.utc) >= timedelta(seconds=self.readiness_timeout_seconds):
+                        return self._rollback(record, now, "candidate readiness timed out")
                     return record
                 if ready is not True:
                     return self._rollback(record, now, "candidate failed readiness")
@@ -421,14 +481,20 @@ class RolloutCoordinator:
                     detail="traffic switched; previous generation retained during stabilization",
                 )
             if record.phase == RolloutPhase.STABILIZING:
-                ready = self.readiness(record)
+                try:
+                    ready = self.readiness(record)
+                except Exception as exc:
+                    return self._rollback(record, now, "candidate stabilization health check failed: " + str(exc)[:1000])
+                if record.stable_until is None:
+                    raise RolloutError("stabilizing rollout has no stable_until timestamp")
+                stable_until = datetime.fromisoformat(record.stable_until)
                 if ready is None:
+                    if stable_until <= now.astimezone(timezone.utc):
+                        return self._rollback(record, now, "candidate health became unavailable during stabilization")
                     return record
                 if ready is not True:
                     return self._rollback(record, now, "candidate became unhealthy during stabilization")
-                if record.stable_until is None:
-                    raise RolloutError("stabilizing rollout has no stable_until timestamp")
-                if datetime.fromisoformat(record.stable_until) > now.astimezone(timezone.utc):
+                if stable_until > now.astimezone(timezone.utc):
                     return record
                 cleanup_error = None
                 if record.previous_generation is not None:
@@ -448,6 +514,30 @@ class RolloutCoordinator:
                     cleanup_error=cleanup_error,
                 )
             return record
+
+    def run_once(self) -> tuple[RolloutRecord, ...]:
+        results = []
+        for record in self.store.list():
+            if record.phase not in _TERMINAL:
+                results.append(self.advance(record.rollout_id))
+        return tuple(results)
+
+    def run_forever(
+        self, stop_event: threading.Event, *, interval_seconds: float = 1.0,
+        on_error: Optional[Callable[[Exception], None]] = None,
+    ) -> None:
+        if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, (int, float)) or interval_seconds <= 0:
+            raise ValueError("interval_seconds must be positive")
+        while not stop_event.is_set():
+            try:
+                self.run_once()
+            except Exception as exc:
+                if on_error is not None:
+                    try:
+                        on_error(exc)
+                    except Exception:
+                        pass
+            stop_event.wait(float(interval_seconds))
 
     def _rollback(self, record: RolloutRecord, now: datetime, reason: str) -> RolloutRecord:
         if record.phase != RolloutPhase.ROLLING_BACK:

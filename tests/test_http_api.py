@@ -429,6 +429,39 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 bearer_token="short",port=8765,
             )
 
+    def test_post_rollout_endpoint_validates_and_submits_managed_rollout(self):
+        calls = []
+        def submit(request, target_node_id):
+            calls.append((request, target_node_id))
+            return self.rollout_store.create(
+                scope=request.build.scope, workload_id=request.workload_id,
+                previous_generation=1, previous_node_id="node-a",
+                previous_instance_id="web-blue",
+                target_generation=request.generation, target_node_id=target_node_id,
+                target_instance_id="web-green", stateful=False, now=NOW,
+            )
+        self.api.rollout_submitter = submit
+        status, body = self.request("/v1/rollouts", method="POST", body={
+            "scope": "project-a", "context_path": "/tmp/app",
+            "build_id": "green-build", "workload_id": "web",
+            "generation": 2, "target_node_id": "node-b",
+            "config": {"cpu_millis": 500, "memory_mb": 256},
+            "readiness_probe": "oci_healthcheck",
+        })
+        self.assertEqual(status, 202)
+        self.assertEqual(body["rollout"]["phase"], "PREPARING")
+        self.assertEqual(calls[0][0].node_id, "auto")
+        self.assertEqual(calls[0][1], "node-b")
+
+    def test_post_rollout_requires_managed_rollout_configuration(self):
+        status, body = self.request("/v1/rollouts", method="POST", body={
+            "scope": "project-a", "context_path": "/tmp/app",
+            "workload_id": "web", "generation": 2,
+            "target_node_id": "node-b", "config": {},
+        })
+        self.assertEqual(status, 503)
+        self.assertIn("not configured", body["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
