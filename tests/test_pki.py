@@ -106,6 +106,30 @@ class TestNodePKIEnrollment(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.enrollment.issue_bootstrap_token("worker-a")
 
+    def test_crl_listener_receives_published_crl_and_can_unregister(self):
+        notifications = []
+        unregister = self.authority.register_crl_listener(notifications.append)
+        self.authority.revoke(987654321, reason="listener-test")
+        self.assertEqual(len(notifications), 1)
+        self.assertEqual(notifications[0], str(self.authority.crl_path))
+        crl = x509.load_pem_x509_crl(Path(notifications[0]).read_bytes())
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(987654321))
+        unregister()
+        self.authority.revoke(987654322, reason="after-unregister")
+        self.assertEqual(len(notifications), 1)
+
+    def test_crl_listener_failure_is_reported_after_crl_is_durable(self):
+        calls = []
+        def failing_listener(path):
+            calls.append(path)
+            raise RuntimeError("listener reload failed")
+        self.authority.register_crl_listener(failing_listener)
+        with self.assertRaisesRegex(PKIError, "TLS listener"):
+            self.authority.revoke(987654323, reason="listener-failure")
+        self.assertEqual(len(calls), 1)
+        crl = x509.load_pem_x509_crl(self.authority.crl_path.read_bytes())
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(987654323))
+
     def test_ca_key_is_encrypted_and_reloadable(self):
         self.assertIn(b"ENCRYPTED", (self.root / "ca" / "ca-key.pem").read_bytes())
         reloaded = NodeCertificateAuthority(
