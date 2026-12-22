@@ -12,8 +12,11 @@ node, change its trust state, or grant workload authority.
 The caller must pass the certificate obtained from the TLS transport's
 verified peer identity. It must never accept this value from an ordinary
 request header, JSON body, query parameter, or caller-controlled metadata.
-The TLS listener remains responsible for validating the peer certificate
-against the configured CA and revocation policy before invoking renewal.
+The mTLS renewal listener validates the peer at the TLS boundary against the
+AEGIS CA and the CRL loaded at startup. The handler then obtains the actual
+peer certificate from the TLS socket; it never accepts an old certificate in
+the request body. The renewal service independently checks the live CA
+revocation database, so a revocation after listener startup is still rejected.
 
 The renewal service independently verifies that the supplied certificate:
 
@@ -55,23 +58,32 @@ cannot revoke the node's still-valid certificate. The lock and second peer
 verification prevent two concurrent renewals through the same service instance
 from both replacing the same old certificate.
 
-The node should install the replacement certificate/key pair atomically and
-reconnect using the new identity material. It must retain the old material
-until the replacement has been received and persisted safely.
+The node-side NodeCertificateRenewalHTTPClient authenticates the server,
+presents the currently installed node certificate/key, and validates the
+returned identity URI, issuer, CSR public key, and signature against the pinned
+CA certificate. The node must stage the new encrypted private key locally
+before requesting renewal, then persist the returned certificate and promote
+the pair atomically. Retain the old pair until a fresh mTLS connection using
+the replacement identity succeeds.
 
 ## Validation
 
 `tests/test_pki.py` covers successful renewal without a bootstrap token,
 revocation of the previous serial, rejection of a different node identity,
-and rejection of an already-revoked peer certificate. The repository CI suite
-must pass on the exact pull-request head before this capability is merged.
+rejection of an already-revoked peer, failed CSR safety, and concurrent renewal.
+`tests/test_certificate_renewal_transport.py` exercises a real local mTLS
+server/client renewal and proves that replaying the old peer certificate is
+rejected. The repository CI suite must pass on the exact pull-request head.
 
 ## Remaining integration work
 
-This service method is not an automatic renewal agent. A production rollout
-still needs a transport endpoint that supplies the TLS-authenticated peer
-certificate from the handshake, node-side expiry monitoring and renewal
-scheduling, atomic credential installation, coordinated TLS context/CRL
-reload, retry/backoff, and multi-node recovery tests. Until those pieces are
-implemented and validated, certificate renewal is an available PKI primitive,
-not a claim of fully automated fleet-wide certificate lifecycle management.
+This transport is not yet an automatic renewal agent. A production rollout
+still needs node-side expiry monitoring and renewal scheduling, automated
+atomic credential installation, coordinated TLS context/CRL reload across
+running listeners and agents, retry/backoff, and multi-node recovery tests.
+The server loads the CRL into its TLS context at startup; application-level
+verification checks the live revocation database for every renewal request,
+but other long-lived TLS listeners still need coordinated reload. Until those
+pieces are implemented and validated, this is an authenticated renewal
+transport, not a claim of fully automated fleet-wide certificate lifecycle
+management.
