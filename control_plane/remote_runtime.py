@@ -12,6 +12,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from .agent_commands import AgentCommandInbox
+from .artifact_transfer import NodeArtifactReceiver
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .remote_agent_transport import (
     NodeAcknowledgementHTTPClient,
@@ -64,6 +65,7 @@ class RemoteNodeAgentRuntime:
         oci_executable: str = "docker",
         poll_interval_seconds: float = 2.0,
         heartbeat_interval_seconds: float = 15.0,
+        max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
@@ -125,6 +127,21 @@ class RemoteNodeAgentRuntime:
         self.credentials.put(
             AgentCredential(controller_id, controller_key_id, controller_secret)
         )
+        self.workload_runtime = workload_runtime or DockerCLIAdapter(
+            executable=oci_executable,
+            secret_tmp_dir=str(self.data_dir / "tmp"),
+        )
+        self.artifact_replay_guard = SQLiteReplayGuard(
+            str(self.data_dir / "artifact-replay.sqlite")
+        )
+        self.artifact_receiver = NodeArtifactReceiver(
+            local_node_id=node_id,
+            credentials=self.credentials,
+            replay_guard=self.artifact_replay_guard,
+            runtime=self.workload_runtime,
+            storage_dir=str(self.data_dir / "artifacts"),
+            max_archive_bytes=max_artifact_bytes,
+        )
         self.command_receiver = NodeCommandReceiver(
             node_id=node_id,
             inbox=self.inbox,
@@ -139,6 +156,8 @@ class RemoteNodeAgentRuntime:
             server_cert=node_server_cert,
             server_key=node_server_key,
             client_ca=controller_client_ca,
+            artifact_receiver=self.artifact_receiver,
+            max_artifact_bytes=max_artifact_bytes,
         )
 
         self.sequence_store = SQLiteSequenceStore(
@@ -162,10 +181,6 @@ class RemoteNodeAgentRuntime:
             client_key=node_client_key,
             credential=self.node_credential,
             sequence_store=self.sequence_store,
-        )
-        self.workload_runtime = workload_runtime or DockerCLIAdapter(
-            executable=oci_executable,
-            secret_tmp_dir=str(self.data_dir / "tmp"),
         )
         self.agent = NodeAgent(
             node_id=node_id,
@@ -262,6 +277,7 @@ class RemoteNodeAgentRuntime:
                     "remote node workers did not stop cleanly: " + ", ".join(alive)
                 )
             self.command_replay_guard.close()
+            self.artifact_replay_guard.close()
             self.sequence_store.close()
             self.fence_store.close()
             self.inbox.close()
