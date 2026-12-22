@@ -27,6 +27,13 @@ from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
 class RuntimeExecutionError(RuntimeError):
     pass
 
+class _StorageCommandCompleted(Exception):
+    def __init__(self, detail: str):
+        self.detail = detail
+
+class _StorageScopeViolation(PermissionError):
+    pass
+
 class WorkloadRuntime(Protocol):
     def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None: ...
     def stop(self, node_id: str, workload_id: str, generation: int) -> None: ...
@@ -1110,6 +1117,74 @@ class NodeAgent:
         return delivered
 
 
+    @staticmethod
+    def _storage_record(value: Any) -> Mapping[str, Any]:
+        data = dict(vars(value))
+        # Host filesystem paths are node-private implementation details and
+        # must never cross the controller mTLS boundary.
+        data.pop("path", None)
+        data.pop("archive_path", None)
+        return data
+
+    def _manage_storage(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        provider = getattr(self.runtime, "volume_provider", None)
+        if provider is None:
+            raise RuntimeExecutionError("node persistent volume provider is unavailable")
+        action = payload["action"]
+        if action == "provision":
+            record = provider.provision(
+                payload["scope"], payload["volume_id"], payload["capacity_bytes"]
+            )
+            return {"volume": self._storage_record(record)}
+        if action == "inspect":
+            return {"volume": self._storage_record(
+                provider.get_volume(payload["scope"], payload["volume_id"])
+            )}
+        if action == "delete":
+            return {"deleted": bool(provider.delete(payload["scope"], payload["volume_id"]))}
+        if action == "snapshot":
+            record = provider.create_snapshot(
+                payload["scope"], payload["volume_id"], payload.get("snapshot_id")
+            )
+            return {"snapshot": self._storage_record(record)}
+        if action == "restore_snapshot":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise _StorageScopeViolation("snapshot restore scope does not match the requested scope")
+            record = provider.restore_snapshot(
+                payload["snapshot_id"], payload["new_volume_id"],
+                capacity_bytes=payload.get("capacity_bytes"),
+            )
+            return {"volume": self._storage_record(record)}
+        if action == "backup":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise _StorageScopeViolation("backup snapshot scope does not match the requested scope")
+            record = provider.create_backup(
+                payload["snapshot_id"], payload.get("backup_id")
+            )
+            return {"backup": self._storage_record(record)}
+        if action == "list_volumes":
+            records = provider.list_volumes(payload["scope"])
+            return {"volumes": [self._storage_record(item) for item in records]}
+        if action == "list_snapshots":
+            records = provider.list_snapshots(payload["scope"], payload.get("volume_id"))
+            return {"snapshots": [self._storage_record(item) for item in records]}
+        if action == "list_backups":
+            records = provider.list_backups(payload["scope"], payload.get("volume_id"))
+            return {"backups": [self._storage_record(item) for item in records]}
+        if action == "delete_snapshot":
+            source = provider.get_snapshot(payload["snapshot_id"])
+            if source.scope != payload["scope"]:
+                raise _StorageScopeViolation("snapshot delete scope does not match the requested scope")
+            return {"deleted": bool(provider.delete_snapshot(payload["snapshot_id"]))}
+        if action == "delete_backup":
+            source = provider.get_backup(payload["backup_id"])
+            if source.scope != payload["scope"]:
+                raise _StorageScopeViolation("backup delete scope does not match the requested scope")
+            return {"deleted": bool(provider.delete_backup(payload["backup_id"]))}
+        raise ValueError("storage action is not allow-listed")
+
     def _process(self, row: Mapping[str, Any], worker_id: str) -> AgentRunResult:
         now = self.clock()
         if now.tzinfo is None:
@@ -1124,12 +1199,29 @@ class NodeAgent:
                 raise PermissionError("controller fence changed before execution")
             payload = row["payload"]
             scope = payload.get("scope") if isinstance(payload, Mapping) else None
-            if self.desired_generation_for_scope is not None and isinstance(scope, str):
+            op = AgentOperation(row["operation"])
+            if op == AgentOperation.MANAGE_STORAGE:
+                generation = None
+            elif self.desired_generation_for_scope is not None and isinstance(scope, str):
                 generation = self.desired_generation_for_scope(row["workload_id"], scope)
             else:
                 generation = self.desired_generation(row["workload_id"])
-            op = AgentOperation(row["operation"])
             command_generation = int(row["workload_generation"])
+            if op == AgentOperation.MANAGE_STORAGE:
+                try:
+                    result = self._manage_storage(payload)
+                except _StorageScopeViolation:
+                    raise
+                except Exception as exc:
+                    # Provider errors can contain host paths or subprocess
+                    # details; only the exception type crosses the mTLS link.
+                    raise RuntimeExecutionError(
+                        f"remote storage operation failed: {type(exc).__name__}"
+                    ) from exc
+                detail = json.dumps(
+                    result, sort_keys=True, separators=(",", ":")
+                )[:2000]
+                raise _StorageCommandCompleted(detail)
             if op in {AgentOperation.START_WORKLOAD, AgentOperation.RESTART_WORKLOAD}:
                 if generation is None or int(generation) != command_generation:
                     raise PermissionError("workload generation is no longer desired")
@@ -1185,6 +1277,8 @@ class NodeAgent:
                 else:
                     inspected = self.runtime.inspect(*args)
                 detail = json.dumps(inspected, sort_keys=True)[:2000]
+        except _StorageCommandCompleted as result:
+            status, detail = AcknowledgementStatus.SUCCEEDED, result.detail
         except PermissionError as exc:
             status, detail = AcknowledgementStatus.REJECTED, str(exc)
         except Exception as exc:

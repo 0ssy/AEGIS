@@ -70,10 +70,12 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.secret_store.close()
         self.repository.close()
 
-    def request(self,path,*,method="GET",body=None,token=TOKEN):
+    def request(self,path,*,method="GET",body=None,token=TOKEN,idempotency_key=None):
         headers={}
         if token is not None:
             headers["Authorization"]="Bearer "+token
+        if idempotency_key is not None:
+            headers["Idempotency-Key"] = idempotency_key
         data=None
         if body is not None:
             data=json.dumps(body).encode()
@@ -187,6 +189,83 @@ class TestAegisHTTPAPI(unittest.TestCase):
         status,body=self.request("/v1/secrets")
         self.assertEqual(status,400)
         self.assertIn("scope",body["error"])
+
+    def test_remote_storage_endpoint_submits_to_authenticated_node_gateway(self):
+        from types import SimpleNamespace
+        calls = []
+        self.api.remote_gateway = SimpleNamespace(
+            manage_remote_storage=lambda node_id, payload, *, idempotency_key=None: (
+                calls.append((node_id, payload, idempotency_key)) or {
+                    "node_id": node_id, "command_id": "command-remote-1",
+                    "accepted": True, "status": "ACCEPTED",
+                }
+            )
+        )
+        payload = {
+            "action": "provision", "scope": "project-a",
+            "volume_id": "database", "capacity_bytes": 8192,
+        }
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST", body=payload,
+            idempotency_key="create-database-1",
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(body["command"]["command_id"], "command-remote-1")
+        self.assertEqual(calls, [("node-b", payload, "create-database-1")])
+
+    def test_remote_storage_endpoint_requires_idempotency_key(self):
+        from types import SimpleNamespace
+        self.api.remote_gateway = SimpleNamespace(
+            manage_remote_storage=lambda *args, **kwargs: self.fail(
+                "gateway must not be called without an idempotency key"
+            )
+        )
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST",
+            body={"action": "list_volumes", "scope": "project-a"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Idempotency-Key", body["error"])
+
+    def test_remote_storage_command_status_reports_pending_outbox_state(self):
+        self.repository.outbox_records = lambda scope: ({
+            "command_id": "storage-command-1", "target_node_id": "node-b",
+            "status": "DELIVERED", "attempts": 1,
+            "last_error": None, "delivered_at": "2026-12-22T00:00:00+00:00",
+        },)
+        self.repository.agent_acknowledgements = lambda scope: ()
+        status, body = self.request(
+            "/v1/nodes/node-b/storage/commands/storage-command-1?scope=project-a"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["command"]["status"], "DELIVERED")
+
+    def test_remote_storage_command_status_returns_terminal_acknowledgement(self):
+        self.repository.outbox_records = lambda scope: ({
+            "command_id": "storage-command-2", "target_node_id": "node-b",
+            "status": "DELIVERED", "attempts": 1,
+            "last_error": None, "delivered_at": "2026-12-22T00:00:00+00:00",
+        },)
+        self.repository.agent_acknowledgements = lambda scope: ({
+            "command_id": "storage-command-2", "node_id": "node-b",
+            "status": "SUCCEEDED", "acknowledged_at": "2026-12-22T00:00:01+00:00",
+            "detail": '{"volume":{"volume_id":"database"}}',
+        },)
+        status, body = self.request(
+            "/v1/nodes/node-b/storage/commands/storage-command-2?scope=project-a"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["command"]["status"], "SUCCEEDED")
+        self.assertEqual(body["command"]["detail"]["volume"]["volume_id"], "database")
+
+    def test_remote_storage_endpoint_requires_bearer_token(self):
+        status, body = self.request(
+            "/v1/nodes/node-b/storage", method="POST",
+            body={"action": "list_volumes", "scope": "project-a"},
+            token=None,
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(body["error"], "unauthorized")
 
     def test_unknown_route_returns_404(self):
         status,body=self.request("/v1/not-a-route")

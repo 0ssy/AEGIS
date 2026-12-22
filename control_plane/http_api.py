@@ -91,6 +91,7 @@ class AegisHTTPAPI:
         bearer_token: str,
         secret_store: Any = None,
         volume_provider: Any = None,
+        remote_gateway: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -111,6 +112,7 @@ class AegisHTTPAPI:
         self.deployment_service = deployment_service
         self.secret_store = secret_store
         self.volume_provider = volume_provider
+        self.remote_gateway = remote_gateway
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -202,6 +204,70 @@ class AegisHTTPAPI:
                             raise APIError(400, "secret ID and exactly one scope query parameter are required")
                         deleted = api.secret_store.delete(scope_values[0], secret_id)
                         self._send(200 if deleted else 404, {"deleted": deleted})
+                        return
+                    if path.startswith("/v1/nodes/") and "/storage/commands/" in path and method == "GET":
+                        parts = path.split("/")
+                        if len(parts) != 7 or parts[1:3] != ["v1", "nodes"] or parts[4:6] != ["storage", "commands"]:
+                            raise APIError(400, "remote storage command path is invalid")
+                        node_id, command_id = unquote(parts[3]), unquote(parts[6])
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        scopes = query.get("scope", [])
+                        if not node_id or "/" in node_id or not command_id or "/" in command_id:
+                            raise APIError(400, "node or command ID is invalid")
+                        if len(scopes) != 1 or not scopes[0]:
+                            raise APIError(400, "exactly one scope query parameter is required")
+                        scope = scopes[0]
+                        outbox = next((
+                            item for item in api.repository.outbox_records(scope)
+                            if item["command_id"] == command_id
+                            and item["target_node_id"] == node_id
+                        ), None)
+                        if outbox is None:
+                            raise APIError(404, "remote storage command does not exist")
+                        acknowledgement = next((
+                            item for item in api.repository.agent_acknowledgements(scope)
+                            if item["command_id"] == command_id
+                            and item["node_id"] == node_id
+                        ), None)
+                        if acknowledgement is not None:
+                            detail = acknowledgement.get("detail")
+                            try:
+                                detail = json.loads(detail) if isinstance(detail, str) else detail
+                            except (TypeError, ValueError):
+                                detail = None
+                            self._send(200, {"command": {
+                                "command_id": command_id,
+                                "node_id": node_id,
+                                "status": acknowledgement["status"],
+                                "acknowledged_at": acknowledgement["acknowledged_at"],
+                                "detail": detail,
+                            }})
+                        else:
+                            self._send(200, {"command": {
+                                "command_id": command_id,
+                                "node_id": node_id,
+                                "status": outbox["status"],
+                                "attempts": outbox["attempts"],
+                                "error_present": bool(outbox["last_error"]),
+                                "delivered_at": outbox["delivered_at"],
+                            }})
+                        return
+                    if path.startswith("/v1/nodes/") and path.endswith("/storage"):
+                        if method != "POST":
+                            raise APIError(405, "remote storage endpoint accepts POST only")
+                        if api.remote_gateway is None:
+                            raise APIError(503, "remote node gateway is not configured")
+                        node_id = unquote(path[len("/v1/nodes/"):-len("/storage")].rstrip("/"))
+                        if not node_id or "/" in node_id:
+                            raise APIError(400, "node ID is invalid")
+                        payload = self._body()
+                        idempotency_key = self.headers.get("Idempotency-Key")
+                        if not idempotency_key:
+                            raise APIError(400, "Idempotency-Key header is required")
+                        result = api.remote_gateway.manage_remote_storage(
+                            node_id, payload, idempotency_key=idempotency_key
+                        )
+                        self._send(202, {"command": result})
                         return
                     if path == "/v1/volumes":
                         if api.volume_provider is None:
@@ -447,6 +513,8 @@ class AegisHTTPAPI:
                     self._send(404, {"error": "route not found"})
                 except APIError as exc:
                     self._send(exc.status, {"error": str(exc)})
+                except PermissionError as exc:
+                    self._send(403, {"error": str(exc)})
                 except DeploymentConflictError as exc:
                     self._send(409, {"error": str(exc)})
                 except VolumeNotFoundError as exc:
