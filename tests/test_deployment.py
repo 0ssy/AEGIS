@@ -19,7 +19,7 @@ from control_plane.state import ActualState, DesiredState, ResourceState
 from control_plane.state_store import SQLiteStateRepository
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.nodes import NodeCapabilities, NodeRegistry
-from control_plane.placement import DeterministicScheduler
+from control_plane.placement import DeterministicScheduler, WorkloadSpec
 from control_plane.storage import LocalFilesystemVolumeProvider
 
 NOW = datetime(2026, 12, 21, 21, 0, tzinfo=timezone.utc)
@@ -701,6 +701,96 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             desired = self.state_repository.load_snapshot("project-a").desired.resources
             self.assertEqual(desired[0].resource.metadata["node_id"], "node-b")
         finally:
+            remote_inbox.close()
+
+    def test_placement_reservations_rehydrate_from_durable_desired_state_after_restart(self):
+        registry = NodeRegistry()
+        fingerprint = "node-b-restart-fingerprint"
+        registry.register(
+            fingerprint,
+            NodeCapabilities(
+                operating_system="linux", architecture="x86_64",
+                cpu_cores=4, memory_mb=4096, disk_gb=100, runtimes=("oci",),
+            ),
+            node_id="node-b",
+        )
+        registry.approve("node-b")
+        registry.heartbeat("node-b", identity_fingerprint=fingerprint)
+        remote_inbox = AgentCommandInbox(local_node_id="node-b")
+        state_path = self.root / "durable-placement-state.sqlite"
+        repository = SQLiteStateRepository(str(state_path))
+
+        def export_artifact(artifact_id, destination):
+            archive_bytes = b"restart-placement-image"
+            Path(destination).write_bytes(archive_bytes)
+            return {
+                "artifact_id": artifact_id,
+                "archive_path": destination,
+                "size_bytes": len(archive_bytes),
+                "archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            }
+
+        try:
+            first_scheduler = DeterministicScheduler(registry)
+            first_controller = ReconciliationController(
+                repository,
+                authorize=lambda resource, operation, kind: True,
+                clock=lambda: NOW,
+            )
+            first_service = DeploymentService(
+                build_service=self.build_service,
+                repository=repository,
+                reconciliation=first_controller,
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 3),
+                inbox_for_node=lambda node_id: remote_inbox,
+                clock=lambda: NOW,
+                artifact_exporter=export_artifact,
+                artifact_distributor=lambda node_id, artifact_id, path: SimpleNamespace(
+                    node_id=node_id, artifact_id=artifact_id, imported=True
+                ),
+                placement_scheduler=first_scheduler,
+            )
+            first = first_service.deploy(self.request(node_id="auto"))
+            self.assertEqual(first.target_node_id, "node-b")
+            self.assertEqual(first_scheduler.assigned_node("project-a:web"), "node-b")
+
+            # Simulate a controller process restart: close and reopen the durable
+            # desired-state database, then construct a fresh empty placement scheduler.
+            repository.close()
+            repository = SQLiteStateRepository(str(state_path))
+            restarted_scheduler = DeterministicScheduler(registry)
+            restarted_service = DeploymentService(
+                build_service=self.build_service,
+                repository=repository,
+                reconciliation=ReconciliationController(
+                    repository,
+                    authorize=lambda resource, operation, kind: True,
+                    clock=lambda: NOW,
+                ),
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 4),
+                inbox_for_node=lambda node_id: remote_inbox,
+                clock=lambda: NOW,
+                artifact_exporter=export_artifact,
+                artifact_distributor=lambda node_id, artifact_id, path: SimpleNamespace(
+                    node_id=node_id, artifact_id=artifact_id, imported=True
+                ),
+                placement_scheduler=restarted_scheduler,
+            )
+            restarted_service._restore_placement_reservations()
+            self.assertEqual(
+                restarted_scheduler.assigned_node("project-a:web"), "node-b"
+            )
+            with self.assertRaisesRegex(RuntimeError, "no eligible node"):
+                restarted_scheduler.placement(WorkloadSpec(
+                    "project-a:oversized",
+                    cpu_cores=4,
+                    memory_mb=4096,
+                    runtimes=("oci",),
+                ))
+        finally:
+            repository.close()
             remote_inbox.close()
 
     def test_automatic_placement_fails_before_build_when_capacity_is_insufficient(self):
