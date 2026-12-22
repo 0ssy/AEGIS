@@ -32,6 +32,13 @@ foreach ($requiredPath in @($RepoRoot, $PythonExecutable, $PkiDirectory, $CaPass
 if ($CaPassphraseFile -eq $BackupPassphraseFile) {
     throw "CA and backup passphrases must be stored in separate files."
 }
+if ($EnrollmentDatabasePath) {
+    if (-not (Test-Path -LiteralPath $EnrollmentDatabasePath -PathType Leaf)) {
+        throw "Enrollment database must be an existing file: $EnrollmentDatabasePath"
+    }
+    & icacls $EnrollmentDatabasePath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database." }
+}
 if (-not (Test-Path -LiteralPath $BackupDirectory)) {
     New-Item -ItemType Directory -Path $BackupDirectory -Force | Out-Null
 }
@@ -55,6 +62,9 @@ $arguments = @(
     "--backup-passphrase-file", $BackupPassphraseFile,
     "--retention-count", "$RetentionCount"
 )
+if ($EnrollmentDatabasePath) {
+    $arguments += @("--enrollment-db", $EnrollmentDatabasePath)
+}
 $sftpValues = @($SftpHost, $SftpUser, $SftpDirectory, $SshIdentityFile, $KnownHostsFile)
 if ($sftpValues | Where-Object { $_ }) {
     if ($sftpValues | Where-Object { -not $_ }) {
