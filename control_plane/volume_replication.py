@@ -794,3 +794,49 @@ class VolumeReplicationCoordinator:
                     except Exception:
                         pass
             stop_event.wait(policy.interval_seconds)
+
+
+class QuiescedCheckpointProvider:
+    """Wrap a checkpoint callback in an application quiesce/resume window.
+
+    The quiesce callback must stop or flush application writes and return an
+    opaque token. The resume callback must release exactly that token. The
+    wrapped checkpoint provider must use a storage-native online snapshot
+    primitive; this adapter does not make detached-only filesystems online.
+    A checkpoint is returned to the replication coordinator only after resume
+    succeeds, so a failed resume can never be recorded as a verified recovery
+    point.
+    """
+
+    def __init__(self, create_checkpoint, *, quiesce, resume):
+        if any(not callable(item) for item in (create_checkpoint, quiesce, resume)):
+            raise ValueError("checkpoint, quiesce, and resume callbacks are required")
+        self.create_checkpoint = create_checkpoint
+        self.quiesce = quiesce
+        self.resume = resume
+
+    def __call__(self, policy: VolumeReplicationPolicy) -> Mapping[str, Any]:
+        token = self.quiesce(policy)
+        if token is None:
+            raise VolumeReplicationError("application quiesce did not return a release token")
+        checkpoint_error = None
+        result = None
+        try:
+            result = self.create_checkpoint(policy)
+            if not isinstance(result, Mapping):
+                raise VolumeReplicationError("checkpoint provider returned an invalid record")
+        except BaseException as exc:
+            checkpoint_error = exc
+        try:
+            self.resume(policy, token)
+        except BaseException as resume_error:
+            if checkpoint_error is not None:
+                raise VolumeReplicationError(
+                    f"checkpoint failed ({checkpoint_error}); application resume also failed ({resume_error})"
+                ) from resume_error
+            raise VolumeReplicationError(
+                f"application resume failed; checkpoint was not published: {resume_error}"
+            ) from resume_error
+        if checkpoint_error is not None:
+            raise checkpoint_error
+        return result
