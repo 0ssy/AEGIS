@@ -693,6 +693,8 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             item["status"] == "SUCCEEDED"
             for item in self.repository.agent_acknowledgements("project-shared")
         ))
+        self.assertEqual(self._drain_node_errors("node-a"), [])
+        self.assertEqual(self._drain_node_errors("node-b"), [])
 
         self.assertEqual(self._stop_node("node-a"), 0)
         self._wait_for(
@@ -732,6 +734,7 @@ class TwoRemoteNodeProcessIntegrationTests(unittest.TestCase):
             and self.fleet.get("node-b").health == NodeHealth.ONLINE,
             "both nodes receive renewed controller lease",
         )
+        time.sleep(0.3)
         command_a2, now_a2 = self._command(
             "node-a", "web-a", 2, "two-process-command-a2", 2
         )
