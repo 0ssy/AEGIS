@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 import threading
 import uuid
 from typing import Any, Callable, Mapping, Optional
@@ -285,6 +286,9 @@ class RemoteTransportGateway:
             payload.get("volume_id") or payload.get("snapshot_id")
             or payload.get("backup_id") or payload.get("new_volume_id") or "storage"
         )
+        scope = payload.get("scope")
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError("remote storage commands require an explicit project scope")
         if idempotency_key is None:
             idempotency_key = f"storage-{uuid.uuid4()}"
         if (
@@ -293,30 +297,79 @@ class RemoteTransportGateway:
             or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-" for char in idempotency_key)
         ):
             raise ValueError("idempotency_key must be a safe 1-128 character identifier")
-        command = AgentCommand(
-            target_node_id=node_id,
-            workload_id=str(resource_id),
-            workload_generation=1,
-            operation=AgentOperation.MANAGE_STORAGE,
-            controller_id=controller_id,
-            controller_epoch=epoch,
-            idempotency_key=idempotency_key,
-            correlation_id=str(uuid.uuid4()),
-            issued_at=now.isoformat(),
-            deadline=deadline.isoformat(),
-            payload=dict(payload),
-        )
-        scope = payload.get("scope")
-        if not isinstance(scope, str) or not scope.strip():
-            raise ValueError("remote storage commands require an explicit project scope")
-        revision = self.repository.revisions(scope)
-        command_ids = self.repository.enqueue_commands(
-            scope,
-            expected_desired_revision=revision.desired_revision,
-            expected_actual_revision=revision.actual_revision,
-            commands=(command,),
-            now=now,
-        )
+
+        existing = next((
+            item for item in self.repository.outbox_records(scope)
+            if item["target_node_id"] == node_id
+            and item["idempotency_key"] == idempotency_key
+        ), None)
+        if existing is not None:
+            stored = json.loads(existing["command_json"])
+            if (
+                stored.get("operation") != AgentOperation.MANAGE_STORAGE.value
+                or stored.get("payload") != dict(payload)
+                or stored.get("workload_id") != str(resource_id)
+            ):
+                raise ValueError("Idempotency-Key was already used for a different storage operation")
+            if existing["status"] == "DELIVERED":
+                return {
+                    "node_id": node_id, "command_id": existing["command_id"],
+                    "accepted": True, "duplicate": True,
+                    "accepted_at": existing["created_at"],
+                    "status": "DELIVERED", "node_status": "ACCEPTED",
+                    "correlation_id": stored["correlation_id"],
+                }
+            if existing["status"] != "PENDING":
+                raise RemoteGatewayError(
+                    "the prior idempotent storage command is not dispatchable: "
+                    + str(existing["status"])
+                )
+            command = AgentCommand(
+                target_node_id=stored["target_node_id"],
+                workload_id=stored["workload_id"],
+                workload_generation=stored["workload_generation"],
+                operation=AgentOperation(stored["operation"]),
+                controller_id=stored["controller_id"],
+                controller_epoch=stored["controller_epoch"],
+                idempotency_key=stored["idempotency_key"],
+                correlation_id=stored["correlation_id"],
+                issued_at=stored["issued_at"],
+                deadline=stored["deadline"],
+                payload=stored["payload"],
+                command_id=stored["command_id"],
+                schema_version=stored["schema_version"],
+            )
+            if command.controller_id != controller_id or command.controller_epoch != epoch:
+                return {
+                    "node_id": node_id, "command_id": command.command_id,
+                    "accepted": False, "duplicate": True,
+                    "accepted_at": existing["created_at"],
+                    "status": "PENDING", "node_status": "UNKNOWN",
+                    "correlation_id": command.correlation_id,
+                }
+            command_ids = (command.command_id,)
+        else:
+            command = AgentCommand(
+                target_node_id=node_id,
+                workload_id=str(resource_id),
+                workload_generation=1,
+                operation=AgentOperation.MANAGE_STORAGE,
+                controller_id=controller_id,
+                controller_epoch=epoch,
+                idempotency_key=idempotency_key,
+                correlation_id=str(uuid.uuid4()),
+                issued_at=now.isoformat(),
+                deadline=deadline.isoformat(),
+                payload=dict(payload),
+            )
+            revision = self.repository.revisions(scope)
+            command_ids = self.repository.enqueue_commands(
+                scope,
+                expected_desired_revision=revision.desired_revision,
+                expected_actual_revision=revision.actual_revision,
+                commands=(command,),
+                now=now,
+            )
         dispatcher = OutboxDispatcher(
             self.repository,
             current_controller=lambda: (controller_id, epoch),
