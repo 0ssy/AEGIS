@@ -530,4 +530,35 @@ class TestDockerCLIAdapter(unittest.TestCase):
         with self.assertRaises(RuntimeExecutionError):
             self.adapter.stop("node-a","web",3)
 
+    def test_remote_agent_uses_inbox_generation_fence_by_default(self):
+        payload_v1 = {
+            "scope": "project-a",
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+        }
+        payload_v2 = {
+            "scope": "project-a",
+            "artifact_id": "sha256:" + "b" * 64,
+            "runtime": "oci",
+        }
+        self.enqueue(
+            workload_generation=1, payload=payload_v1,
+            command_id="remote-old", idempotency_key="remote-old",
+        )
+        self.enqueue(
+            workload_generation=2, payload=payload_v2,
+            command_id="remote-new", idempotency_key="remote-new",
+        )
+        agent = NodeAgent(
+            node_id="node-a", inbox=self.inbox, runtime=self.runtime,
+            current_controller=lambda: ("controller-a", 4),
+            desired_generation=lambda workload: None,
+            clock=lambda: NOW,
+        )
+        results = {item.command_id: item.status for item in agent.run_once(limit=10)}
+        self.assertEqual(results["remote-old"], AcknowledgementStatus.REJECTED)
+        self.assertEqual(results["remote-new"], AcknowledgementStatus.SUCCEEDED)
+        self.assertEqual(len(self.runtime.calls), 1)
+
+
 if __name__ == "__main__": unittest.main()
