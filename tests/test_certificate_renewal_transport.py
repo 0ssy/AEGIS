@@ -112,12 +112,14 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         node_key_path.write_bytes(first_key)
         server_cert, server_key = self._server_identity()
 
+        reload_events = []
         self.server = NodeCertificateRenewalHTTPServer(
             self.enrollment,
             host="127.0.0.1",
             port=0,
             server_cert=server_cert,
             server_key=server_key,
+            on_certificate_renewed=reload_events.append,
         )
         self.server_thread = threading.Thread(
             target=self.server.serve_forever, daemon=True
@@ -134,8 +136,11 @@ class NodeCertificateRenewalTransportTests(unittest.TestCase):
         replacement_key, replacement_csr = generate_identity_csr(
             "node", "worker-a", passphrase=self.node_passphrase
         )
+        old_context = self.server._tls_context
         result = client.renew("worker-a", replacement_csr)
         self.assertEqual(result.node_id, "worker-a")
+        self.assertEqual(reload_events, ["worker-a"])
+        self.assertIsNot(self.server._tls_context, old_context)
         self.assertTrue(
             self.authority.verify_identity(
                 result.certificate_pem, "node", "worker-a"
