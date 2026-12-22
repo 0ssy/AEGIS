@@ -7,11 +7,13 @@ encryption layer. AEGIS does not format, unlock, or manage the host's LUKS
 device. The operator must unlock the encrypted device before starting the
 control-plane or remote-node runtime.
 
-The built-in `LinuxLUKSEncryptionVerifier` checks that the configured storage
-root resolves through `findmnt` to a direct `/dev/mapper/<name>` device and
-that `cryptsetup status <name>` reports an active LUKS1 or LUKS2 mapping.
-When enforcement is enabled, provider startup fails closed if this check does
-not pass. Every volume record created under a verified encrypted root records
+The built-in `LinuxLUKSEncryptionVerifier` checks both the configured
+storage root and the live `volumes` directory. Each path must resolve through
+`findmnt` to a direct `/dev/mapper/<name>` device and
+`cryptsetup status <name>` must report an active LUKS1 or LUKS2 mapping.
+This prevents a nested unencrypted mount at the live-volume directory from
+silently bypassing encryption. When enforcement is enabled, provider startup
+fails closed if either check does not pass. Every volume record created under a verified encrypted root records
 `at_rest_encryption_enforced=true`.
 
 This protects live volume files at rest on the encrypted block device. It does
