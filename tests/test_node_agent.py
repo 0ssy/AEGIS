@@ -11,7 +11,7 @@ from unittest.mock import Mock
 from control_plane.agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
 )
-from control_plane.node_agent import DockerCLIAdapter, NodeAgent, RuntimeExecutionError
+from control_plane.node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
 
@@ -598,6 +598,60 @@ class TestDockerCLIAdapter(unittest.TestCase):
                     str(archive), "sha256:" + "a" * 64, max_archive_bytes=5
                 )
             self.runner.assert_not_called()
+
+
+class TestNodeAgentLeaseFencing(unittest.TestCase):
+    def test_expired_controller_lease_stops_commands_until_renewed(self):
+        state = {"live": False, "now": 0.0}
+        agent = Mock()
+        agent.send_heartbeat.side_effect = lambda sink, **kwargs: sink(object())
+        agent.run_once.return_value = ()
+        fence = Mock()
+
+        def lease_guard():
+            if not state["live"]:
+                raise PermissionError("controller lease expired")
+
+        def heartbeat_sink(_heartbeat):
+            if not state["live"]:
+                raise RuntimeError("control plane unavailable")
+            return object()
+
+        service = NodeAgentService(
+            agent=agent,
+            heartbeat_sink=heartbeat_sink,
+            monotonic=lambda: state["now"],
+            lease_guard=lease_guard,
+            fence_action=fence,
+        )
+        self.assertEqual(service.tick(), ())
+        fence.assert_called_once()
+        agent.run_once.assert_not_called()
+        self.assertTrue(service._fenced)
+        state["live"] = True
+        state["now"] = 20.0
+        service.tick()
+        agent.run_once.assert_called_once()
+        self.assertFalse(service._fenced)
+
+    def test_fence_failure_is_reported_and_commands_remain_blocked(self):
+        agent = Mock()
+        agent.send_heartbeat.side_effect = RuntimeError("heartbeat unavailable")
+        agent.run_once.return_value = ()
+        reports = []
+        service = NodeAgentService(
+            agent=agent,
+            heartbeat_sink=Mock(),
+            monotonic=lambda: 0.0,
+            lease_guard=lambda: (_ for _ in ()).throw(PermissionError("expired")),
+            fence_action=Mock(side_effect=RuntimeError("docker stop failed")),
+            on_error=lambda component, exc: reports.append((component, str(exc))),
+        )
+        service.tick()
+        agent.run_once.assert_not_called()
+        self.assertIn(("lease-fence", "docker stop failed"), reports)
+        self.assertTrue(service._fenced)
+        self.assertFalse(service._fence_confirmed)
 
 
 if __name__ == "__main__": unittest.main()
