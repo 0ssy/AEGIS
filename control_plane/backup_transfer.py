@@ -15,6 +15,7 @@ import secrets
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
+from .backup_crypto import encrypted_backup_key_id
 from .secure_transport import AgentCredential, CredentialProvider
 
 
@@ -417,6 +418,8 @@ class NodeBackupHTTPClient:
             or not hmac.compare_digest(source_digest, archive_sha256)
         ):
             raise BackupTransferError("backup import source does not match its signed metadata")
+        if encrypted_backup_key_id(source) != encryption_key_id:
+            raise BackupTransferError("backup import encryption key ID does not match the archive")
         now = datetime.now(timezone.utc)
         if (
             self.controller_credential.revoked
