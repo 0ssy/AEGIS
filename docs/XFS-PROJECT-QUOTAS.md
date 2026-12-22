@@ -78,7 +78,7 @@ On an actual Linux XFS host, run the live kernel-enforcement acceptance test as
 root:
 
 ```bash
-sudo scripts/verify_xfs_project_quotas.sh /var/lib/aegis
+sudo bash scripts/verify_xfs_project_quotas.sh /var/lib/aegis
 ```
 
 The script creates a temporary quota-backed volume, writes beyond its hard
