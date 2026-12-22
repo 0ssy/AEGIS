@@ -39,7 +39,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _gateway(self, local_inbox_for_node=None):
+    def _gateway(self, local_inbox_for_node=None, enrollment_service=None):
         return RemoteTransportGateway(
             repository=object(),
             fleet=self.fleet,
@@ -60,6 +60,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
             acknowledgement_port=9444,
             heartbeat_host="0.0.0.0",
             heartbeat_port=9445,
+            enrollment_service=enrollment_service,
         )
 
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
@@ -118,6 +119,32 @@ class TestRemoteTransportGateway(unittest.TestCase):
         gateway.close()
         ack_server.shutdown.assert_called_once()
         heartbeat_server.shutdown.assert_called_once()
+
+    @patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer")
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_optional_enrollment_listener_is_supervised_with_remote_gateway(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls, enrollment_server_cls,
+    ):
+        enrollment_server = enrollment_server_cls.return_value
+        enrollment_server.address = ("127.0.0.1", 9446)
+        service = object()
+        gateway = self._gateway(enrollment_service=service)
+        self.assertEqual(gateway.enrollment_address, ("127.0.0.1", 9446))
+        enrollment_server_cls.assert_called_once_with(
+            service,
+            host="127.0.0.1",
+            port=9446,
+            server_cert="/certs/control-plane.pem",
+            server_key="/certs/control-plane.key",
+        )
+        gateway.start()
+        gateway.close()
+        enrollment_server.serve_forever.assert_called_once()
+        enrollment_server.shutdown.assert_called_once()
 
     def test_endpoint_rejects_plaintext_and_missing_identity(self):
         with self.assertRaises(ValueError):

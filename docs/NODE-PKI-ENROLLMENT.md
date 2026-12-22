@@ -69,6 +69,35 @@ When configured, TLS rejects revoked client certificates before HTTP
 application handling. Application-level certificate verification also checks
 the CA signature, validity period, URI SAN, EKU, and revocation database.
 
+## HTTPS bootstrap transport
+
+The node's first certificate can now be obtained through the
+`NodeEnrollmentHTTPServer` and `NodeEnrollmentHTTPClient` transport.
+
+- The client verifies the enrollment server certificate against the configured
+  CA and refuses plaintext HTTP.
+- The node submits only its node ID, one-time bootstrap token, and PEM CSR to
+  `POST /v1/enrollments/<node_id>`.
+- The controller returns the signed node certificate and CA certificate.
+  The node's private key is generated locally and is never sent.
+- The endpoint accepts a bounded JSON body, does not log request bodies, uses
+  `Cache-Control: no-store`, and consumes the bootstrap token atomically.
+- Enrollment does not change the node's PENDING trust state. An operator must
+  separately approve the node in NodeFleet.
+
+`RemoteTransportGateway` can supervise this listener by receiving an
+`enrollment_service=NodeEnrollmentService(...)` argument. The listener binds
+to `127.0.0.1:9446` by default. To serve remote nodes, configure
+`enrollment_host` to a private management-network interface and restrict
+firewall access to the intended node network. Do not expose the bootstrap
+endpoint to the public Internet. The gateway uses its configured TLS server
+certificate and key for this listener.
+
+Bootstrap-token issuance remains an operator action through
+`NodeEnrollmentService.issue_bootstrap_token(node_id)`; token distribution
+must use a trusted out-of-band channel. This endpoint does not provide a
+public token-issuing API.
+
 ## Rotation and revocation
 
 Issue a new CSR/certificate using a fresh bootstrap token. Verify that the
@@ -84,7 +113,10 @@ message protocol.
 ## End-to-end validation
 
 `tests/test_pki_transport_integration.py` exercises a real local HTTPS command
-listener and client using certificates issued by the AEGIS CA. It verifies
+listener and client using certificates issued by the AEGIS CA. The
+`tests/test_enrollment_transport.py` suite exercises the bootstrap endpoint,
+one-time token consumption, CSR identity rejection, and the node remaining
+PENDING after certificate issuance. It verifies
 that a controller certificate with the matching SPIFFE URI SAN is accepted,
 that a certificate for a different controller identity is rejected even when
 the request carries a valid HMAC envelope for the expected controller, and
