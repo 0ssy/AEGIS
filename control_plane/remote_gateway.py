@@ -136,7 +136,6 @@ class RemoteTransportGateway:
                 raise ValueError("node_client_crl must match the enrollment authority CRL")
             node_client_crl = str(authority_crl)
 
-        from pathlib import Path
         import os
 
         self.data_dir = Path(data_dir).expanduser().resolve()
