@@ -214,6 +214,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(calls, [("node-b", payload)])
 
     def test_remote_storage_endpoint_requires_idempotency_key(self):
+        from types import SimpleNamespace
         self.api.remote_gateway = SimpleNamespace(
             manage_remote_storage=lambda *args, **kwargs: self.fail(
                 "gateway must not be called without an idempotency key"
