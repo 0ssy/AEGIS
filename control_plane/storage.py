@@ -615,14 +615,19 @@ class LocalFilesystemVolumeProvider:
                 "used_bytes": used_bytes,
                 "created_at": created_at,
             }
-            fd, temporary = tempfile.mkstemp(prefix=".snapshot-", suffix=".tmp", dir=self.snapshots_dir)
+            fd, temporary = tempfile.mkstemp(
+                prefix=".snapshot-", suffix=".tmp", dir=self.snapshots_dir
+            )
             os.close(fd)
+            plaintext_path = Path(temporary)
+            encrypted_temporary = self.snapshots_dir / f".snapshot-{snapshot_id}.enc.tmp"
             final_path = self.snapshots_dir / f"{snapshot_id}.tar"
-            if final_path.exists():
-                os.unlink(temporary)
+            encryption_key_id = self.active_backup_key_id if self.backup_keyring is not None else None
+            if final_path.exists() or final_path.is_symlink():
+                plaintext_path.unlink(missing_ok=True)
                 raise VolumeConflictError("snapshot ID already exists")
             try:
-                with tarfile.open(temporary, "w", format=tarfile.PAX_FORMAT) as archive:
+                with tarfile.open(plaintext_path, "w", format=tarfile.PAX_FORMAT) as archive:
                     raw_manifest = json.dumps(
                         manifest, sort_keys=True, separators=(",", ":")
                     ).encode("utf-8")
@@ -650,33 +655,39 @@ class LocalFilesystemVolumeProvider:
                             if "\\" in relative_name or ":" in relative_name:
                                 raise StorageError("snapshot refuses platform-ambiguous path names")
                             archive.add(item, arcname=relative_name, recursive=False)
-                with open(temporary, "rb") as handle:
+                with plaintext_path.open("rb") as handle:
                     os.fsync(handle.fileno())
-                os.replace(temporary, final_path)
+                source_path = plaintext_path
+                if encryption_key_id is not None:
+                    encrypt_file(
+                        plaintext_path, encrypted_temporary,
+                        key_id=encryption_key_id,
+                        key=self.backup_keyring[encryption_key_id],
+                    )
+                    source_path = encrypted_temporary
+                os.replace(source_path, final_path)
                 self._fsync_directory(self.snapshots_dir)
                 size_bytes, digest = self._digest_file(final_path)
                 self.connection.execute(
                     """
                     INSERT INTO snapshots(
                         snapshot_id,scope,volume_id,source_node_id,archive_path,
-                        size_bytes,sha256,created_at
-                    ) VALUES(?,?,?,?,?,?,?,?)
+                        size_bytes,sha256,created_at,encryption_key_id
+                    ) VALUES(?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         snapshot_id, scope, volume_id, self.node_id, str(final_path),
-                        size_bytes, digest, created_at,
+                        size_bytes, digest, created_at, encryption_key_id,
                     ),
                 )
             except Exception:
-                try:
-                    os.unlink(temporary)
-                except FileNotFoundError:
-                    pass
-                try:
-                    final_path.unlink()
-                except FileNotFoundError:
-                    pass
+                plaintext_path.unlink(missing_ok=True)
+                encrypted_temporary.unlink(missing_ok=True)
+                final_path.unlink(missing_ok=True)
                 raise
+            finally:
+                plaintext_path.unlink(missing_ok=True)
+                encrypted_temporary.unlink(missing_ok=True)
             self.prune_snapshots(scope, volume_id, keep_last=self.max_snapshots_per_volume)
             return self.get_snapshot(snapshot_id)
 
@@ -687,7 +698,7 @@ class LocalFilesystemVolumeProvider:
             return SnapshotRecord(
                 row["snapshot_id"], row["scope"], row["volume_id"],
                 row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
-                row["sha256"], row["created_at"],
+                row["sha256"], row["created_at"], row["encryption_key_id"],
             )
 
     def list_snapshots(self, scope: str, volume_id: Optional[str] = None) -> tuple[SnapshotRecord, ...]:
