@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily AEGIS paired controller recovery backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=aegis-controller-backup.service
+
+[Install]
+WantedBy=timers.target
