@@ -566,7 +566,10 @@ class NodeAgent:
             raise ValueError("secret_resolver must be callable")
         self.current_controller = current_controller
         self.desired_generation = desired_generation
-        self.desired_generation_for_scope = desired_generation_for_scope
+        self.desired_generation_for_scope = (
+            desired_generation_for_scope
+            or getattr(inbox, "desired_generation_for_scope", None)
+        )
         self.secret_resolver = secret_resolver
         self.clock = clock
         self.worker_id = worker_id or f"{node_id}-{uuid.uuid4()}"
