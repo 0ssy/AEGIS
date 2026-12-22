@@ -55,6 +55,7 @@ class VolumeRecord:
     attached_to: Optional[str]
     attached_generation: Optional[int]
     used_bytes: int
+    quota_enforced: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ class LocalFilesystemVolumeProvider:
         max_snapshots_per_volume: int = 20,
         max_backups_per_volume: int = 100,
         clock=lambda: datetime.now(timezone.utc),
+        quota_backend: Any = None,
     ):
         if not isinstance(root_dir, str) or not root_dir.strip():
             raise ValueError("root_dir is required")
@@ -205,6 +207,21 @@ class LocalFilesystemVolumeProvider:
             );
             """
         )
+        self.quota_backend = quota_backend
+        volume_columns = {
+            row["name"] for row in self.connection.execute("PRAGMA table_info(volumes)")
+        }
+        if "project_id" not in volume_columns:
+            self.connection.execute("ALTER TABLE volumes ADD COLUMN project_id INTEGER")
+        self.connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS volumes_project_id_idx "
+            "ON volumes(project_id) WHERE project_id IS NOT NULL"
+        )
+        if quota_backend is not None:
+            required = ("preflight", "apply", "verify", "remove")
+            if any(not callable(getattr(quota_backend, name, None)) for name in required):
+                raise ValueError("quota_backend must implement preflight, apply, verify, and remove")
+            quota_backend.preflight(str(self.root))
 
     @staticmethod
     def _component(value: str, label: str) -> str:
@@ -292,36 +309,65 @@ class LocalFilesystemVolumeProvider:
             or capacity_bytes < 1 or capacity_bytes > self.MAX_ARCHIVE_BYTES
         ):
             raise ValueError("capacity_bytes must be between 1 byte and 1 TiB")
+        if self.quota_backend is not None and capacity_bytes < 1024:
+            raise ValueError("hard XFS quotas require capacity_bytes of at least 1024")
         with self._lock:
             self._ensure_open()
-            existing = self.connection.execute(
-                "SELECT 1 FROM volumes WHERE scope=? AND volume_id=?",
-                (scope, volume_id),
-            ).fetchone()
-            if existing is not None:
-                raise VolumeConflictError("volume already exists")
-            reserved = self.connection.execute(
-                "SELECT COALESCE(SUM(capacity_bytes),0) AS total FROM volumes"
-            ).fetchone()["total"]
-            free = shutil.disk_usage(self.root).free
-            if capacity_bytes > max(0, free - int(reserved)):
-                raise StorageCapacityError("insufficient unreserved filesystem capacity")
             path = self._volume_path(scope, volume_id)
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if path.parent.is_symlink() or path.exists() or path.is_symlink():
-                raise VolumeConflictError("volume path already exists or is unsafe")
-            path.mkdir(mode=0o700)
+            project_id = None
+            self.connection.execute("BEGIN IMMEDIATE")
             try:
+                existing = self.connection.execute(
+                    "SELECT 1 FROM volumes WHERE scope=? AND volume_id=?",
+                    (scope, volume_id),
+                ).fetchone()
+                if existing is not None:
+                    raise VolumeConflictError("volume already exists")
+                reserved = self.connection.execute(
+                    "SELECT COALESCE(SUM(capacity_bytes),0) AS total FROM volumes"
+                ).fetchone()["total"]
+                free = shutil.disk_usage(self.root).free
+                if capacity_bytes > max(0, free - int(reserved)):
+                    raise StorageCapacityError("insufficient unreserved filesystem capacity")
+                if self.quota_backend is not None:
+                    current_id = self.connection.execute(
+                        "SELECT COALESCE(MAX(project_id),9999)+1 AS next_id FROM volumes"
+                    ).fetchone()["next_id"]
+                    if current_id > 2_147_483_647:
+                        raise StorageCapacityError("XFS project ID space is exhausted")
+                    project_id = int(current_id)
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if path.parent.is_symlink() or path.exists() or path.is_symlink():
+                    raise VolumeConflictError("volume path already exists or is unsafe")
+                path.mkdir(mode=0o700)
                 self._fsync_directory(path.parent)
+                if self.quota_backend is not None:
+                    self.quota_backend.apply(path, project_id, capacity_bytes)
+                    if not self.quota_backend.verify(path, project_id, capacity_bytes):
+                        raise StorageError("hard filesystem quota could not be verified")
                 self.connection.execute(
                     """
-                    INSERT INTO volumes(scope,volume_id,node_id,path,capacity_bytes,created_at)
-                    VALUES(?,?,?,?,?,?)
+                    INSERT INTO volumes(
+                        scope,volume_id,node_id,path,capacity_bytes,created_at,project_id
+                    ) VALUES(?,?,?,?,?,?,?)
                     """,
-                    (scope, volume_id, self.node_id, str(path), capacity_bytes, self._now()),
+                    (
+                        scope, volume_id, self.node_id, str(path),
+                        capacity_bytes, self._now(), project_id,
+                    ),
                 )
+                self.connection.execute("COMMIT")
             except Exception:
-                shutil.rmtree(path, ignore_errors=True)
+                self.connection.execute("ROLLBACK")
+                if path.exists() and self.quota_backend is not None and project_id is not None:
+                    try:
+                        self.quota_backend.remove(path, project_id)
+                    except Exception as cleanup_error:
+                        raise StorageError(
+                            "volume provisioning failed and project-quota cleanup also failed"
+                        ) from cleanup_error
+                if path.exists():
+                    shutil.rmtree(path, ignore_errors=True)
                 raise
             return self.get_volume(scope, volume_id)
 
@@ -342,6 +388,14 @@ class LocalFilesystemVolumeProvider:
         ):
             raise StorageError("volume directory is missing or unsafe")
         self._assert_within(path, self.volumes_dir)
+        if self.quota_backend is not None:
+            project_id = row["project_id"]
+            if project_id is None:
+                raise StorageError("volume has no kernel-enforced quota; refusing access")
+            if not self.quota_backend.verify(
+                path, int(project_id), int(row["capacity_bytes"])
+            ):
+                raise StorageError("kernel-enforced volume quota is missing or incorrect")
         return row
 
     def get_volume(self, scope: str, volume_id: str) -> VolumeRecord:
@@ -360,7 +414,7 @@ class LocalFilesystemVolumeProvider:
                 int(row["capacity_bytes"]), row["created_at"],
                 attachment["workload_id"] if attachment else None,
                 int(attachment["generation"]) if attachment and attachment["generation"] is not None else None,
-                used,
+                used, row["project_id"] is not None,
             )
 
     def list_volumes(self, scope: str) -> tuple[VolumeRecord, ...]:
@@ -454,6 +508,9 @@ class LocalFilesystemVolumeProvider:
             if attached is not None:
                 raise VolumeConflictError("attached volume cannot be deleted")
             path = Path(row["path"])
+            project_id = row["project_id"]
+            if self.quota_backend is not None and project_id is not None:
+                self.quota_backend.remove(path, int(project_id))
             shutil.rmtree(path)
             self.connection.execute(
                 "DELETE FROM volumes WHERE scope=? AND volume_id=?",
