@@ -1,9 +1,10 @@
 """Encrypted snapshot of AEGIS fleet membership and desired/actual controller state.
 
-This backup complements the PKI backup. It includes the persistent node registry
-and the SQLite state repository (including desired/actual state and command
-outbox/acknowledgement records). It does not include node-local command inboxes,
-container images, persistent-volume data, or external controller lease stores.
+This backup complements the PKI backup. It includes the persistent node registry,
+the SQLite state repository (desired/actual state and command outbox/acknowledgement
+records), and the durable scheduler database (controller epoch/lease, workload
+leases, and dispatch records). It does not include node-local command inboxes,
+container images, persistent-volume data, or external runtime state.
 """
 from __future__ import annotations
 
