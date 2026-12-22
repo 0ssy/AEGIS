@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -72,7 +71,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     authority = None
     try:
         pki_dir = Path(args.pki_dir).expanduser().resolve()
-        backup_dir = Path(args.backup_dir).expanduser().resolve()
+        backup_dir_requested = Path(args.backup_dir).expanduser()
+        if backup_dir_requested.is_symlink():
+            raise ValueError("backup directory must not be a symbolic link")
+        backup_dir = backup_dir_requested.resolve()
         if not (pki_dir / "ca-key.pem").is_file() or not (pki_dir / "ca-cert.pem").is_file():
             raise ValueError("configured CA key and certificate must already exist; refusing to create a new CA")
 
