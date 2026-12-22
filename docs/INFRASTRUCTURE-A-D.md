@@ -278,25 +278,28 @@ full stabilization window.
   pre-existing networks that do not match AEGIS ownership and isolation policy.
 - PR #106 adds durable managed ingress routes and a Caddy provider with
   automatic HTTPS, operator-provided certificates, upstream health checks,
-  atomic config reloads, and route rollback on provider failure.
+  atomic config reloads, and route rollback on provider failure. The
+  authenticated local API supports route publish/list/inspect and
+  compare-and-swap deletion; certificate and private-key paths are redacted
+  from route responses, and failed deletion reloads restore the route at a
+  newer version.
 - PR #108 adds project-scoped default-deny egress policies. Workloads remain on
   internal overlays; a pinned, hardened proxy container is attached to the
   project overlay and outbound bridge. Deployment admission injects managed
   HTTP(S) proxy variables, and the proxy enforces DNS host/port allowlists,
   public-address-only resolution, and overlay-client CIDRs.
+- Project proxy and overlay cleanup now require explicit workload-drain
+  confirmation, verify AEGIS ownership labels, and preserve Docker's refusal
+  when live endpoints remain attached. The new
+  `scripts/verify_networking_acceptance.sh` combines overlay isolation,
+  two-node allow/deny egress, proxy-bypass rejection, optional private-DNS
+  rejection, and certificate-verified public ingress checks.
 
 ### Still required
 
-- Execute and record the two-node Docker Swarm smoke test against real
-  participating nodes before release; CI covers provider/attachment contracts
-  but does not provision a multi-node Swarm cluster.
-- Automated Swarm cluster initialization, join-token rotation, manager quorum
-  recovery, and node membership repair.
-- An alternative WireGuard overlay provider and provider conformance tests.
-- Execute and record live two-node ingress and egress acceptance,
-  including TLS issuance/renewal, health-based route changes, allow-listed
-  outbound access, unlisted-destination denial, private/link-local denial, and
-  direct-egress bypass rejection.
+- Execute and record `scripts/verify_networking_acceptance.sh` against two
+  participating Swarm nodes with real project workloads, egress proxies, and
+  a public HTTPS route. CI cannot provision or certify the user's live cluster.
 - Automated Swarm cluster initialization, join-token rotation, manager quorum
   recovery, and node membership repair.
 - An alternative WireGuard overlay provider and provider conformance tests.
@@ -305,17 +308,16 @@ full stabilization window.
   configured ingress endpoint.
 - UDP/raw-socket egress policies, transparent proxy support, and host-level
   network telemetry/partition handling remain unsupported.
-- Cleanup of stale routes, overlay networks, and project egress proxy resources.
 
 ### Acceptance gate
 
-Workloads in the same project must communicate across two or more nodes using
-stable service identities, and different projects must remain isolated. This
-provider has contract and command-level tests; real multi-node container
-connectivity remains a release acceptance test. Ingress must be explicitly
-configured, bind only to intended interfaces, enforce TLS, and route only to
-healthy authorized services. Node loss and reconnect must not leave stale or
-conflicting routes.
+Run `scripts/verify_networking_acceptance.sh` with two distinct Docker
+contexts and project-specific allow/deny destinations. It must prove stable
+same-project cross-node connectivity, cross-project isolation, default-deny
+egress on both nodes, no direct-egress bypass, and public managed ingress over
+certificate-verified HTTPS. Capture the full output and node/overlay evidence
+as release artifacts. Node loss and reconnect must not leave stale or
+conflicting routes; live cluster acceptance remains an operator gate.
 
 ## D — Persistent storage and data recovery
 

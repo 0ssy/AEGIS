@@ -196,7 +196,7 @@ class IngressRouteStore:
 
     def put(
         self, route: IngressRoute, *, expected_version: Optional[int] = None,
-        detail: str = "route updated",
+        detail: str = "route updated", restore_version: Optional[int] = None,
     ) -> IngressRoute:
         if not isinstance(route, IngressRoute):
             raise TypeError("route must be an IngressRoute")
@@ -211,7 +211,13 @@ class IngressRouteStore:
                 if existing is None:
                     if expected_version not in (None, 0):
                         raise IngressConflictError("ingress route does not exist at the expected version")
-                    version = 1
+                    if restore_version is not None and (
+                        not isinstance(restore_version, int)
+                        or isinstance(restore_version, bool)
+                        or restore_version < 1
+                    ):
+                        raise ValueError("restore_version must be a positive integer")
+                    version = restore_version or 1
                     self.connection.execute(
                         """INSERT INTO ingress_route VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (
@@ -473,6 +479,29 @@ class IngressController:
                     ) from exc
                 raise IngressError(f"traffic switch failed: {exc}") from exc
             return updated
+
+    def delete(self, scope: str, workload_id: str, *, expected_version: int) -> None:
+        """Remove a managed route and restore it if the provider reload fails."""
+        with self._lock:
+            previous = self.store.get(scope, workload_id)
+            if previous.version != expected_version:
+                raise IngressConflictError("ingress route changed concurrently")
+            self.store.delete(scope, workload_id, expected_version=expected_version)
+            try:
+                self.provider.apply(self.store.list())
+            except Exception as exc:
+                try:
+                    self.store.put(
+                        previous, expected_version=0,
+                        detail="route deletion rolled back",
+                        restore_version=previous.version + 1,
+                    )
+                    self.provider.apply(self.store.list())
+                except Exception as rollback_exc:
+                    raise IngressError(
+                        f"route deletion failed and rollback failed: {rollback_exc}"
+                    ) from exc
+                raise IngressError(f"route deletion failed: {exc}") from exc
 
     def disable(self, scope: str, workload_id: str, *, rollout_id: Optional[str] = None) -> IngressRoute:
         with self._lock:

@@ -16,6 +16,7 @@ from control_plane.builds import BuildRecord, BuildStatus
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
+from control_plane.ingress import IngressController, IngressRouteStore
 from control_plane.rollouts import RolloutStore, RolloutPhase
 from control_plane.volume_replication import VolumeReplicationStore
 from control_plane.state import ActualState, DesiredState, ResourceState
@@ -43,6 +44,14 @@ class FakeDeploymentService:
     def deploy(self, request):
         self.requests.append(request)
         return self.result
+
+
+class FakeIngressProvider:
+    def __init__(self):
+        self.applied = []
+
+    def apply(self, routes):
+        self.applied.append(tuple(routes))
 
 
 class TestAegisHTTPAPI(unittest.TestCase):
@@ -461,6 +470,72 @@ class TestAegisHTTPAPI(unittest.TestCase):
         })
         self.assertEqual(status, 503)
         self.assertIn("not configured", body["error"])
+
+    def test_managed_ingress_api_publishes_lists_and_deletes_routes_without_leaking_key_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cert = Path(directory) / "certificate.pem"
+            key = Path(directory) / "private-key.pem"
+            cert.write_text("certificate", encoding="utf-8")
+            key.write_text("private key", encoding="utf-8")
+            key.chmod(0o600)
+            store = IngressRouteStore(":memory:")
+            controller = IngressController(
+                store, FakeIngressProvider(),
+                endpoint_resolver=lambda scope, workload_id, generation: ("10.0.0.11", 8080),
+            )
+            self.api.ingress_controller = controller
+            try:
+                status, created = self.request("/v1/ingress/routes", method="POST", body={
+                    "scope": "project-a", "workload_id": "web",
+                    "hostname": "web.example.com", "target_node_id": "node-a",
+                    "target_generation": 1, "upstream_host": "10.0.0.11",
+                    "upstream_port": 8080, "tls_mode": "provided",
+                    "certificate_file": str(cert.resolve()),
+                    "private_key_file": str(key.resolve()),
+                })
+                self.assertEqual(status, 201)
+                self.assertTrue(created["route"]["certificate_configured"])
+                self.assertNotIn("private_key_file", created["route"])
+                self.assertNotIn(str(key), json.dumps(created))
+
+                status, listing = self.request("/v1/ingress/routes?scope=project-a")
+                self.assertEqual(status, 200)
+                self.assertEqual(len(listing["routes"]), 1)
+                status, detail = self.request("/v1/ingress/routes/project-a/web")
+                self.assertEqual(status, 200)
+                self.assertEqual(detail["route"]["hostname"], "web.example.com")
+
+                status, deleted = self.request(
+                    "/v1/ingress/routes/project-a/web?expected_version=1", method="DELETE"
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(deleted["deleted"])
+                status, missing = self.request("/v1/ingress/routes/project-a/web")
+                self.assertEqual(status, 404)
+            finally:
+                store.close()
+
+    def test_ingress_delete_requires_compare_and_swap_version(self):
+        store = IngressRouteStore(":memory:")
+        controller = IngressController(
+            store, FakeIngressProvider(),
+            endpoint_resolver=lambda scope, workload_id, generation: ("10.0.0.11", 8080),
+        )
+        self.api.ingress_controller = controller
+        try:
+            self.request("/v1/ingress/routes", method="POST", body={
+                "scope": "project-a", "workload_id": "web",
+                "hostname": "web.example.com", "target_node_id": "node-a",
+                "target_generation": 1, "upstream_host": "10.0.0.11",
+                "upstream_port": 8080,
+            })
+            status, body = self.request(
+                "/v1/ingress/routes/project-a/web?expected_version=99", method="DELETE"
+            )
+            self.assertEqual(status, 409)
+            self.assertIn("changed concurrently", body["error"])
+        finally:
+            store.close()
 
 
 if __name__ == "__main__":

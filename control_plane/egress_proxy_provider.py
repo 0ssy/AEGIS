@@ -209,3 +209,60 @@ class DockerEgressProxyProvider:
             self._run(["container", "rm", "--force", name])
             raise EgressProxyProvisionError("created egress proxy failed post-creation verification")
         return "http://aegis-egress-proxy:3128"
+
+    def remove_project_proxy(self, scope: str, *, confirm_no_workloads: bool = False) -> bool:
+        """Remove only the exact AEGIS-owned proxy after project workloads are drained."""
+        if not isinstance(scope, str) or not scope.strip() or len(scope) > 256:
+            raise ValueError("scope must be a bounded non-empty string")
+        if confirm_no_workloads is not True:
+            raise ValueError("confirm_no_workloads=True is required to remove a project proxy")
+        suffix = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:20]
+        name = f"aegis-egress-{suffix}"
+        existing = self._inspect_container(name)
+        if existing is None:
+            return False
+        labels = (existing.get("Config") or {}).get("Labels") or {}
+        if (
+            labels.get("io.aegis.managed") != "true"
+            or labels.get("io.aegis.scope") != scope
+            or labels.get("io.aegis.component") != "egress-proxy"
+        ):
+            raise EgressProxyProvisionError(
+                "refusing to remove a container not owned by this AEGIS project"
+            )
+        network_name = self.overlay_network_provider.network_name(scope)
+        network_result = self._run(["network", "inspect", network_name])
+        if network_result.returncode:
+            raise EgressProxyProvisionError("cannot verify project overlay before proxy removal")
+        network = self._json_object(network_result.stdout, "network")
+        network_labels = network.get("Labels") or {}
+        if (
+            network.get("Driver") != "overlay"
+            or network.get("Internal") is not True
+            or network_labels.get("io.aegis.managed") != "true"
+            or network_labels.get("io.aegis.scope") != scope
+        ):
+            raise EgressProxyProvisionError("refusing proxy removal against a foreign project overlay")
+        endpoints = network.get("Containers") or {}
+        if not isinstance(endpoints, dict):
+            raise EgressProxyProvisionError("project overlay endpoint inspection is malformed")
+        container_id = existing.get("Id")
+        other_endpoints = [
+            endpoint_id for endpoint_id, endpoint in endpoints.items()
+            if endpoint_id != container_id
+            and (not isinstance(endpoint, dict) or endpoint.get("Name") != name)
+        ]
+        if other_endpoints:
+            raise EgressProxyProvisionError(
+                "project overlay still has workload endpoints; drain workloads before proxy removal"
+            )
+        removed = self._run(["container", "rm", "--force", name])
+        if removed.returncode:
+            if self._inspect_container(name) is None:
+                return True
+            raise EgressProxyProvisionError(
+                (removed.stderr or "project egress proxy removal failed")[:2000]
+            )
+        if self._inspect_container(name) is not None:
+            raise EgressProxyProvisionError("project egress proxy still exists after removal")
+        return True
