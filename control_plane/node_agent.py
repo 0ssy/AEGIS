@@ -280,11 +280,11 @@ class DockerCLIAdapter:
             expected_network = project_network or "none"
             if host.get("NetworkMode", "none") != expected_network:
                 raise RuntimeExecutionError("Existing workload generation uses a different network mode")
-            restart_policy = self.RESTART.get(
-                config.get("restart_policy", "never"), "no"
-            )
-            self._run(["update", "--restart", restart_policy, name])
             if not existing.get("State", {}).get("Running"):
+                restart_policy = self.RESTART.get(
+                    config.get("restart_policy", "never"), "no"
+                )
+                self._run(["update", "--restart", restart_policy, name])
                 self._run(["start", name])
             return
         self._run(["image", "inspect", image])
