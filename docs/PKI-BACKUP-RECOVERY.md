@@ -43,7 +43,7 @@ Store the resulting backup off-host. The backup file contains no plaintext PEM o
 Restore only into a new destination directory. The operation refuses to overwrite an existing path.
 
 ```python
-from control_plane.pki_backup import restore_ca_backup
+from pathlib import Path\nfrom control_plane.pki_backup import restore_ca_backup
 
 restored_path = restore_ca_backup(
     Path("./protected-backups/aegis-ca.backup").read_bytes(),
