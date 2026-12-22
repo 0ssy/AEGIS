@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from enum import Enum
 import re
 import hashlib
+import math
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -23,6 +24,7 @@ from .reconciliation_controller import (
 )
 from .state import DesiredState, ResourceState
 from .state_store import SQLiteStateRepository, StateRevisionConflict
+from .placement import WorkloadSpec
 
 
 class DeploymentError(RuntimeError):
@@ -191,6 +193,7 @@ class DeploymentResult:
     decision: Optional[ReconciliationDecision]
     deliveries: tuple[Any, ...] = ()
     reason: Optional[str] = None
+    target_node_id: Optional[str] = None
 
 
 class DeploymentService:
@@ -211,6 +214,7 @@ class DeploymentService:
         artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
         artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
         artifact_distribution_available: Optional[Callable[[], bool]] = None,
+        placement_scheduler: Any = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -244,11 +248,14 @@ class DeploymentService:
         self.artifact_exporter = artifact_exporter
         self.artifact_distributor = artifact_distributor
         self.artifact_distribution_available = artifact_distribution_available
+        self.placement_scheduler = placement_scheduler
+        self._restored_placement_scopes: set[str] = set()
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
-        remote_target = request.node_id != self.local_node_id
+        target_node_id, placement_key, new_reservation = self._select_target_node(request)
+        remote_target = target_node_id != self.local_node_id
         if remote_target and (
             self.artifact_exporter is None or self.artifact_distributor is None
             or (
@@ -281,9 +288,13 @@ class DeploymentService:
                 ) from exc
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
+            if new_reservation and placement_key and self.placement_scheduler is not None:
+                self.placement_scheduler.release(placement_key)
             return DeploymentResult(
                 build=build, status=DeploymentStatus.BUILD_FAILED,
-                desired_revision=None, decision=None, reason=build.error or "build did not succeed",
+                desired_revision=None, decision=None,
+                reason=build.error or "build did not succeed",
+                target_node_id=target_node_id,
             )
         if remote_target:
             try:
@@ -313,28 +324,31 @@ class DeploymentService:
                     if archive_digest.hexdigest() != archive["archive_sha256"]:
                         raise DeploymentError("artifact archive checksum does not match exporter metadata")
                     receipt = self.artifact_distributor(
-                        request.node_id, build.artifact_id, archive_path,
+                        target_node_id, build.artifact_id, archive_path,
                     )
                     if (
                         getattr(receipt, "imported", False) is not True
-                        or getattr(receipt, "node_id", None) != request.node_id
+                        or getattr(receipt, "node_id", None) != target_node_id
                         or getattr(receipt, "artifact_id", None) != build.artifact_id
                     ):
                         raise DeploymentError("remote node did not confirm the expected immutable artifact")
             except Exception as exc:
+                if new_reservation and placement_key and self.placement_scheduler is not None:
+                    self.placement_scheduler.release(placement_key)
                 return DeploymentResult(
                     build=build,
                     status=DeploymentStatus.ARTIFACT_DISTRIBUTION_FAILED,
                     desired_revision=None,
                     decision=None,
                     reason=f"remote artifact distribution failed: {str(exc)[:500]}",
+                    target_node_id=target_node_id,
                 )
         resource = ResourceRef(
             resource_id=request.workload_id,
             resource_type="workload",
             provider="local",
             ownership=Ownership.AEGIS,
-            metadata={"node_id": request.node_id},
+            metadata={"node_id": target_node_id},
         )
         spec: dict[str, Any] = {
             "generation": request.generation,
@@ -344,9 +358,14 @@ class DeploymentService:
         }
         if request.readiness_probe is not None:
             spec["readiness_probe"] = request.readiness_probe
-        desired_revision = self._upsert_desired(
-            request.build.scope, ResourceState(resource, spec)
-        )
+        try:
+            desired_revision = self._upsert_desired(
+                request.build.scope, ResourceState(resource, spec)
+            )
+        except Exception:
+            if new_reservation and placement_key and self.placement_scheduler is not None:
+                self.placement_scheduler.release(placement_key)
+            raise
         batch = self.reconciliation.plan(
             request.build.scope,
             controller_id=controller_id,
@@ -360,16 +379,19 @@ class DeploymentService:
             return DeploymentResult(
                 build, DeploymentStatus.NOOP, desired_revision, None,
                 reason="no workload reconciliation decision was produced",
+                target_node_id=target_node_id,
             )
         if decision.action == "NOOP":
             return DeploymentResult(
                 build, DeploymentStatus.NOOP, desired_revision, decision,
                 reason=decision.reason,
+                target_node_id=target_node_id,
             )
         if not decision.authorized or decision.command is None:
             return DeploymentResult(
                 build, DeploymentStatus.POLICY_BLOCKED, desired_revision, decision,
                 reason=decision.reason,
+                target_node_id=target_node_id,
             )
         target_batch = replace(batch, decisions=(decision,))
         deliveries = self.reconciliation.enqueue(
@@ -389,7 +411,81 @@ class DeploymentService:
             decision=decision,
             deliveries=deliveries,
             reason=None if delivered else "deployment command remains in the durable outbox",
+            target_node_id=target_node_id,
         )
+
+
+    def _select_target_node(
+        self, request: DeploymentRequest,
+    ) -> tuple[str, Optional[str], bool]:
+        if request.node_id != "auto":
+            return request.node_id, None, False
+        scheduler = self.placement_scheduler
+        if scheduler is None:
+            raise DeploymentError("automatic placement requires an attached trusted node fleet")
+        scope = request.build.scope
+        workload_key = f"{scope}:{request.workload_id}"
+        config = request.config
+        workload = WorkloadSpec(
+            workload_id=workload_key,
+            cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
+            memory_mb=config.get("memory_mb", 512),
+            runtimes=("oci",),
+        )
+        self._restore_placement_reservations()
+        existing_snapshot = self.repository.load_snapshot(scope)
+        existing = next(
+            (item for item in existing_snapshot.desired.resources
+             if item.resource.resource_id == request.workload_id
+             and item.resource.resource_type == "workload"
+             and item.resource.provider == "local"),
+            None,
+        )
+        if existing is not None:
+            existing_node = existing.resource.metadata.get("node_id")
+            if isinstance(existing_node, str) and existing_node.strip():
+                try:
+                    scheduler.reserve(workload, existing_node)
+                    return existing_node, workload_key, False
+                except (KeyError, RuntimeError):
+                    pass
+        try:
+            decision = scheduler.placement(workload)
+        except RuntimeError as exc:
+            raise DeploymentError(
+                f"no trusted ONLINE node has enough capacity for workload {request.workload_id!r}"
+            ) from exc
+        return decision.node_id, workload_key, True
+
+    def _restore_placement_reservations(self) -> None:
+        scheduler = self.placement_scheduler
+        if scheduler is None:
+            return
+        for scope in self.repository.list_scopes():
+            if scope in self._restored_placement_scopes:
+                continue
+            snapshot = self.repository.load_snapshot(scope)
+            for item in snapshot.desired.resources:
+                resource = item.resource
+                if resource.provider != "local" or resource.resource_type != "workload":
+                    continue
+                node_id = resource.metadata.get("node_id")
+                config = item.spec.get("config", {})
+                if not isinstance(node_id, str) or not isinstance(config, Mapping):
+                    continue
+                workload = WorkloadSpec(
+                    workload_id=f"{scope}:{resource.resource_id}",
+                    cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
+                    memory_mb=config.get("memory_mb", 512),
+                    runtimes=(item.spec.get("runtime", "oci"),),
+                )
+                try:
+                    scheduler.reserve(workload, node_id)
+                except (KeyError, RuntimeError):
+                    # Offline/untrusted nodes cannot reserve capacity. A new
+                    # explicit auto-placement request may choose another node.
+                    continue
+            self._restored_placement_scopes.add(scope)
 
     def _validate_generation(self, request: DeploymentRequest) -> None:
         snapshot = self.repository.load_snapshot(request.build.scope)
