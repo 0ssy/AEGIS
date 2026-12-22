@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import threading
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
 from .artifact_transfer import NodeArtifactReceiver
@@ -72,6 +72,8 @@ class RemoteNodeAgentRuntime:
         workload_runtime: Any = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
+        storage_keyring: Optional[Mapping[str, bytes]] = None,
+        active_storage_key_id: Optional[str] = None,
         resource_monitor: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
@@ -115,6 +117,10 @@ class RemoteNodeAgentRuntime:
         self.node_id = node_id
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        if volume_provider is not None and (
+            storage_keyring is not None or active_storage_key_id is not None
+        ):
+            raise ValueError("storage encryption options cannot be combined with an injected volume_provider")
         self._owns_volume_provider = volume_provider is None
         self.volume_provider = (
             volume_provider
@@ -122,6 +128,8 @@ class RemoteNodeAgentRuntime:
             else LocalFilesystemVolumeProvider(
                 root_dir=str(self.data_dir / "storage"),
                 node_id=node_id,
+                backup_keyring=storage_keyring,
+                active_backup_key_id=active_storage_key_id,
             )
         )
         self.resource_monitor = resource_monitor or HostResourceMonitor(
