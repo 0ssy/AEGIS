@@ -54,13 +54,32 @@ class DockerCLIAdapter:
         secret_tmp_dir: Optional[str] = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
+        readiness_timeout_seconds: float = 120.0,
+        readiness_poll_interval_seconds: float = 1.0,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
     ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
             raise RuntimeExecutionError(f"OCI runtime executable not found: {executable}")
         if timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
+        for name, value in (
+            ("readiness_timeout_seconds", readiness_timeout_seconds),
+            ("readiness_poll_interval_seconds", readiness_poll_interval_seconds),
+        ):
+            if (
+                not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not math.isfinite(value) or value <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if not callable(monotonic) or not callable(sleeper):
+            raise ValueError("monotonic and sleeper must be callable")
         self.executable, self.timeout_seconds, self.runner = resolved, timeout_seconds, runner
+        self.readiness_timeout_seconds = float(readiness_timeout_seconds)
+        self.readiness_poll_interval_seconds = float(readiness_poll_interval_seconds)
+        self.monotonic = monotonic
+        self.sleeper = sleeper
         if secret_tmp_dir is not None:
             if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
                 raise ValueError("secret_tmp_dir must be a non-empty path")
@@ -553,6 +572,17 @@ class DockerCLIAdapter:
                     raise
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
+            if readiness_probe == "oci_healthcheck":
+                try:
+                    self._wait_until_healthy(name, workload_id, generation, scope)
+                except Exception:
+                    self._run(["rm", "-f", name], check=False)
+                    if volume_mounts:
+                        self.volume_provider.detach_workload(
+                            scope, workload_id, generation=generation
+                        )
+                    raise
+                self._retire_older_generations(node_id, scope, workload_id, generation)
             return
         self._run(["image", "inspect", image])
         network_args = (
@@ -643,6 +673,8 @@ class DockerCLIAdapter:
                             raise RuntimeExecutionError("persistent volume path changed during attachment")
                 self._run(args)
                 self._run(["start", name])
+                if readiness_probe == "oci_healthcheck":
+                    self._wait_until_healthy(name, workload_id, generation, scope)
             except Exception:
                 self._run(["rm", "-f", name], check=False)
                 if volume_mounts:
@@ -650,6 +682,11 @@ class DockerCLIAdapter:
                         scope, workload_id, generation=generation
                     )
                 raise
+            if readiness_probe == "oci_healthcheck":
+                # Promotion is node-local and happens only after the candidate
+                # reports healthy. A failed candidate is removed above while
+                # the previous generation remains available.
+                self._retire_older_generations(node_id, scope, workload_id, generation)
         finally:
             if env_file is not None:
                 try:
@@ -657,7 +694,78 @@ class DockerCLIAdapter:
                 except FileNotFoundError:
                     pass
 
+    def _wait_until_healthy(
+        self, name: str, workload_id: str, generation: int, scope: Optional[str],
+    ) -> None:
+        deadline = self.monotonic() + self.readiness_timeout_seconds
+        while True:
+            item = self._inspect(name)
+            if item is None:
+                raise RuntimeExecutionError("candidate workload disappeared before readiness")
+            state = item.get("State", {}) or {}
+            if not state.get("Running"):
+                raise RuntimeExecutionError("candidate workload exited before readiness")
+            config = item.get("Config", {}) or {}
+            if config.get("Healthcheck") is None:
+                raise RuntimeExecutionError(
+                    "oci_healthcheck readiness requires an image healthcheck"
+                )
+            health = state.get("Health") or {}
+            status = health.get("Status")
+            if status == "healthy":
+                return
+            if status == "unhealthy":
+                raise RuntimeExecutionError("candidate workload failed its OCI healthcheck")
+            if status not in {"starting", None}:
+                raise RuntimeExecutionError(
+                    f"candidate workload reported unsupported health state: {status!r}"
+                )
+            remaining = deadline - self.monotonic()
+            if remaining <= 0:
+                raise RuntimeExecutionError(
+                    f"candidate workload did not become healthy within {self.readiness_timeout_seconds:g} seconds"
+                )
+            self.sleeper(min(self.readiness_poll_interval_seconds, remaining))
 
+    def _retire_older_generations(
+        self, node_id: str, scope: Optional[str], workload_id: str, generation: int,
+    ) -> tuple[int, ...]:
+        if scope is None:
+            return ()
+        retired = []
+        observations = self.list_managed_workloads(node_id)
+        for observation in observations:
+            resource = observation.get("resource")
+            spec = observation.get("spec")
+            if (
+                observation.get("scope") != scope
+                or not isinstance(resource, ResourceRef)
+                or resource.resource_id != workload_id
+                or not isinstance(spec, Mapping)
+            ):
+                continue
+            previous_generation = spec.get("generation")
+            if (
+                not isinstance(previous_generation, int)
+                or isinstance(previous_generation, bool)
+                or previous_generation >= generation
+            ):
+                continue
+            previous_name = self._name(
+                node_id, workload_id, previous_generation, scope
+            )
+            # _owned revalidates AEGIS ownership labels before any destructive
+            # action; a same-name foreign container is never stopped or removed.
+            self.stop_scoped(
+                node_id, scope, workload_id, previous_generation
+            )
+            result = self._run(["rm", previous_name], check=False)
+            if result.returncode:
+                raise RuntimeExecutionError(
+                    f"candidate is healthy but previous generation {previous_generation} could not be retired"
+                )
+            retired.append(previous_generation)
+        return tuple(sorted(retired))
 
     def load_artifact(
         self, archive_path: str, expected_artifact_id: str, *,
