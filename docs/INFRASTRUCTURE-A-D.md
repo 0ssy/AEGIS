@@ -50,6 +50,12 @@ developer workflows are deliberately outside this effort.
 - Self-hosted ECDSA CA, identity-bound node/controller certificates, hashed
   one-time bootstrap tokens, certificate issuance, revocation records, signed
   CRLs, certificate rotation, and optional mTLS peer identity/CRL enforcement.
+- Authenticated node certificate renewal without a second bootstrap token;
+  the renewal service verifies the current mTLS peer identity, validates the
+  replacement CSR, then revokes the previous serial. This is a PKI primitive;
+  automated expiry scheduling, transport endpoint wiring, and coordinated
+  TLS/CRL reload remain release gates. See [authenticated certificate
+  renewal](PKI-CERTIFICATE-RENEWAL.md).
 - End-to-end test coverage for matching, mismatched, and revoked controller
   certificate identities over an actual local HTTPS command transport.
 - Two-node integration coverage with separate HTTPS command/artifact servers:
