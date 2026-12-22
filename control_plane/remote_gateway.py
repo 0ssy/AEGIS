@@ -207,7 +207,9 @@ class RemoteTransportGateway:
                 raise PermissionError("remote node is not trusted by the AEGIS fleet")
             return remote
         if self.local_inbox_for_node is not None:
-            return self.local_inbox_for_node(node_id)
+            local = self.local_inbox_for_node(node_id)
+            if local is not None:
+                return local
         raise KeyError(f"no command transport is configured for node {node_id!r}")
 
     def _report(self, component: str, exc: Exception) -> None:
