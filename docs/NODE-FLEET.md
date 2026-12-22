@@ -45,16 +45,20 @@ storage remain required security work.
 ## Tests
 
 The tests in tests/test_fleet.py cover pending-node rejection, credential
-mismatch, trusted heartbeat acceptance, revocation, stale-node detection, and
-durable membership across restart.
+mismatch, trusted heartbeat acceptance, revocation, stale-node detection,
+durable membership across restart, HTTP receiver integration, monitor callbacks,
+and invalid monitor intervals.
 
 ## Operational limitations
 
 - The registry currently persists as an atomically replaced JSON snapshot.
   It is suitable for a single control-plane process, not concurrent
   multi-controller writes or replicated consensus.
-- Liveness detection is an explicit service call; process supervision and
-  scheduling of the sweeper are owned by the runtime composition.
+- FleetHeartbeatReceiver is the adapter to pass into the existing mTLS heartbeat
+  HTTP server; it enforces pending/revoked/fingerprint checks before the signed
+  heartbeat receiver can persist observations.
+- NodeFleetMonitor provides a supervisor-neutral liveness loop and an offline
+  callback. The runtime composition must own its lifecycle and alert handling.
 - The remote mTLS command, acknowledgement, and heartbeat HTTP components
   remain reusable transport primitives. This increment does not yet configure
   a complete remote node daemon or cluster installer.
