@@ -56,6 +56,10 @@ developer workflows are deliberately outside this effort.
   signed OCI artifact transfer imports the image, NodeAgentService executes a
   scoped command, and the terminal acknowledgement is persisted by the
   control-plane SQLite repository.
+- Separate-process node-runtime restart coverage: the node process is
+  terminated cleanly and relaunched against the same durable data directory;
+  the persisted controller fencing epoch is recovered and the node
+  re-establishes an authenticated heartbeat over mTLS.
 
 ### Still required
 
@@ -67,7 +71,8 @@ developer workflows are deliberately outside this effort.
 - Full two-node RemoteNodeAgentRuntime lifecycle tests across separate OS
   processes, including simultaneous heartbeat/acknowledgement delivery,
   disconnect, restart, reconnect, and stale command delivery. Current tests
-  cover a complete one-node runtime loop plus two independent remote endpoints
+  cover a complete one-node runtime loop, a separate-process restart with
+  durable controller-fence recovery, plus two independent remote endpoints
   and per-node NodeAgent execution within a single test process.
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
