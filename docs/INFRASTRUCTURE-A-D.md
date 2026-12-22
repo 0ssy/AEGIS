@@ -235,8 +235,10 @@ The node-local persistent-storage foundation is now part of `main`:
   the controller. The controller verifies the node-signed metadata, scope,
   credential identity, byte count, and SHA-256 before importing the archive;
   encrypted backups retain their key ID and require the matching receiving
-  keyring for restore. Repeated imports with identical content are idempotent,
-  while conflicting content under the same backup ID is rejected.
+  keyring for restore. Controller-mediated replication can now copy a signed,
+  integrity-checked backup between two trusted online nodes. Repeated imports
+  with identical content are idempotent, while conflicting content under the
+  same backup ID is rejected.
 - Tests cover persistence across provider restart, generation-fenced attach and
   detach, container mount arguments, deployment node affinity, authenticated
   API and node-local CLI workflows, interrupted writes, corruption/path
@@ -254,12 +256,12 @@ The node-local persistent-storage foundation is now part of `main`:
   verifier or an operator-supplied verifier. Snapshot archives and portable
   backups separately support optional AES-256-GCM encryption with durable
   rotation journals and runtime keyring injection.
-- Live-volume replication and automatic failover, application-consistent
-  online snapshots, and policy-driven recovery-point retention. Remote volume,
-  snapshot, and backup management uses the durable command outbox and signed
-  mTLS node-agent transport; backup archives can now be exported to the
-  controller and imported onto another node. This is an explicit backup/restore
-  path, not live volume replication.
+- Continuous live-volume replication and automatic failover,
+  application-consistent online snapshots, and policy-driven recovery-point
+  retention. Remote volume, snapshot, and backup management uses the durable
+  command outbox and signed mTLS node-agent transport; authenticated backup
+  archives can be copied between trusted online nodes through the controller.
+  This is an explicit backup/restore path, not live volume replication.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
