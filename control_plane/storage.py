@@ -1228,6 +1228,23 @@ class LocalFilesystemVolumeProvider:
                 "DELETE FROM backup_rotation_journal WHERE backup_id=?",
                 (row["backup_id"],),
             )
+        # Remove only unjournaled regular temporary files left by a crash
+        # before the journal transaction committed. Never follow symlinks.
+        journaled = {
+            str(row["temporary_path"])
+            for row in self.connection.execute(
+                "SELECT temporary_path FROM backup_rotation_journal"
+            ).fetchall()
+        }
+        for orphan in self.backups_dir.glob(".rotate-*.tmp"):
+            if str(orphan) in journaled:
+                continue
+            if orphan.is_symlink():
+                raise BackupEncryptionError(
+                    "refusing to clean a symlinked backup rotation temporary file"
+                )
+            if orphan.is_file():
+                orphan.unlink()
 
     def rotate_backup_encryption_key(self, new_key_id: str, new_key: bytes) -> int:
         """Re-encrypt every retained backup with a new key, journaling each file."""
