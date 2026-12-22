@@ -66,12 +66,84 @@ Before publishing the restored directory, AEGIS:
 
 The CA key and revocation database are restored with owner-only permissions (0600); the directory is 0700.
 
+## Scheduled and off-host backups
+
+The automated service is implemented in `control_plane.pki_backup_service`.
+Each run:
+
+1. Takes a consistent CA snapshot using SQLite's online backup API.
+2. Encrypts the archive and restores it into a temporary, isolated directory.
+3. Validates the restored CA certificate/key and revocation state before publishing a local backup.
+4. Writes the backup atomically with owner-only permissions and verifies its SHA-256 after writing.
+5. Optionally uploads it over OpenSSH SFTP and compares the remote `sha256sum` with the local digest.
+6. Prunes old local backups only after local verification and any configured off-host replication have succeeded.
+
+A failed SFTP transfer leaves the verified local backup in place and does not prune previous backups. A process lock prevents overlapping scheduled runs. The default retention is 30 local backups.
+
+### Linux systemd timer
+
+Install the service and timer files from `deploy/systemd/`. Create two independent passphrase files outside the CA and backup directories, owned by the service account and mode `0600`:
+
+- `/etc/aegis/secrets/ca-passphrase`
+- `/etc/aegis/secrets/backup-passphrase`
+
+Then install and enable:
+
+```sh
+sudo install -m 0644 deploy/systemd/aegis-pki-backup.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/aegis-pki-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now aegis-pki-backup.timer
+systemctl list-timers aegis-pki-backup.timer
+sudo systemctl start aegis-pki-backup.service
+sudo journalctl -u aegis-pki-backup.service --since today
+```
+
+The unit uses systemd credentials, a restricted filesystem view, a dedicated service account, and a private temporary directory. If SFTP is required, add the five `--sftp-*` arguments to a systemd drop-in and expose the SSH identity and known-hosts files read-only to the service account.
+
+### Windows Scheduled Task
+
+Run PowerShell as the task account (elevated if required) from the repository root:
+
+```powershell
+.\\scripts\\register-aegis-pki-backup-task.ps1 `
+  -RepoRoot "C:\\AEGIS" `
+  -PythonExecutable "C:\\Python313\\python.exe" `
+  -PkiDirectory "C:\\ProgramData\\AEGIS\\pki" `
+  -BackupDirectory "D:\\AEGIS-Backups\\pki" `
+  -CaPassphraseFile "C:\\ProgramData\\AEGIS\\secrets\\ca.pass" `
+  -BackupPassphraseFile "C:\\ProgramData\\AEGIS\\secrets\\backup.pass"
+```
+
+The script registers a daily task, ignores overlapping instances, and restricts the secret-file and backup-directory ACLs to the task identity and SYSTEM. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
+
+### Optional OpenSSH SFTP replication
+
+Pass all five options to `backup-once` (or configure them in the scheduler):
+
+```sh
+python -m control_plane.pki_backup_cli backup-once \
+  --pki-dir /var/lib/aegis/pki \
+  --backup-dir /var/backups/aegis/pki \
+  --ca-passphrase-file /etc/aegis/secrets/ca-passphrase \
+  --backup-passphrase-file /etc/aegis/secrets/backup-passphrase \
+  --sftp-host backup.example.net \
+  --sftp-user aegis-backup \
+  --sftp-dir /srv/aegis-backups \
+  --sftp-identity-file /etc/aegis/ssh/backup_ed25519 \
+  --sftp-known-hosts-file /etc/aegis/ssh/known_hosts
+```
+
+The remote directory must already exist and the remote account must have permission to write there and run `sha256sum`. Host-key checking is mandatory; populate `known_hosts` using a fingerprint verified through an independent trusted channel. The remote host must be a separate failure domain, not another directory on the CA host.
+
+CLI exit codes: `0` means local verification and configured replication succeeded; `2` means configuration or local backup/verification failed; `3` means the local encrypted backup was written and verified but off-host replication failed. In the latter case, the CLI prints the local backup path to stderr and retains it.
+
 ## Recovery validation
 
 Run:
 
 ```powershell
-python -m unittest tests.test_pki_backup -v
+python -m unittest tests.test_pki_backup tests.test_pki_backup_service tests.test_pki_backup_cli -v
 python -m unittest discover -v
 ```
 
@@ -79,8 +151,8 @@ The focused tests cover round-trip restoration, preservation of revoked serials,
 
 ## Operational limitations
 
-- This is an encrypted backup/restore primitive, not a scheduled backup service.
-- Operators must protect and retain both passphrases independently. A lost CA passphrase or backup passphrase cannot be recovered by AEGIS.
+- The scheduler backs up the CA key, certificate, revocation database, and CRL. The separate `NodeEnrollmentService` bootstrap-token database is not yet included and must be protected by a separate consistent backup until controller-wide security-state backup is implemented.
+- Operators must protect and retain both passphrases independently. A lost CA passphrase or backup passphrase cannot be recovered by AEGIS. On Windows, restrict the secret files with NTFS ACLs to the task identity and SYSTEM.
 - Restore creates a separate CA directory; it does not replace a running control-plane CA, reload TLS listeners, or distribute a new trust root to nodes.
-- CA key rotation, multi-CA migration, remote backup replication, and automated disaster-recovery orchestration remain separate release gates.
+- CA key rotation, multi-CA migration, enrollment-database backup/restore, and automated full controller disaster-recovery orchestration remain separate release gates.
 - Backups should be periodically restored in an isolated environment. A successful backup write alone is not proof of recoverability.
