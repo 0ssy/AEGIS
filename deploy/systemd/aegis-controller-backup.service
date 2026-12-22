@@ -1,0 +1,14 @@
+[Unit]
+Description=AEGIS paired controller recovery backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+EnvironmentFile=/etc/aegis/controller-backup.env
+ExecStart=/usr/local/libexec/aegis-controller-backup.sh
+TimeoutStartSec=1h
+PrivateTmp=true
+NoNewPrivileges=true
