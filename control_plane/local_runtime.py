@@ -25,7 +25,7 @@ from .placement import DeterministicScheduler
 from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
 from .remote_agent_transport import NodeHeartbeat
-from .resource_monitor import HostResourceMonitor
+from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 
@@ -201,7 +201,9 @@ class LocalControlPlaneRuntime:
             health_provider=lambda: {
                 "runtime": "oci",
                 "node_agent": "running",
-                "resource_usage": self.resource_monitor.sample(),
+                "resource_usage": collect_resource_usage(
+                    self.resource_monitor, self.workload_runtime, on_error=on_error
+                ),
             },
             on_error=(
                 (lambda component, exc: on_error(component, exc))
