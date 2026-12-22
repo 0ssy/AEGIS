@@ -133,15 +133,18 @@ developer workflows are deliberately outside this effort.
 ### Still required
 
 - PR #102 adds paired recovery-set packaging, staged atomic restore,
-  scheduler retention, and off-host replication. The operator CLI now wires
-  the live controller-state stores into the scheduler when supplied with the
-  three store paths and the explicit `--controller-runtime-stopped`
-  acknowledgement; it also refuses a still-live controller lease. The CLI
-  requires the operator to stop the controller and all remote listeners before
-  the backup. Node-local command inboxes, runtime state, OCI images, and volume
-  data remain outside this recovery set and need separate node/storage recovery
-  procedures. Periodic off-host restore drills remain an operator acceptance
-  gate; CA key rotation and multi-CA migration are separate release gates.
+  scheduler retention, and off-host replication. PR #104 wires the operator
+  CLI to include the persistent node registry, desired-state database, and
+  scheduler database alongside encrypted CA/enrollment state. The CLI requires
+  all three controller store paths and an explicit
+  `--controller-runtime-stopped` acknowledgement, and refuses a still-live
+  controller lease. PR #103 adds restart acceptance for persisted desired
+  state, command inboxes, controller epochs, and successor fencing. Node-local
+  command inboxes remain outside the paired archive, while runtime state, OCI
+  images, and volume data need separate node/storage recovery procedures.
+  Exact-head CI passed 694 tests for PR #104. Periodic off-host restore drills
+  remain a host acceptance gate; CA key rotation and multi-CA migration are
+  separate release gates.
   See [paired recovery sets](PAIRED-RECOVERY-SETS.md),
   [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
@@ -198,6 +201,16 @@ not overcommit nodes under concurrent deployment requests.
   report healthy before retiring older AEGIS-owned generations. Failed,
   unhealthy, exited, or timed-out candidates are removed while the previous
   generation remains running.
+- PR #105 adds a durable rollout state machine with readiness-gated promotion,
+  a stabilization window, reversible traffic switching, post-promotion health
+  rollback, and deferred previous-generation cleanup. Stateful rollouts fail
+  closed until volume handoff and single-writer fencing are implemented.
+- PR #107 persists rollout history in the local runtime and exposes
+  authenticated list/detail endpoints with append-only transition events.
+- PR #106 adds a Caddy ingress adapter with health-aware upstream routing,
+  automatic or provided TLS, and rollback-safe route reloads. Its
+  `switch_rollout_target` method supplies the traffic-switch callback for the
+  rollout coordinator.
 - Remote OCI artifact distribution and remote execution on trusted nodes.
 
 ### Still required
@@ -208,12 +221,14 @@ not overcommit nodes under concurrent deployment requests.
   Persistent-volume hard block and inode quotas are available through the
   opt-in XFS project-quota backend (PR #93); non-XFS enforcement and live host
   acceptance remain D release gates.
-- Traffic switching, operator-visible rollout history, post-promotion health
-  rollback, cross-node rollout coordination, and volume-aware zero-downtime
-  replacement. The node-side same-node health gate now preserves the previous
-  generation on candidate failure and retires it only after readiness passes.
-  Persistent-volume-backed replacement remains fail-closed under the existing
-  single-writer generation affinity.
+- Wire the rollout coordinator to the live DeploymentService,
+  reconciliation/command outbox, actual-state readiness reports, and Caddy
+  ingress controller with a durable rollback callback. The state machine and
+  traffic adapter are present, but a complete two-node rollout/rollback drill
+  is still required before production promotion is enabled.
+- Bounded cleanup of abandoned build/artifact data and storage-provider
+  failover remain open. Persistent-volume-backed replacement remains
+  fail-closed under the existing single-writer generation affinity.
 - Runtime adapter conformance tests and clearly documented OCI-engine
   compatibility. VM/hypervisor execution, GPU/NUMA scheduling, and live
   migration are not current capabilities and must not be implied.
@@ -246,6 +261,14 @@ candidate reports healthy.
   alias isolation using two distinct Docker contexts (`scripts/verify_overlay_network.sh`).
 - Network names and labels are derived from project scope; adapters reject
   pre-existing networks that do not match AEGIS ownership and isolation policy.
+- PR #106 adds durable managed ingress routes and a Caddy provider with
+  automatic HTTPS, operator-provided certificates, upstream health checks,
+  atomic config reloads, and route rollback on provider failure.
+- PR #108 adds project-scoped default-deny egress policies. Workloads remain on
+  internal overlays; a pinned, hardened proxy container is attached to the
+  project overlay and outbound bridge. Deployment admission injects managed
+  HTTP(S) proxy variables, and the proxy enforces DNS host/port allowlists,
+  public-address-only resolution, and overlay-client CIDRs.
 
 ### Still required
 
@@ -255,12 +278,19 @@ candidate reports healthy.
 - Automated Swarm cluster initialization, join-token rotation, manager quorum
   recovery, and node membership repair.
 - An alternative WireGuard overlay provider and provider conformance tests.
-- Explicit network-policy rules beyond per-project internal overlays, including
-  controlled egress and default-deny workload rules.
-- AEGIS-managed L7 ingress, TLS termination/certificate lifecycle, load
-  balancing, health-aware routing, and traffic shifting.
-- Network health telemetry, partition handling, and cleanup of stale routes
-  and network resources.
+- Execute and record live two-node ingress and egress acceptance,
+  including TLS issuance/renewal, health-based route changes, allow-listed
+  outbound access, unlisted-destination denial, private/link-local denial, and
+  direct-egress bypass rejection.
+- Automated Swarm cluster initialization, join-token rotation, manager quorum
+  recovery, and node membership repair.
+- An alternative WireGuard overlay provider and provider conformance tests.
+- Multi-ingress high availability, automatic DNS record lifecycle/failover,
+  and network partition recovery. The current Caddy adapter is a single
+  configured ingress endpoint.
+- UDP/raw-socket egress policies, transparent proxy support, and host-level
+  network telemetry/partition handling remain unsupported.
+- Cleanup of stale routes, overlay networks, and project egress proxy resources.
 
 ### Acceptance gate
 
@@ -373,6 +403,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
+- 2026-12-22: Merged PR #108 (default-deny project egress proxy and deployment-time policy injection; 724 tests), PR #107 (authenticated rollout history API; 712 tests), PR #106 (managed Caddy ingress and rollback-safe route switching; 710 tests), and PR #105 (durable readiness-gated rollout coordinator; 702 tests). PR #104 wires paired controller recovery into the offline operator CLI (694 tests), PR #103 adds controller restart/fencing acceptance (691 tests), and PR #102 adds paired recovery-set packaging and atomic restore (690 tests).
 - 2026-12-22: Merged PR #102 (paired PKI/controller recovery-set packaging and atomic restore; 690 tests), PR #101 (encrypted fleet, desired-state, and scheduler backup v1; 684 tests), PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
