@@ -86,6 +86,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         if ca_file == backup_file:
             raise ValueError("CA and backup passphrases must use separate secret files")
+        if ca_passphrase == backup_passphrase:
+            raise ValueError("CA and backup passphrases must be different")
         for secret_file in (ca_file, backup_file):
             if _inside(secret_file, pki_dir) or _inside(secret_file, backup_dir):
                 raise ValueError("passphrase files must be outside both CA storage and backup directories")
