@@ -120,6 +120,17 @@ class RemoteTransportGateway:
             raise ValueError("remote node IDs must be unique")
         if on_error is not None and not callable(on_error):
             raise ValueError("on_error must be callable")
+        enrollment_authority = None
+        if enrollment_service is not None:
+            enrollment_authority = getattr(enrollment_service, "authority", None)
+            if enrollment_authority is None or not callable(
+                getattr(enrollment_authority, "register_crl_listener", None)
+            ):
+                raise ValueError("enrollment_service must expose a NodeCertificateAuthority")
+            authority_crl = Path(enrollment_authority.crl_path).resolve()
+            if node_client_crl is not None and Path(node_client_crl).resolve() != authority_crl:
+                raise ValueError("node_client_crl must match the enrollment authority CRL")
+            node_client_crl = str(authority_crl)
 
         from pathlib import Path
         import os
@@ -208,6 +219,11 @@ class RemoteTransportGateway:
                 server_key=server_key,
             )
             if enrollment_service is not None else None
+        )
+
+        self._unregister_crl_listener = (
+            enrollment_authority.register_crl_listener(self._reload_node_crl_contexts)
+            if enrollment_authority is not None else None
         )
 
         self.remote_inboxes = {}
@@ -510,6 +526,13 @@ class RemoteTransportGateway:
             raise PermissionError("artifact target node is not online")
         return client.send(node_id, artifact_id, archive_path)
 
+    def _reload_node_crl_contexts(self, crl_path: str) -> None:
+        """Reload every controller listener that authenticates node certificates."""
+        self.acknowledgement_server.reload_client_crl(crl_path)
+        self.heartbeat_server.reload_client_crl(crl_path)
+        if self.renewal_server is not None:
+            self.renewal_server.reload_client_crl(crl_path)
+
     def _report(self, component: str, exc: Exception) -> None:
         if self.on_error is not None:
             try:
@@ -587,6 +610,9 @@ class RemoteTransportGateway:
             if self._closed:
                 return
             self._stop.set()
+            if self._unregister_crl_listener is not None:
+                self._unregister_crl_listener()
+                self._unregister_crl_listener = None
             servers = [self.acknowledgement_server, self.heartbeat_server]
             if self.enrollment_server is not None:
                 servers.append(self.enrollment_server)
