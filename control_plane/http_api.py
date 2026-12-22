@@ -211,62 +211,59 @@ class AegisHTTPAPI:
                     if (
                         path.startswith("/v1/nodes/")
                         and "/storage/backups/" in path
-                        and path.endswith("/import")
+                        and path.endswith("/replicate")
                         and method == "POST"
                     ):
-                        if api.remote_gateway is None or api.volume_provider is None:
-                            raise APIError(503, "remote gateway and local storage provider are required")
+                        if api.remote_gateway is None:
+                            raise APIError(503, "remote gateway is required for backup replication")
                         parts = path.split("/")
                         if (
                             len(parts) != 8 or parts[1:3] != ["v1", "nodes"]
-                            or parts[4:6] != ["storage", "backups"] or parts[7] != "import"
+                            or parts[4:6] != ["storage", "backups"] or parts[7] != "replicate"
                         ):
-                            raise APIError(400, "remote backup import path is invalid")
-                        node_id, remote_backup_id = unquote(parts[3]), unquote(parts[6])
-                        if not node_id or "/" in node_id or not remote_backup_id or "/" in remote_backup_id:
-                            raise APIError(400, "node or backup ID is invalid")
+                            raise APIError(400, "remote backup replication path is invalid")
+                        source_node_id, source_backup_id = unquote(parts[3]), unquote(parts[6])
+                        if (
+                            not source_node_id or "/" in source_node_id
+                            or not source_backup_id or "/" in source_backup_id
+                        ):
+                            raise APIError(400, "source node or backup ID is invalid")
                         payload = self._body()
-                        if set(payload) != {"scope", "backup_id"}:
-                            raise APIError(400, "remote backup import requires exactly scope and backup_id")
-                        scope, local_backup_id = payload["scope"], payload["backup_id"]
+                        if set(payload) not in (
+                            {"scope", "destination_node_id"},
+                            {"scope", "destination_node_id", "destination_backup_id"},
+                        ):
+                            raise APIError(
+                                400,
+                                "backup replication requires scope and destination_node_id, with optional destination_backup_id",
+                            )
+                        scope = payload["scope"]
+                        destination_node_id = payload["destination_node_id"]
+                        destination_backup_id = payload.get("destination_backup_id")
                         if (
                             not isinstance(scope, str) or not scope.strip()
-                            or not isinstance(local_backup_id, str) or not local_backup_id.strip()
+                            or not isinstance(destination_node_id, str)
+                            or not destination_node_id.strip()
+                            or (destination_backup_id is not None and (
+                                not isinstance(destination_backup_id, str)
+                                or not destination_backup_id.strip()
+                            ))
                         ):
-                            raise APIError(400, "scope and local backup_id must be non-empty strings")
-                        temporary = api.volume_provider.imports_dir / (
-                            "remote-export-" + uuid.uuid4().hex + ".tar"
+                            raise APIError(400, "backup replication fields must be non-empty strings")
+                        receipt = api.remote_gateway.replicate_remote_backup(
+                            source_node_id, destination_node_id, source_backup_id,
+                            scope, destination_backup_id,
                         )
-                        try:
-                            receipt = api.remote_gateway.export_remote_backup(
-                                node_id, remote_backup_id, scope, str(temporary)
-                            )
-                            existing = next((
-                                item for item in api.volume_provider.list_backups(scope)
-                                if item.backup_id == local_backup_id
-                            ), None)
-                            if existing is not None:
-                                if existing.sha256 != receipt.archive_sha256:
-                                    raise VolumeConflictError(
-                                        "local backup ID already exists with different archive content"
-                                    )
-                                self._send(200, {
-                                    "backup": _storage_value(existing),
-                                    "duplicate": True,
-                                    "source_node_id": node_id,
-                                })
-                                return
-                            imported = api.volume_provider.import_backup(
-                                str(temporary), local_backup_id,
-                                expected_sha256=receipt.archive_sha256, scope=scope,
-                            )
-                            self._send(201, {
-                                "backup": _storage_value(imported),
-                                "duplicate": False,
-                                "source_node_id": node_id,
-                            })
-                        finally:
-                            temporary.unlink(missing_ok=True)
+                        self._send(200 if receipt.duplicate else 201, {
+                            "source_node_id": source_node_id,
+                            "destination_node_id": destination_node_id,
+                            "backup_id": receipt.backup_id,
+                            "scope": receipt.scope,
+                            "archive_sha256": receipt.archive_sha256,
+                            "size_bytes": receipt.size_bytes,
+                            "encryption_key_id": receipt.encryption_key_id,
+                            "duplicate": receipt.duplicate,
+                        })
                         return
                     if (
                         path.startswith("/v1/nodes/")
