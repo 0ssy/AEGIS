@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 from .agent_commands import AgentCommandInbox
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
 from .contracts import Ownership
-from .deployment import DeploymentService
+from .deployment import DeploymentError, DeploymentService
 from .durable_scheduler import DurableSchedulerStore
 from .http_api import AegisHTTPAPI
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
@@ -207,6 +207,9 @@ class LocalControlPlaneRuntime:
             inbox_for_node=self._inbox_for_node,
             clock=clock,
             secret_validator=validate_secret_refs if self.secret_store is not None else None,
+            artifact_exporter=getattr(self.builder, "export_artifact", None),
+            artifact_distributor=self._distribute_remote_artifact,
+            artifact_distribution_available=lambda: self.remote_gateway is not None,
         )
         self.api = AegisHTTPAPI(
             repository=self.repository,
@@ -248,6 +251,16 @@ class LocalControlPlaneRuntime:
             return self.remote_gateway.inbox_for_node(node_id)
         raise LocalRuntimeError(
             "remote node command delivery requires an attached RemoteTransportGateway"
+        )
+
+
+    def _distribute_remote_artifact(
+        self, node_id: str, artifact_id: str, archive_path: str,
+    ):
+        if self.remote_gateway is None:
+            raise DeploymentError("remote artifact distribution requires an attached RemoteTransportGateway")
+        return self.remote_gateway.distribute_artifact(
+            node_id, artifact_id, archive_path,
         )
 
     def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:

@@ -1,5 +1,7 @@
 import subprocess
+import hashlib
 import tempfile
+from types import SimpleNamespace
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -331,6 +333,115 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.assertEqual(result.status,DeploymentStatus.DISPATCHED)
         resources=self.state_repository.load_snapshot("project-a").desired.resources
         self.assertEqual({item.resource.resource_id for item in resources},{"database","web"})
+
+
+    def test_remote_deployment_transfers_and_verifies_artifact_before_desired_state(self):
+        remote_inbox = AgentCommandInbox(local_node_id="node-b")
+        try:
+            exports = []
+            transfers = []
+
+            def export_artifact(artifact_id, destination):
+                Path(destination).write_bytes(b"verified-oci-archive")
+                result = {
+                    "artifact_id": artifact_id,
+                    "archive_path": destination,
+                    "size_bytes": len(b"verified-oci-archive"),
+                    "archive_sha256": hashlib.sha256(b"verified-oci-archive").hexdigest(),
+                }
+                exports.append(result)
+                return result
+
+            def distribute(node_id, artifact_id, archive_path):
+                transfers.append((node_id, artifact_id, Path(archive_path).read_bytes()))
+                return SimpleNamespace(
+                    node_id=node_id, artifact_id=artifact_id, imported=True
+                )
+
+            service = DeploymentService(
+                build_service=self.build_service,
+                repository=self.state_repository,
+                reconciliation=self.controller,
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 3),
+                inbox_for_node=lambda node_id: remote_inbox,
+                clock=lambda: NOW,
+                artifact_exporter=export_artifact,
+                artifact_distributor=distribute,
+            )
+            result = service.deploy(self.request(node_id="node-b"))
+            self.assertEqual(result.status, DeploymentStatus.DISPATCHED)
+            self.assertEqual(len(exports), 1)
+            self.assertEqual(
+                transfers,
+                [("node-b", IMAGE_ID, b"verified-oci-archive")],
+            )
+            self.assertEqual(len(remote_inbox.pending()), 1)
+            desired = self.state_repository.load_snapshot("project-a").desired.resources
+            self.assertEqual(desired[0].resource.metadata["node_id"], "node-b")
+        finally:
+            remote_inbox.close()
+
+    def test_remote_deployment_does_not_change_desired_state_when_transfer_fails(self):
+        remote_inbox = AgentCommandInbox(local_node_id="node-b")
+        try:
+            def export_artifact(artifact_id, destination):
+                Path(destination).write_bytes(b"archive")
+                return {
+                    "artifact_id": artifact_id,
+                    "archive_path": destination,
+                    "size_bytes": 7,
+                    "archive_sha256": hashlib.sha256(b"archive").hexdigest(),
+                }
+
+            def fail_distribution(node_id, artifact_id, archive_path):
+                raise RuntimeError("remote node unavailable")
+
+            service = DeploymentService(
+                build_service=self.build_service,
+                repository=self.state_repository,
+                reconciliation=self.controller,
+                local_node_id="node-a",
+                current_controller=lambda: ("controller-a", 3),
+                inbox_for_node=lambda node_id: remote_inbox,
+                clock=lambda: NOW,
+                artifact_exporter=export_artifact,
+                artifact_distributor=fail_distribution,
+            )
+            result = service.deploy(self.request(node_id="node-b"))
+            self.assertEqual(
+                result.status, DeploymentStatus.ARTIFACT_DISTRIBUTION_FAILED
+            )
+            self.assertIsNone(result.desired_revision)
+            self.assertEqual(
+                self.state_repository.load_snapshot("project-a").desired.resources, ()
+            )
+            self.assertEqual(remote_inbox.pending(), ())
+        finally:
+            remote_inbox.close()
+
+    def test_remote_deployment_requires_export_and_distribution_capabilities(self):
+        with self.assertRaisesRegex(DeploymentError, "artifact export"):
+            self.service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls, [])
+
+
+    def test_remote_deployment_rejects_unavailable_gateway_before_build(self):
+        service = DeploymentService(
+            build_service=self.build_service,
+            repository=self.state_repository,
+            reconciliation=self.controller,
+            local_node_id="node-a",
+            current_controller=lambda: ("controller-a", 3),
+            inbox_for_node=lambda node_id: self.inbox,
+            clock=lambda: NOW,
+            artifact_exporter=lambda artifact_id, destination: {},
+            artifact_distributor=lambda node_id, artifact_id, path: None,
+            artifact_distribution_available=lambda: False,
+        )
+        with self.assertRaisesRegex(DeploymentError, "artifact export"):
+            service.deploy(self.request(node_id="node-b"))
+        self.assertEqual(self.runner.calls, [])
 
 
 if __name__ == "__main__":

@@ -52,6 +52,11 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             None,
         )
         server_cls.assert_called_once()
+        self.assertIs(
+            server_cls.call_args.kwargs["artifact_receiver"],
+            runtime.artifact_receiver,
+        )
+        self.assertIs(runtime.artifact_receiver.runtime, runtime.workload_runtime)
         ack_cls.assert_called_once()
         heartbeat_cls.assert_called_once()
         service_cls.assert_called_once()

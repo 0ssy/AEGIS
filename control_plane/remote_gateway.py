@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import threading
 from typing import Any, Callable, Optional
 
+from .artifact_transfer import NodeArtifactHTTPClient
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
     NodeFleetMonitor,
@@ -161,6 +162,7 @@ class RemoteTransportGateway:
         )
 
         self.remote_inboxes = {}
+        self.artifact_clients = {}
         for endpoint in remote_nodes:
             client = NodeCommandHTTPClient(
                 endpoint.base_url,
@@ -174,6 +176,14 @@ class RemoteTransportGateway:
                 credential=controller_credential,
                 sequence_store=self.sequence_store,
                 controller_lease=controller_lease,
+            )
+            self.artifact_clients[endpoint.node_id] = NodeArtifactHTTPClient(
+                endpoint.base_url,
+                server_ca=endpoint.server_ca,
+                client_cert=controller_client_cert,
+                client_key=controller_client_key,
+                credential=controller_credential,
+                sequence_store=self.sequence_store,
             )
 
         self.monitor = NodeFleetMonitor(
@@ -211,6 +221,22 @@ class RemoteTransportGateway:
             if local is not None:
                 return local
         raise KeyError(f"no command transport is configured for node {node_id!r}")
+
+
+    def distribute_artifact(
+        self, node_id: str, artifact_id: str, archive_path: str,
+    ):
+        """Transfer and verify an immutable image on a trusted, online node."""
+        client = self.artifact_clients.get(node_id)
+        if client is None:
+            raise KeyError(f"no artifact transport is configured for node {node_id!r}")
+        from .nodes import NodeHealth, NodeTrustState
+        record = self.fleet.get(node_id)
+        if record.trust_state != NodeTrustState.TRUSTED:
+            raise PermissionError("artifact target node is not trusted")
+        if record.health != NodeHealth.ONLINE:
+            raise PermissionError("artifact target node is not online")
+        return client.send(node_id, artifact_id, archive_path)
 
     def _report(self, component: str, exc: Exception) -> None:
         if self.on_error is not None:

@@ -62,11 +62,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
             heartbeat_port=9445,
         )
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_routes_only_approved_remote_nodes_and_local_fallback(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         self.fleet.approve("node-a")
         local = object()
@@ -86,11 +87,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
         )
         gateway.close()
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_pending_remote_node_cannot_receive_commands(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         gateway = self._gateway()
         self.assertEqual(
@@ -100,11 +102,12 @@ class TestRemoteTransportGateway(unittest.TestCase):
             gateway.inbox_for_node("node-a")
         gateway.close()
 
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
     @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_gateway_start_and_close_are_idempotent(
-        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls, artifact_client_cls,
     ):
         ack_server = ack_server_cls.return_value
         heartbeat_server = heartbeat_server_cls.return_value
@@ -121,6 +124,43 @@ class TestRemoteTransportGateway(unittest.TestCase):
             RemoteNodeEndpoint("node-a", "http://worker-a:9443", "/ca.pem")
         with self.assertRaises(ValueError):
             RemoteNodeEndpoint("", "https://worker-a:9443", "/ca.pem")
+
+
+    @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
+    @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
+    @patch("control_plane.remote_gateway.ControlPlaneHeartbeatHTTPServer")
+    @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
+    def test_artifact_distribution_requires_trusted_online_node(
+        self, ack_server_cls, heartbeat_server_cls, command_client_cls,
+        artifact_client_cls,
+    ):
+        self.fleet.approve("node-a")
+        gateway = self._gateway()
+        artifact_client = artifact_client_cls.return_value
+        receipt = type("Receipt", (), {
+            "node_id": "node-a", "artifact_id": "sha256:" + "a" * 64,
+            "imported": True,
+        })()
+        artifact_client.send.return_value = receipt
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "image.tar"
+            archive.write_bytes(b"archive")
+            with self.assertRaises(PermissionError):
+                gateway.distribute_artifact(
+                    "node-a", "sha256:" + "a" * 64, str(archive)
+                )
+            fingerprint = NodeFleet.credential_fingerprint(self.node_secret)
+            gateway.fleet._registry.heartbeat(
+                "node-a", identity_fingerprint=fingerprint
+            )
+            result = gateway.distribute_artifact(
+                "node-a", "sha256:" + "a" * 64, str(archive)
+            )
+            self.assertIs(result, receipt)
+            artifact_client.send.assert_called_once_with(
+                "node-a", "sha256:" + "a" * 64, str(archive)
+            )
+        gateway.close()
 
 
 if __name__ == "__main__":

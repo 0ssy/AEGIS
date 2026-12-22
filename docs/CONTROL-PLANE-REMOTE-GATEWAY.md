@@ -78,3 +78,17 @@ control-plane runtime.
 tests/test_remote_gateway.py covers endpoint validation, approved-node routing,
 local fallback, pending-node rejection, and idempotent gateway lifecycle.
 tests/test_fleet.py covers the heartbeat and acknowledgement trust adapters.
+
+
+## Remote artifact distribution
+
+Each RemoteNodeEndpoint also serves as the base URL for the signed artifact
+client. The gateway streams OCI archives over the same node mTLS listener and
+requires the target to be TRUSTED and ONLINE. The node verifies controller
+HMAC metadata, replay sequence, archive size/checksum, and the immutable image
+ID after import.
+
+DeploymentService uses the gateway distributor only after a successful local
+build. It does not commit desired state or dispatch the workload command until
+the remote node returns a matching import receipt. Transfer failure leaves
+desired state unchanged and is surfaced as ARTIFACT_DISTRIBUTION_FAILED.

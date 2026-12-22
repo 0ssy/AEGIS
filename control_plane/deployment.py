@@ -1,7 +1,8 @@
-"""Local build-to-deployment orchestration for AEGIS workloads.
+"""Build-to-deployment orchestration with verified remote OCI distribution.
 
-This service deliberately targets the node that shares the local OCI daemon
-with the build executor. Remote image distribution is a separate capability.
+Builds run on the configured local builder. Remote targets are supported only
+when a verified artifact exporter and trusted-node distributor are configured;
+desired state is not committed until the remote node confirms the image ID.
 """
 from __future__ import annotations
 
@@ -9,6 +10,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 import re
+import hashlib
+import tempfile
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
@@ -31,6 +35,7 @@ class DeploymentConflictError(DeploymentError):
 
 class DeploymentStatus(str, Enum):
     BUILD_FAILED = "BUILD_FAILED"
+    ARTIFACT_DISTRIBUTION_FAILED = "ARTIFACT_DISTRIBUTION_FAILED"
     POLICY_BLOCKED = "POLICY_BLOCKED"
     DISPATCHED = "DISPATCHED"
     DISPATCH_PENDING = "DISPATCH_PENDING"
@@ -203,6 +208,9 @@ class DeploymentService:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         max_state_retries: int = 3,
         secret_validator: Optional[Callable[[str, Mapping[str, Any]], None]] = None,
+        artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
+        artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
+        artifact_distribution_available: Optional[Callable[[], bool]] = None,
     ):
         if not isinstance(local_node_id, str) or not local_node_id.strip():
             raise ValueError("local_node_id is required")
@@ -227,13 +235,29 @@ class DeploymentService:
             raise ValueError("secret_validator must be callable")
         self.max_state_retries = max_state_retries
         self.secret_validator = secret_validator
+        if artifact_exporter is not None and not callable(artifact_exporter):
+            raise ValueError("artifact_exporter must be callable")
+        if artifact_distributor is not None and not callable(artifact_distributor):
+            raise ValueError("artifact_distributor must be callable")
+        if artifact_distribution_available is not None and not callable(artifact_distribution_available):
+            raise ValueError("artifact_distribution_available must be callable")
+        self.artifact_exporter = artifact_exporter
+        self.artifact_distributor = artifact_distributor
+        self.artifact_distribution_available = artifact_distribution_available
 
     def deploy(self, request: DeploymentRequest) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
-        if request.node_id != self.local_node_id:
+        remote_target = request.node_id != self.local_node_id
+        if remote_target and (
+            self.artifact_exporter is None or self.artifact_distributor is None
+            or (
+                self.artifact_distribution_available is not None
+                and not self.artifact_distribution_available()
+            )
+        ):
             raise DeploymentError(
-                "local build artifacts cannot be deployed to remote nodes until artifact distribution is implemented"
+                "remote nodes require configured OCI artifact export and trusted-node distribution"
             )
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
@@ -261,6 +285,50 @@ class DeploymentService:
                 build=build, status=DeploymentStatus.BUILD_FAILED,
                 desired_revision=None, decision=None, reason=build.error or "build did not succeed",
             )
+        if remote_target:
+            try:
+                with tempfile.TemporaryDirectory(prefix="aegis-artifact-transfer-") as directory:
+                    archive_path = str(Path(directory) / "artifact.tar")
+                    archive = self.artifact_exporter(build.artifact_id, archive_path)
+                    if (
+                        not isinstance(archive, Mapping)
+                        or archive.get("artifact_id") != build.artifact_id
+                        or archive.get("archive_path") != archive_path
+                        or not isinstance(archive.get("size_bytes"), int)
+                        or isinstance(archive.get("size_bytes"), bool)
+                        or archive["size_bytes"] < 1
+                        or not isinstance(archive.get("archive_sha256"), str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", archive["archive_sha256"])
+                    ):
+                        raise DeploymentError("artifact exporter returned an invalid archive record")
+                    archive_file = Path(archive_path)
+                    if archive_file.is_symlink() or not archive_file.is_file():
+                        raise DeploymentError("artifact exporter did not create a regular archive")
+                    if archive_file.stat().st_size != archive["size_bytes"]:
+                        raise DeploymentError("artifact archive size does not match exporter metadata")
+                    archive_digest = hashlib.sha256()
+                    with archive_file.open("rb") as handle:
+                        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                            archive_digest.update(chunk)
+                    if archive_digest.hexdigest() != archive["archive_sha256"]:
+                        raise DeploymentError("artifact archive checksum does not match exporter metadata")
+                    receipt = self.artifact_distributor(
+                        request.node_id, build.artifact_id, archive_path,
+                    )
+                    if (
+                        getattr(receipt, "imported", False) is not True
+                        or getattr(receipt, "node_id", None) != request.node_id
+                        or getattr(receipt, "artifact_id", None) != build.artifact_id
+                    ):
+                        raise DeploymentError("remote node did not confirm the expected immutable artifact")
+            except Exception as exc:
+                return DeploymentResult(
+                    build=build,
+                    status=DeploymentStatus.ARTIFACT_DISTRIBUTION_FAILED,
+                    desired_revision=None,
+                    decision=None,
+                    reason=f"remote artifact distribution failed: {str(exc)[:500]}",
+                )
         resource = ResourceRef(
             resource_id=request.workload_id,
             resource_type="workload",
