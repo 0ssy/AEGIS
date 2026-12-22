@@ -14,6 +14,7 @@ from .outbox import OutboxDispatcher
 from .artifact_transfer import NodeArtifactHTTPClient
 from .backup_transfer import NodeBackupHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
+from .certificate_renewal_transport import NodeCertificateRenewalHTTPServer
 from .fleet import (
     FleetAcknowledgementReceiver, FleetHeartbeatReceiver, NodeFleet,
     NodeFleetMonitor,
@@ -87,6 +88,8 @@ class RemoteTransportGateway:
         enrollment_service: Optional[Any] = None,
         enrollment_host: str = "127.0.0.1",
         enrollment_port: int = 9446,
+        renewal_host: str = "0.0.0.0",
+        renewal_port: int = 9447,
         controller_lease_provider: Optional[Callable[[str], Any]] = None,
     ):
         required = {
@@ -191,6 +194,20 @@ class RemoteTransportGateway:
             if enrollment_service is not None else None
         )
 
+        # The bootstrap endpoint remains loopback by default and uses a
+        # one-time token. Renewal is a separate mTLS-only endpoint; the TLS
+        # peer certificate is taken from the handshake, never request data.
+        self.renewal_server = (
+            NodeCertificateRenewalHTTPServer(
+                enrollment_service,
+                host=renewal_host,
+                port=renewal_port,
+                server_cert=server_cert,
+                server_key=server_key,
+            )
+            if enrollment_service is not None else None
+        )
+
         self.remote_inboxes = {}
         self.artifact_clients = {}
         self.backup_clients = {}
@@ -249,6 +266,13 @@ class RemoteTransportGateway:
         if self.enrollment_server is None:
             return None
         host, port = self.enrollment_server.address[:2]
+        return str(host), int(port)
+
+    @property
+    def renewal_address(self) -> Optional[tuple[str, int]]:
+        if self.renewal_server is None:
+            return None
+        host, port = self.renewal_server.address[:2]
         return str(host), int(port)
 
     def inbox_for_node(self, node_id: str):
@@ -490,6 +514,12 @@ class RemoteTransportGateway:
                     name="aegis-node-enrollment",
                     daemon=True,
                 ))
+            if self.renewal_server is not None:
+                self._threads.insert(3, threading.Thread(
+                    target=self.renewal_server.serve_forever,
+                    name="aegis-node-certificate-renewal",
+                    daemon=True,
+                ))
             started = []
             try:
                 for thread in self._threads:
@@ -500,6 +530,8 @@ class RemoteTransportGateway:
                 servers = [self.acknowledgement_server, self.heartbeat_server]
                 if self.enrollment_server is not None:
                     servers.append(self.enrollment_server)
+                if self.renewal_server is not None:
+                    servers.append(self.renewal_server)
                 for server in servers:
                     try:
                         server.shutdown()
@@ -518,6 +550,8 @@ class RemoteTransportGateway:
             servers = [self.acknowledgement_server, self.heartbeat_server]
             if self.enrollment_server is not None:
                 servers.append(self.enrollment_server)
+            if self.renewal_server is not None:
+                servers.append(self.renewal_server)
             if self._started:
                 for server in servers:
                     server.shutdown()

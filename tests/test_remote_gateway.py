@@ -137,6 +137,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
         ack_server.shutdown.assert_called_once()
         heartbeat_server.shutdown.assert_called_once()
 
+    @patch("control_plane.remote_gateway.NodeCertificateRenewalHTTPServer")
     @patch("control_plane.remote_gateway.NodeEnrollmentHTTPServer")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")
     @patch("control_plane.remote_gateway.NodeCommandHTTPClient")
@@ -144,13 +145,16 @@ class TestRemoteTransportGateway(unittest.TestCase):
     @patch("control_plane.remote_gateway.ControlPlaneAcknowledgementHTTPServer")
     def test_optional_enrollment_listener_is_supervised_with_remote_gateway(
         self, ack_server_cls, heartbeat_server_cls, command_client_cls,
-        artifact_client_cls, enrollment_server_cls,
+        artifact_client_cls, enrollment_server_cls, renewal_server_cls,
     ):
         enrollment_server = enrollment_server_cls.return_value
         enrollment_server.address = ("127.0.0.1", 9446)
+        renewal_server = renewal_server_cls.return_value
+        renewal_server.address = ("0.0.0.0", 9447)
         service = object()
         gateway = self._gateway(enrollment_service=service)
         self.assertEqual(gateway.enrollment_address, ("127.0.0.1", 9446))
+        self.assertEqual(gateway.renewal_address, ("0.0.0.0", 9447))
         enrollment_server_cls.assert_called_once_with(
             service,
             host="127.0.0.1",
@@ -158,10 +162,19 @@ class TestRemoteTransportGateway(unittest.TestCase):
             server_cert="/certs/control-plane.pem",
             server_key="/certs/control-plane.key",
         )
+        renewal_server_cls.assert_called_once_with(
+            service,
+            host="0.0.0.0",
+            port=9447,
+            server_cert="/certs/control-plane.pem",
+            server_key="/certs/control-plane.key",
+        )
         gateway.start()
         gateway.close()
         enrollment_server.serve_forever.assert_called_once()
         enrollment_server.shutdown.assert_called_once()
+        renewal_server.serve_forever.assert_called_once()
+        renewal_server.shutdown.assert_called_once()
 
     def test_endpoint_rejects_plaintext_and_missing_identity(self):
         with self.assertRaises(ValueError):
