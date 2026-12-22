@@ -7,6 +7,7 @@ from pathlib import Path
 from control_plane.controller_state_backup import create_controller_state_backup
 from control_plane.durable_scheduler import DurableSchedulerStore
 from control_plane.fleet import NodeFleet
+from control_plane.node_store import NodeStateStore
 from control_plane.pki import NodeCertificateAuthority
 from control_plane.pki_backup_service import PKIBackupScheduler
 from control_plane.recovery_set import read_recovery_set, restore_recovery_set
@@ -22,7 +23,7 @@ class TestPairedRecoverySetScheduler(unittest.TestCase):
         self.authority = NodeCertificateAuthority(
             str(self.root / "ca"), passphrase=self.ca_passphrase
         )
-        self.fleet = NodeFleet()
+        self.fleet = NodeFleet(NodeStateStore(self.root / "nodes.json"))
         self.state = SQLiteStateRepository(str(self.root / "state.sqlite"))
         self.scheduler_store = DurableSchedulerStore(str(self.root / "scheduler.sqlite"))
         self.barrier_entered = False
