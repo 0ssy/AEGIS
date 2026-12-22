@@ -132,6 +132,10 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
                 {"volume_id": "db-a", "mount_path": "/data"},
                 {"volume_id": "db-b", "mount_path": "/data/nested"},
             ],
+            [
+                {"volume_id": "db-a", "mount_path": "/data"},
+                {"volume_id": "db-a", "mount_path": "/cache"},
+            ],
         ]
         for mounts in invalid:
             with self.subTest(mounts=mounts), self.assertRaises(ValueError):
