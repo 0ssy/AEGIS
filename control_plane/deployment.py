@@ -74,7 +74,7 @@ class DeploymentRequest:
             raise ValueError("readiness_probe must be oci_healthcheck when provided")
         allowed = {
             "env", "cpu_millis", "memory_mb", "restart_policy",
-            "working_directory", "network_mode", "ports", "secret_refs", "ephemeral_storage_mb",
+            "working_directory", "network_mode", "ports", "secret_refs", "ephemeral_storage_mb", "volumes",
         }
         config = dict(self.config)
         if not set(config).issubset(allowed):
@@ -152,6 +152,56 @@ class DeploymentRequest:
             })
         if normalized_ports and network_mode not in {"project", "overlay"}:
             raise ValueError("config.ports requires project or overlay networking")
+        volume_mounts = config.get("volumes", [])
+        if not isinstance(volume_mounts, (list, tuple)) or len(volume_mounts) > 16:
+            raise ValueError("config.volumes must be a list of at most 16 volume mounts")
+        normalized_volumes = []
+        mount_paths = []
+        volume_ids = set()
+        for item in volume_mounts:
+            if (
+                not isinstance(item, Mapping)
+                or not {"volume_id", "mount_path"}.issubset(item)
+                or not set(item).issubset({"volume_id", "mount_path", "read_only"})
+            ):
+                raise ValueError("each config.volumes item requires volume_id and mount_path")
+            volume_id = item["volume_id"]
+            mount_path = item["mount_path"]
+            read_only = item.get("read_only", False)
+            if (
+                not isinstance(volume_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
+            ):
+                raise ValueError("config.volumes volume_id is invalid")
+            if volume_id in volume_ids:
+                raise ValueError("config.volumes volume IDs must be unique")
+            volume_ids.add(volume_id)
+            if (
+                not isinstance(mount_path, str) or not mount_path.startswith("/")
+                or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
+                or "\\" in mount_path or "," in mount_path
+                or any(part in {".", ".."} for part in mount_path.split("/"))
+                or any(
+                    mount_path == root or mount_path.startswith(root + "/")
+                    for root in ("/proc", "/sys", "/dev", "/run", "/etc", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/root")
+                )
+            ):
+                raise ValueError("config.volumes mount_path must be an absolute normalized non-root path")
+            if not isinstance(read_only, bool):
+                raise ValueError("config.volumes read_only must be a boolean")
+            if any(
+                mount_path == previous
+                or mount_path.startswith(previous + "/")
+                or previous.startswith(mount_path + "/")
+                for previous in mount_paths
+            ):
+                raise ValueError("config.volumes mount paths must not overlap")
+            mount_paths.append(mount_path)
+            normalized_volumes.append({
+                "volume_id": volume_id,
+                "mount_path": mount_path,
+                "read_only": read_only,
+            })
         secret_refs = config.get("secret_refs", {})
         if not isinstance(secret_refs, Mapping):
             raise ValueError("config.secret_refs must map environment names to secret references")
@@ -190,6 +240,8 @@ class DeploymentRequest:
         }
         if normalized_secret_refs:
             normalized["secret_refs"] = normalized_secret_refs
+        if normalized_volumes:
+            normalized["volumes"] = normalized_volumes
         if "ephemeral_storage_mb" in config:
             normalized["ephemeral_storage_mb"] = config["ephemeral_storage_mb"]
         if "working_directory" in config:
@@ -226,6 +278,7 @@ class DeploymentService:
         artifact_exporter: Optional[Callable[[str, str], Mapping[str, Any]]] = None,
         artifact_distributor: Optional[Callable[[str, str, str], Any]] = None,
         overlay_network_provider: Any = None,
+        volume_provider: Any = None,
         artifact_distribution_available: Optional[Callable[[], bool]] = None,
         placement_scheduler: Any = None,
     ):
@@ -261,6 +314,7 @@ class DeploymentService:
         self.artifact_exporter = artifact_exporter
         self.artifact_distributor = artifact_distributor
         self.overlay_network_provider = overlay_network_provider
+        self.volume_provider = volume_provider
         self.artifact_distribution_available = artifact_distribution_available
         self.placement_scheduler = placement_scheduler
 
@@ -274,17 +328,6 @@ class DeploymentService:
                 self.overlay_network_provider.ensure_project_network(request.build.scope)
             except Exception as exc:
                 raise DeploymentError("project overlay network could not be provisioned") from exc
-        remote_request = request.node_id != self.local_node_id
-        if remote_request and (
-            self.artifact_exporter is None or self.artifact_distributor is None
-            or (
-                self.artifact_distribution_available is not None
-                and not self.artifact_distribution_available()
-            )
-        ):
-            raise DeploymentError(
-                "remote nodes require configured OCI artifact export and trusted-node distribution"
-            )
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
         if (
@@ -305,7 +348,21 @@ class DeploymentService:
                 raise DeploymentError(
                     "deployment references a missing or unavailable project secret version"
                 ) from exc
-        target_node_id, placement_key, new_reservation = self._select_target_node(request)
+        volume_node_id = self._volume_affinity(request)
+        target_node_id, placement_key, new_reservation = self._select_target_node(
+            request, forced_node_id=volume_node_id
+        )
+        remote_request = target_node_id != self.local_node_id
+        if remote_request and (
+            self.artifact_exporter is None or self.artifact_distributor is None
+            or (
+                self.artifact_distribution_available is not None
+                and not self.artifact_distribution_available()
+            )
+        ):
+            raise DeploymentError(
+                "remote nodes require configured OCI artifact export and trusted-node distribution"
+            )
         remote_target = target_node_id != self.local_node_id
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
@@ -452,8 +509,45 @@ class DeploymentService:
         )
 
 
+    def _volume_affinity(self, request: DeploymentRequest) -> Optional[str]:
+        mounts = request.config.get("volumes", ())
+        if not mounts:
+            return None
+        if self.volume_provider is None:
+            raise DeploymentError("persistent volume provider is not configured")
+        nodes = set()
+        for mount in mounts:
+            try:
+                volume = self.volume_provider.get_volume(
+                    request.build.scope, mount["volume_id"]
+                )
+            except Exception as exc:
+                raise DeploymentError(
+                    f"persistent volume {mount['volume_id']!r} is unavailable in this project"
+                ) from exc
+            attached_to = getattr(volume, "attached_to", None)
+            attached_generation = getattr(volume, "attached_generation", None)
+            if attached_to not in (None, request.workload_id) or (
+                attached_to == request.workload_id
+                and attached_generation not in (None, request.generation)
+            ):
+                raise DeploymentError(
+                    f"persistent volume {mount['volume_id']!r} is attached to another workload generation"
+                )
+            nodes.add(getattr(volume, "node_id", None))
+        if len(nodes) != 1 or not isinstance(next(iter(nodes)), str):
+            raise DeploymentError("all persistent volumes for a workload must belong to one node")
+        node_id = next(iter(nodes))
+        if node_id != self.local_node_id:
+            raise DeploymentError(
+                "this control plane can only deploy volumes managed by its local node provider"
+            )
+        if request.node_id not in {"auto", node_id}:
+            raise DeploymentError("persistent volume node affinity conflicts with the requested node")
+        return node_id
+
     def _select_target_node(
-        self, request: DeploymentRequest,
+        self, request: DeploymentRequest, *, forced_node_id: Optional[str] = None,
     ) -> tuple[str, Optional[str], bool]:
         scope = request.build.scope
         workload_key = f"{scope}:{request.workload_id}"
@@ -468,6 +562,31 @@ class DeploymentService:
         existing_node = (
             existing.resource.metadata.get("node_id") if existing is not None else None
         )
+        if forced_node_id is not None:
+            if existing_node is not None and existing_node != forced_node_id:
+                raise DeploymentError(
+                    "persistent volume node affinity conflicts with the existing workload node"
+                )
+            if request.node_id not in {"auto", forced_node_id}:
+                raise DeploymentError("requested node conflicts with persistent volume affinity")
+            if self.placement_scheduler is not None:
+                config = request.config
+                workload = WorkloadSpec(
+                    workload_id=workload_key,
+                    cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
+                    memory_mb=config.get("memory_mb", 512),
+                    ephemeral_storage_mb=config.get("ephemeral_storage_mb", 0),
+                    runtimes=("oci",),
+                )
+                self._restore_placement_reservations()
+                try:
+                    self.placement_scheduler.reserve(workload, forced_node_id)
+                except (KeyError, RuntimeError) as exc:
+                    raise DeploymentError(
+                        "persistent volume node is not eligible for this workload"
+                    ) from exc
+                return forced_node_id, workload_key, existing_node is None
+            return forced_node_id, None, False
         if (
             isinstance(existing_node, str) and existing_node.strip()
             and request.node_id != "auto" and request.node_id != existing_node

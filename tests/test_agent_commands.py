@@ -76,6 +76,69 @@ class TestAgentCommandInbox(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"readiness_probe"):
             self.accept(invalid)
 
+    def test_overlay_networking_and_explicit_ingress_are_accepted(self):
+        command = self.command(payload={
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+            "config": {
+                "network_mode": "overlay",
+                "ports": [{
+                    "container_port": 8080,
+                    "host_port": 18080,
+                    "protocol": "tcp",
+                    "host_ip": "127.0.0.1",
+                }],
+            },
+        })
+        self.assertTrue(self.accept(command).accepted)
+
+    def test_persistent_volume_mounts_are_allow_listed_at_command_boundary(self):
+        command = self.command(payload={
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+            "config": {
+                "volumes": [{
+                    "volume_id": "database",
+                    "mount_path": "/var/lib/application",
+                    "read_only": False,
+                }],
+                "ephemeral_storage_mb": 512,
+            },
+        })
+        self.assertTrue(self.accept(command).accepted)
+
+    def test_persistent_volume_command_rejects_duplicate_volume_ids(self):
+        command = self.command(payload={
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+            "config": {
+                "volumes": [
+                    {"volume_id": "database", "mount_path": "/var/lib/db"},
+                    {"volume_id": "database", "mount_path": "/var/lib/cache"},
+                ],
+            },
+        })
+        with self.assertRaisesRegex(ValueError, "volume IDs must be unique"):
+            self.accept(command)
+
+    def test_persistent_volume_command_rejects_protected_mount_paths(self):
+        command = self.command(payload={
+            "artifact_id": "sha256:" + "a" * 64,
+            "runtime": "oci",
+            "scope": "project-a",
+            "config": {
+                "volumes": [{
+                    "volume_id": "database",
+                    "mount_path": "/etc",
+                }],
+            },
+        })
+        with self.assertRaisesRegex(ValueError, "mount_path"):
+            self.accept(command)
+
     def test_same_command_retry_is_idempotent(self):
         self.accept(self.command())
         retry = self.accept(self.command())
@@ -202,7 +265,7 @@ class TestAgentCommandInbox(unittest.TestCase):
                 },
             },
         )
-        with self.assertRaisesRegex(ValueError,"requires network_mode=project"):
+        with self.assertRaisesRegex(ValueError,"requires project or overlay networking"):
             self.accept(invalid)
 
     def test_non_start_commands_accept_only_optional_scope_metadata(self):

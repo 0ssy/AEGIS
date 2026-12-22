@@ -23,6 +23,7 @@ from .remote_agent_transport import (
     SQLiteControllerFenceStore,
     SQLiteSequenceStore,
 )
+from .storage import LocalFilesystemVolumeProvider
 from .secure_transport import (
     AgentCredential,
     InMemoryCredentialProvider,
@@ -70,6 +71,7 @@ class RemoteNodeAgentRuntime:
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
         overlay_network_provider: Any = None,
+        volume_provider: Any = None,
         resource_monitor: Any = None,
         on_error: Optional[Callable[[str, Exception], None]] = None,
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
@@ -113,6 +115,15 @@ class RemoteNodeAgentRuntime:
         self.node_id = node_id
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._owns_volume_provider = volume_provider is None
+        self.volume_provider = (
+            volume_provider
+            if volume_provider is not None
+            else LocalFilesystemVolumeProvider(
+                root_dir=str(self.data_dir / "storage"),
+                node_id=node_id,
+            )
+        )
         self.resource_monitor = resource_monitor or HostResourceMonitor(
             disk_path=str(self.data_dir)
         )
@@ -139,6 +150,7 @@ class RemoteNodeAgentRuntime:
             executable=oci_executable,
             secret_tmp_dir=str(self.data_dir / "tmp"),
             overlay_network_provider=overlay_network_provider,
+            volume_provider=self.volume_provider,
         )
         self.artifact_replay_guard = SQLiteReplayGuard(
             str(self.data_dir / "artifact-replay.sqlite")
@@ -305,6 +317,8 @@ class RemoteNodeAgentRuntime:
                 raise RemoteNodeRuntimeError(
                     "remote node workers did not stop cleanly: " + ", ".join(alive)
                 )
+            if self._owns_volume_provider:
+                self.volume_provider.close()
             self.command_replay_guard.close()
             self.artifact_replay_guard.close()
             self.sequence_store.close()

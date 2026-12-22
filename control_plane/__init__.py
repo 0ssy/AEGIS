@@ -15,6 +15,11 @@ from .secrets import (
     SecretMetadata, SecretNotFoundError, SecretStoreError,
     SecretVersionConflictError, SQLiteSecretStore,
 )
+from .storage import (
+    BackupRecord, LocalFilesystemVolumeProvider, SnapshotIntegrityError,
+    SnapshotRecord, StorageCapacityError, StorageError, VolumeConflictError,
+    VolumeNotFoundError, VolumeRecord,
+)
 from .builds import (
     BuildConflictError, BuildError, BuildExecutionError, BuildRecord,
     BuildRepository, BuildRequest, BuildService, BuildStatus, LocalOCIBuilder,
@@ -79,6 +84,9 @@ from .durable_scheduler import (
 __all__ = [
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
+    "BackupRecord", "LocalFilesystemVolumeProvider", "SnapshotIntegrityError",
+    "SnapshotRecord", "StorageCapacityError", "StorageError", "VolumeConflictError",
+    "VolumeNotFoundError", "VolumeRecord",
     "LocalControlPlaneRuntime", "LocalRuntimeError",
     "NodeEnrollmentError", "NodeEnrollmentHTTPClient",
     "NodeEnrollmentHTTPServer", "NodeEnrollmentResult",

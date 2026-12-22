@@ -866,4 +866,105 @@ class TestNodeAgentLeaseFencing(unittest.TestCase):
         self.assertTrue(service.is_fenced)
 
 
+    def test_start_and_stop_mount_node_local_persistent_volume(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from control_plane.storage import LocalFilesystemVolumeProvider
+
+        with tempfile.TemporaryDirectory() as directory:
+            provider = LocalFilesystemVolumeProvider(
+                root_dir=str(Path(directory) / "storage"), node_id="node-a"
+            )
+            volume = provider.provision("project-a", "database", 1024 * 1024)
+            state = {"exists": False, "running": False, "container": None}
+            calls = []
+
+            def runner(command, **kwargs):
+                calls.append(command)
+                args = command[1:]
+                if args[:2] == ["container", "inspect"]:
+                    if not state["exists"]:
+                        return subprocess.CompletedProcess(command, 1, stdout="", stderr="no such container")
+                    item = dict(state["container"])
+                    item["State"] = {"Running": state["running"]}
+                    return subprocess.CompletedProcess(command, 0, stdout=json.dumps([item]), stderr="")
+                if args[:2] == ["image", "inspect"]:
+                    return subprocess.CompletedProcess(command, 0, stdout="[]", stderr="")
+                if args and args[0] == "create":
+                    labels = {}
+                    mounts = []
+                    index = 0
+                    while index < len(args):
+                        if args[index] == "--label":
+                            key, value = args[index + 1].split("=", 1)
+                            labels[key] = value
+                            index += 2
+                            continue
+                        if args[index] == "--mount":
+                            fields = dict(
+                                part.split("=", 1) for part in args[index + 1].split(",")
+                                if "=" in part
+                            )
+                            mounts.append({
+                                "Type": "bind",
+                                "Source": fields["source"],
+                                "Destination": fields["target"],
+                                "RW": "readonly" not in args[index + 1],
+                            })
+                            index += 2
+                            continue
+                        index += 1
+                    state["container"] = {
+                        "Config": {"Labels": labels, "Image": args[-1]},
+                        "HostConfig": {"NetworkMode": "none", "StorageOpt": {}},
+                        "Mounts": mounts,
+                    }
+                    state["exists"] = True
+                    return subprocess.CompletedProcess(command, 0, stdout="created", stderr="")
+                if args and args[0] == "start":
+                    state["running"] = True
+                    return subprocess.CompletedProcess(command, 0, stdout="started", stderr="")
+                if args and args[0] == "stop":
+                    state["running"] = False
+                    return subprocess.CompletedProcess(command, 0, stdout="stopped", stderr="")
+                raise AssertionError(f"unexpected Docker command: {args!r}")
+
+            adapter = DockerCLIAdapter(
+                executable="/usr/bin/docker",
+                runner=runner,
+                volume_provider=provider,
+            )
+            try:
+                adapter.start_scoped(
+                    "node-a", "project-a", "web", 4,
+                    {
+                        "artifact_id": "sha256:" + "a" * 64,
+                        "runtime": "oci",
+                        "config": {
+                            "volumes": [{
+                                "volume_id": "database",
+                                "mount_path": "/var/lib/app",
+                                "read_only": True,
+                            }]
+                        },
+                    },
+                )
+                create = next(call for call in calls if call[1] == "create")
+                mount_index = create.index("--mount")
+                self.assertIn(f"source={volume.path}", create[mount_index + 1])
+                self.assertIn("target=/var/lib/app", create[mount_index + 1])
+                self.assertIn("readonly", create[mount_index + 1])
+                attached = provider.get_volume("project-a", "database")
+                self.assertEqual(attached.attached_to, "web")
+                self.assertEqual(attached.attached_generation, 4)
+
+                adapter.stop_scoped("node-a", "project-a", "web", 4)
+                detached = provider.get_volume("project-a", "database")
+                self.assertIsNone(detached.attached_to)
+                self.assertIsNone(detached.attached_generation)
+            finally:
+                provider.close()
+
+
 if __name__ == "__main__": unittest.main()

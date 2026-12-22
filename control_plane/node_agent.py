@@ -53,6 +53,7 @@ class DockerCLIAdapter:
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         secret_tmp_dir: Optional[str] = None,
         overlay_network_provider: Any = None,
+        volume_provider: Any = None,
     ):
         resolved = shutil.which(executable) if "/" not in executable else executable
         if not resolved:
@@ -73,6 +74,7 @@ class DockerCLIAdapter:
         self.overlay_network_provider = overlay_network_provider or DockerSwarmOverlayNetworkProvider(
             executable=self.executable, timeout_seconds=timeout_seconds, runner=runner
         )
+        self.volume_provider = volume_provider
 
     def storage_root(self) -> str:
         """Return the OCI daemon's storage root for accurate disk admission."""
@@ -188,6 +190,60 @@ class DockerCLIAdapter:
                 "host_port": item["host_port"],
                 "protocol": protocol,
                 "host_ip": host_ip,
+            })
+        return normalized
+
+    @staticmethod
+    def _validated_volume_mounts(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+        mounts = config.get("volumes", [])
+        if not isinstance(mounts, (list, tuple)) or len(mounts) > 16:
+            raise ValueError("volumes must be a list of at most 16 mounts")
+        normalized = []
+        seen_paths = []
+        volume_ids = set()
+        for item in mounts:
+            if (
+                not isinstance(item, Mapping)
+                or not {"volume_id", "mount_path"}.issubset(item)
+                or not set(item).issubset({"volume_id", "mount_path", "read_only"})
+            ):
+                raise ValueError("each volume mount requires volume_id and mount_path")
+            volume_id = item["volume_id"]
+            mount_path = item["mount_path"]
+            read_only = item.get("read_only", False)
+            if (
+                not isinstance(volume_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", volume_id)
+            ):
+                raise ValueError("volume_id is invalid")
+            if volume_id in volume_ids:
+                raise ValueError("config.volumes volume IDs must be unique")
+            volume_ids.add(volume_id)
+            if (
+                not isinstance(mount_path, str) or not mount_path.startswith("/")
+                or mount_path == "/" or mount_path.endswith("/") or "//" in mount_path
+                or "\\" in mount_path or "," in mount_path
+                or any(part in {".", ".."} for part in mount_path.split("/"))
+                or any(
+                    mount_path == root or mount_path.startswith(root + "/")
+                    for root in ("/proc", "/sys", "/dev", "/run", "/etc", "/bin", "/sbin", "/usr", "/lib", "/lib64", "/boot", "/root")
+                )
+            ):
+                raise ValueError("mount_path must be an absolute normalized non-root path")
+            if not isinstance(read_only, bool):
+                raise ValueError("volume read_only must be a boolean")
+            if any(
+                mount_path == previous
+                or mount_path.startswith(previous + "/")
+                or previous.startswith(mount_path + "/")
+                for previous in seen_paths
+            ):
+                raise ValueError("volume mount paths must not overlap")
+            seen_paths.append(mount_path)
+            normalized.append({
+                "volume_id": volume_id,
+                "mount_path": mount_path,
+                "read_only": read_only,
             })
         return normalized
 
@@ -361,6 +417,34 @@ class DockerCLIAdapter:
             raise ValueError("port mappings require project or overlay networking")
         if network_mode in {"project", "overlay"} and scope is None:
             raise ValueError("project or overlay network mode requires a project scope")
+        volume_mounts = self._validated_volume_mounts(config)
+        volume_paths: dict[str, str] = {}
+        if volume_mounts:
+            if scope is None:
+                raise ValueError("persistent volume mounts require a project scope")
+            if self.volume_provider is None:
+                raise RuntimeExecutionError("persistent volume provider is unavailable")
+            for mount in volume_mounts:
+                try:
+                    volume = self.volume_provider.get_volume(scope, mount["volume_id"])
+                except Exception as exc:
+                    raise RuntimeExecutionError(
+                        f"persistent volume {mount['volume_id']!r} is unavailable"
+                    ) from exc
+                if getattr(volume, "node_id", None) != node_id:
+                    raise RuntimeExecutionError("persistent volume is not local to this node")
+                if getattr(volume, "attached_to", None) not in (None, workload_id):
+                    raise RuntimeExecutionError("persistent volume is attached to another workload")
+                attached_generation = getattr(volume, "attached_generation", None)
+                if attached_generation not in (None, generation):
+                    raise RuntimeExecutionError("persistent volume is attached to another workload generation")
+                path = Path(getattr(volume, "path", ""))
+                if (
+                    not path.is_absolute() or path.is_symlink() or not path.is_dir()
+                    or "," in str(path)
+                ):
+                    raise RuntimeExecutionError("persistent volume path is invalid or unsafe")
+                volume_paths[mount["volume_id"]] = str(path)
         ephemeral_storage_mb = config.get("ephemeral_storage_mb", 0)
         if (
             not isinstance(ephemeral_storage_mb, int)
@@ -385,6 +469,10 @@ class DockerCLIAdapter:
         }
         if scope is not None:
             labels["io.aegis.scope"] = scope
+        if volume_mounts:
+            labels["io.aegis.volume-mounts"] = json.dumps(
+                volume_mounts, sort_keys=True, separators=(",", ":")
+            )
         secret_refs = config.get("secret_refs", {})
         secret_values = payload.get("secret_values", {})
         if not isinstance(secret_refs, Mapping) or not isinstance(secret_values, Mapping):
@@ -437,6 +525,32 @@ class DockerCLIAdapter:
                     raise RuntimeExecutionError(
                         "Existing workload generation uses a different ephemeral storage quota"
                     )
+            actual_binds = {
+                mount.get("Destination"): (mount.get("Source"), bool(mount.get("RW")))
+                for mount in existing.get("Mounts", []) or []
+                if mount.get("Type") == "bind"
+            }
+            expected_binds = {
+                mount["mount_path"]: (
+                    volume_paths[mount["volume_id"]], not mount["read_only"]
+                )
+                for mount in volume_mounts
+            }
+            if actual_binds != expected_binds:
+                raise RuntimeExecutionError("Existing workload generation uses different persistent volume mounts")
+            if volume_mounts:
+                try:
+                    for mount in volume_mounts:
+                        attached_path = self.volume_provider.attach(
+                            scope, mount["volume_id"], workload_id, generation=generation
+                        )
+                        if str(Path(attached_path).resolve()) != volume_paths[mount["volume_id"]]:
+                            raise RuntimeExecutionError("persistent volume path changed during attachment")
+                except Exception:
+                    self.volume_provider.detach_workload(
+                        scope, workload_id, generation=generation
+                    )
+                    raise
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
             return
@@ -456,6 +570,14 @@ class DockerCLIAdapter:
                 "--publish",
                 f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
             ])
+        for mount in volume_mounts:
+            mount_arg = (
+                f"type=bind,source={volume_paths[mount['volume_id']]},"
+                f"target={mount['mount_path']}"
+            )
+            if mount["read_only"]:
+                mount_arg += ",readonly"
+            args.extend(["--mount", mount_arg])
         if ephemeral_storage_mb:
             # Docker fails the create request when the backing storage driver
             # cannot enforce this quota; AEGIS never silently drops the limit.
@@ -511,14 +633,29 @@ class DockerCLIAdapter:
                         pass
                     raise
                 args.extend(["--env-file", env_file])
-            self._run(args)
+            try:
+                if volume_mounts:
+                    for mount in volume_mounts:
+                        attached_path = self.volume_provider.attach(
+                            scope, mount["volume_id"], workload_id, generation=generation
+                        )
+                        if str(Path(attached_path).resolve()) != volume_paths[mount["volume_id"]]:
+                            raise RuntimeExecutionError("persistent volume path changed during attachment")
+                self._run(args)
+                self._run(["start", name])
+            except Exception:
+                self._run(["rm", "-f", name], check=False)
+                if volume_mounts:
+                    self.volume_provider.detach_workload(
+                        scope, workload_id, generation=generation
+                    )
+                raise
         finally:
             if env_file is not None:
                 try:
                     os.unlink(env_file)
                 except FileNotFoundError:
                     pass
-        self._run(["start", name])
 
 
 
@@ -590,6 +727,10 @@ class DockerCLIAdapter:
         name, item = self._owned(node_id, workload_id, generation, scope)
         if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
+        if self.volume_provider is not None and isinstance(scope, str):
+            detach = getattr(self.volume_provider, "detach_workload", None)
+            if callable(detach):
+                detach(scope, workload_id, generation=generation)
 
     def restart(self, node_id: str, workload_id: str, generation: int) -> None:
         self.restart_scoped(node_id, None, workload_id, generation)

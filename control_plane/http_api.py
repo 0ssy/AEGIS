@@ -22,6 +22,9 @@ from .deployment import (
     DeploymentService, DeploymentStatus,
 )
 from .state_store import SQLiteStateRepository
+from .storage import (
+    StorageCapacityError, StorageError, VolumeConflictError, VolumeNotFoundError,
+)
 
 
 class APIError(RuntimeError):
@@ -40,6 +43,15 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, (tuple, list)):
         return [_json_value(item) for item in value]
     return value
+
+
+def _storage_value(value: Any) -> Any:
+    """Serialize storage records without disclosing host filesystem paths."""
+    result = _json_value(value)
+    if isinstance(result, dict):
+        result.pop("path", None)
+        result.pop("archive_path", None)
+    return result
 
 
 def _redact_spec(spec_value: Mapping[str, Any]) -> dict[str, Any]:
@@ -78,6 +90,7 @@ class AegisHTTPAPI:
         deployment_service: DeploymentService,
         bearer_token: str,
         secret_store: Any = None,
+        volume_provider: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -97,6 +110,7 @@ class AegisHTTPAPI:
         self.repository = repository
         self.deployment_service = deployment_service
         self.secret_store = secret_store
+        self.volume_provider = volume_provider
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -189,6 +203,160 @@ class AegisHTTPAPI:
                         deleted = api.secret_store.delete(scope_values[0], secret_id)
                         self._send(200 if deleted else 404, {"deleted": deleted})
                         return
+                    if path == "/v1/volumes":
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        if method == "GET":
+                            scopes = query.get("scope", [])
+                            if len(scopes) != 1 or not scopes[0]:
+                                raise APIError(400, "exactly one scope query parameter is required")
+                            volumes = api.volume_provider.list_volumes(scopes[0])
+                            self._send(200, {"volumes": [_storage_value(item) for item in volumes]})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            if set(payload) != {"scope", "volume_id", "capacity_bytes"}:
+                                raise APIError(400, "volume creation requires exactly scope, volume_id, and capacity_bytes")
+                            volume = api.volume_provider.provision(
+                                payload["scope"], payload["volume_id"], payload["capacity_bytes"]
+                            )
+                            self._send(201, {"volume": _storage_value(volume)})
+                            return
+
+                    if path.startswith("/v1/volumes/"):
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        suffix = path[len("/v1/volumes/"):]
+                        if suffix.endswith("/snapshots") and method == "POST":
+                            volume_id = unquote(suffix[:-len("/snapshots")])
+                            if not volume_id or "/" in volume_id:
+                                raise APIError(400, "volume ID is invalid")
+                            payload = self._body()
+                            if not {"scope"}.issubset(payload) or not set(payload).issubset({"scope", "snapshot_id"}):
+                                raise APIError(400, "snapshot creation requires scope and optional snapshot_id")
+                            snapshot = api.volume_provider.create_snapshot(
+                                payload["scope"], volume_id, payload.get("snapshot_id")
+                            )
+                            self._send(201, {"snapshot": _storage_value(snapshot)})
+                            return
+                        if suffix and "/" not in suffix and method in {"GET", "DELETE"}:
+                            volume_id = unquote(suffix)
+                            query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                            scopes = query.get("scope", [])
+                            if not volume_id or len(scopes) != 1 or not scopes[0]:
+                                raise APIError(400, "volume ID and exactly one scope query parameter are required")
+                            if method == "GET":
+                                volume = api.volume_provider.get_volume(scopes[0], volume_id)
+                                self._send(200, {"volume": _storage_value(volume)})
+                                return
+                            deleted = api.volume_provider.delete(scopes[0], volume_id)
+                            self._send(200 if deleted else 404, {"deleted": deleted})
+                            return
+
+                    if path == "/v1/snapshots" and method == "GET":
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        scopes = query.get("scope", [])
+                        if len(scopes) != 1 or not scopes[0]:
+                            raise APIError(400, "exactly one scope query parameter is required")
+                        volume_ids = query.get("volume_id", [])
+                        if len(volume_ids) > 1:
+                            raise APIError(400, "at most one volume_id query parameter is allowed")
+                        snapshots = api.volume_provider.list_snapshots(
+                            scopes[0], volume_ids[0] if volume_ids else None
+                        )
+                        self._send(200, {"snapshots": [_storage_value(item) for item in snapshots]})
+                        return
+
+                    if path.startswith("/v1/snapshots/"):
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        suffix = path[len("/v1/snapshots/"):]
+                        if suffix.endswith("/restore") and method == "POST":
+                            snapshot_id = unquote(suffix[:-len("/restore")])
+                            if not snapshot_id or "/" in snapshot_id:
+                                raise APIError(400, "snapshot ID is invalid")
+                            payload = self._body()
+                            if "new_volume_id" not in payload or not set(payload).issubset({"new_volume_id", "capacity_bytes"}):
+                                raise APIError(400, "snapshot restore requires new_volume_id and optional capacity_bytes")
+                            volume = api.volume_provider.restore_snapshot(
+                                snapshot_id, payload["new_volume_id"],
+                                capacity_bytes=payload.get("capacity_bytes"),
+                            )
+                            self._send(201, {"volume": _storage_value(volume)})
+                            return
+                        if suffix.endswith("/backups") and method == "POST":
+                            snapshot_id = unquote(suffix[:-len("/backups")])
+                            if not snapshot_id or "/" in snapshot_id:
+                                raise APIError(400, "snapshot ID is invalid")
+                            payload = self._body()
+                            if not set(payload).issubset({"backup_id"}):
+                                raise APIError(400, "backup creation accepts only an optional backup_id")
+                            backup = api.volume_provider.create_backup(
+                                snapshot_id, payload.get("backup_id")
+                            )
+                            self._send(201, {"backup": _storage_value(backup)})
+                            return
+                        if suffix and "/" not in suffix and method == "DELETE":
+                            snapshot_id = unquote(suffix)
+                            deleted = api.volume_provider.delete_snapshot(snapshot_id)
+                            self._send(200 if deleted else 404, {"deleted": deleted})
+                            return
+
+                    if path == "/v1/backups" and method == "GET":
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        scopes = query.get("scope", [])
+                        if len(scopes) != 1 or not scopes[0]:
+                            raise APIError(400, "exactly one scope query parameter is required")
+                        volume_ids = query.get("volume_id", [])
+                        if len(volume_ids) > 1:
+                            raise APIError(400, "at most one volume_id query parameter is allowed")
+                        backups = api.volume_provider.list_backups(
+                            scopes[0], volume_ids[0] if volume_ids else None
+                        )
+                        self._send(200, {"backups": [_storage_value(item) for item in backups]})
+                        return
+
+                    if path == "/v1/backups/import" and method == "POST":
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        payload = self._body()
+                        if set(payload) != {"scope", "filename", "backup_id", "sha256"}:
+                            raise APIError(400, "backup import requires scope, filename, backup_id, and sha256")
+                        backup = api.volume_provider.import_backup_file(
+                            payload["filename"], payload["backup_id"],
+                            expected_sha256=payload["sha256"], scope=payload["scope"],
+                        )
+                        self._send(201, {"backup": _storage_value(backup)})
+                        return
+
+                    if path.startswith("/v1/backups/"):
+                        if api.volume_provider is None:
+                            raise APIError(503, "persistent volume storage is not configured")
+                        suffix = path[len("/v1/backups/"):]
+                        if suffix.endswith("/restore") and method == "POST":
+                            backup_id = unquote(suffix[:-len("/restore")])
+                            if not backup_id or "/" in backup_id:
+                                raise APIError(400, "backup ID is invalid")
+                            payload = self._body()
+                            if "new_volume_id" not in payload or not set(payload).issubset({"new_volume_id", "capacity_bytes"}):
+                                raise APIError(400, "backup restore requires new_volume_id and optional capacity_bytes")
+                            volume = api.volume_provider.restore_backup(
+                                backup_id, payload["new_volume_id"],
+                                capacity_bytes=payload.get("capacity_bytes"),
+                            )
+                            self._send(201, {"volume": _json_value(volume)})
+                            return
+                        if suffix and "/" not in suffix and method == "DELETE":
+                            backup_id = unquote(suffix)
+                            deleted = api.volume_provider.delete_backup(backup_id)
+                            self._send(200 if deleted else 404, {"deleted": deleted})
+                            return
+
                     if method == "GET" and path == "/v1/scopes":
                         self._send(200, {"scopes": list(api.repository.list_scopes())})
                         return
@@ -281,6 +449,16 @@ class AegisHTTPAPI:
                     self._send(exc.status, {"error": str(exc)})
                 except DeploymentConflictError as exc:
                     self._send(409, {"error": str(exc)})
+                except VolumeNotFoundError as exc:
+                    self._send(404, {"error": str(exc)})
+                except VolumeConflictError as exc:
+                    self._send(409, {"error": str(exc)})
+                except StorageCapacityError as exc:
+                    self._send(507, {"error": str(exc)})
+                except StorageError as exc:
+                    self._send(422, {"error": str(exc)})
+                except (TypeError, ValueError) as exc:
+                    self._send(400, {"error": str(exc)})
                 except DeploymentError as exc:
                     self._send(422, {"error": str(exc)})
                 except Exception:
