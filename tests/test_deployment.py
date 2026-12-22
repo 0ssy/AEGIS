@@ -80,7 +80,8 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, *, build_id="build-001", generation=1, node_id="node-a",
-                config=None, readiness_probe="oci_healthcheck"):
+                config=None, readiness_probe="oci_healthcheck",
+                resource_contract_version="1.0"):
         return DeploymentRequest(
             build=BuildRequest(
                 scope="project-a", context_path=str(self.context),
@@ -91,6 +92,7 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
             generation=generation,
             config=config or {"cpu_millis": 500, "memory_mb": 256},
             readiness_probe=readiness_probe,
+            resource_contract_version=resource_contract_version,
         )
 
     def test_invalid_unhashable_readiness_and_restart_values_are_rejected(self):
@@ -302,6 +304,10 @@ class TestLocalDeploymentOrchestration(unittest.TestCase):
         for config in invalid:
             with self.subTest(config=config), self.assertRaises(ValueError):
                 self.request(config=config)
+
+    def test_deployment_rejects_unsupported_resource_contract_version(self):
+        with self.assertRaisesRegex(ValueError, "unsupported workload resource contract"):
+            self.request(resource_contract_version="2.0")
 
     def test_deployment_normalizes_isolated_network_defaults(self):
         request = self.request(config={"memory_mb":256})

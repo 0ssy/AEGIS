@@ -35,10 +35,13 @@ class WorkloadSpec:
     ephemeral_storage_mb: int = 0
     runtimes: tuple[str, ...] = ()
     labels: Mapping[str, str] = field(default_factory=dict)
+    contract_version: str = "1.0"
 
     def __post_init__(self) -> None:
         if not isinstance(self.workload_id, str) or not self.workload_id.strip():
             raise ValueError("workload_id must not be empty")
+        if self.contract_version != "1.0":
+            raise ValueError("unsupported workload resource contract version")
         for name, value in (("cpu_cores", self.cpu_cores), ("memory_mb", self.memory_mb), ("ephemeral_storage_mb", self.ephemeral_storage_mb)):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")

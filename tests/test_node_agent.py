@@ -390,6 +390,18 @@ class TestDockerCLIAdapter(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeExecutionError, "Unsupported OCI resource size unit"):
             DockerCLIAdapter._parse_size_bytes("10XB")
 
+    def test_start_rejects_unsupported_resource_contract_version(self):
+        with self.assertRaisesRegex(ValueError, "unsupported workload resource contract"):
+            self.adapter.start(
+                "node-a", "web", 3,
+                {
+                    "artifact_id": "sha256:" + "a" * 64,
+                    "runtime": "oci",
+                    "resource_contract_version": "2.0",
+                    "config": {"cpu_millis": 500, "memory_mb": 256},
+                },
+            )
+
     def test_create_uses_hardened_flags_without_shell(self):
         missing=subprocess.CompletedProcess([],1,stdout="",stderr="no such object")
         image=subprocess.CompletedProcess([],0,stdout="[]",stderr="")
