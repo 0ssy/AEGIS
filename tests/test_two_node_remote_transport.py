@@ -31,6 +31,23 @@ from control_plane.secure_transport import (
 from control_plane.state_store import SQLiteStateRepository
 
 
+class FakeWorkloadRuntime:
+    def __init__(self):
+        self.started = []
+
+    def start(self, node_id, workload_id, generation, payload):
+        self.started.append((node_id, workload_id, generation, dict(payload)))
+
+    def stop(self, node_id, workload_id, generation):
+        return None
+
+    def restart(self, node_id, workload_id, generation):
+        return None
+
+    def inspect(self, node_id, workload_id, generation):
+        return {"status": "running"}
+
+
 class FakeArtifactRuntime:
     def __init__(self):
         self.imported = []
@@ -247,8 +264,22 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0]["node_id"], node_id)
 
-        self.assertEqual(len(self.node_inboxes["node-a"].pending()), 1)
-        self.assertEqual(len(self.node_inboxes["node-b"].pending()), 1)
+            agent = NodeAgent(
+                node_id=node_id,
+                inbox=self.node_inboxes[node_id],
+                runtime=self.workload_runtimes[node_id],
+                current_controller=self.node_fences[node_id].current,
+                desired_generation=lambda workload_id: None,
+                clock=lambda: self.now,
+            )
+            results = agent.run_once()
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].status, AcknowledgementStatus.SUCCEEDED)
+            self.assertEqual(
+                self.workload_runtimes[node_id].started[0][0], node_id
+            )
+            self.assertEqual(self.node_inboxes[node_id].pending(), ())
+
         with self.assertRaises(KeyError):
             self.gateway.inbox_for_node("node-unknown")
 
