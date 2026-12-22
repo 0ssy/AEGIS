@@ -67,6 +67,22 @@ class DockerCLIAdapter:
             except OSError:
                 pass
         self.secret_tmp_dir = secret_tmp_dir
+        self._storage_root_cache: Optional[str] = None
+
+    def storage_root(self) -> str:
+        """Return the OCI daemon's storage root for accurate disk admission."""
+        if self._storage_root_cache is not None:
+            return self._storage_root_cache
+        result = self._run(["info", "--format", "{{.DockerRootDir}}"], check=False)
+        if result.returncode:
+            raise RuntimeExecutionError(
+                (result.stderr or "OCI storage root discovery failed")[:2000]
+            )
+        path = result.stdout.strip()
+        if not path:
+            raise RuntimeExecutionError("OCI daemon returned an empty storage root")
+        self._storage_root_cache = path
+        return path
 
     @staticmethod
     def _name(
