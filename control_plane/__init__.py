@@ -49,6 +49,9 @@ from .controller_state_backup import (
     ControllerStateBackupError, create_controller_state_backup,
     restore_controller_state_backup,
 )
+from .recovery_set import (
+    RecoverySetError, build_recovery_set, read_recovery_set, restore_recovery_set,
+)
 from .orchestrator import AegisControlPlane, ControlPlaneResult
 from .reconciler import reconcile
 from .state import ActualState, DesiredState, Drift, ResourceState
@@ -129,7 +132,8 @@ __all__ = [
     "NodeCapabilities", "NodeHealth", "NodeLocalState", "NodeLocalStateBoundary", "NodeRecord",
     "NodeRegistry", "NodeStateStore", "NodeTrustState", "PersistentNodeRegistry",
     "ControllerStateBackupError", "create_controller_state_backup",
-    "restore_controller_state_backup", "Ownership", "PlacementDecision",
+    "restore_controller_state_backup", "RecoverySetError", "build_recovery_set",
+    "read_recovery_set", "restore_recovery_set", "Ownership", "PlacementDecision",
     "Query", "ReconcileAction", "ReplayCacheFullError", "ReplayGuard", "ResourceRef",
     "ResourceState", "PersistedStateSnapshot", "SQLiteStateRepository", "StateRevision",
     "StateRevisionConflict", "OutboxLease", "OutboxLeaseError", "OutboxDeliveryResult",
