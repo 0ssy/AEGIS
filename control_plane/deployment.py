@@ -513,6 +513,7 @@ class DeploymentService:
                         workload_id=f"{scope}:{resource.resource_id}",
                         cpu_cores=max(1, math.ceil(config.get("cpu_millis", 1000) / 1000)),
                         memory_mb=config.get("memory_mb", 512),
+                        ephemeral_storage_mb=config.get("ephemeral_storage_mb", 0),
                         runtimes=(item.spec.get("runtime", "oci"),),
                     )
                     scheduler.reserve(workload, node_id)
