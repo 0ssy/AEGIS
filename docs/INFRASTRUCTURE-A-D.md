@@ -239,10 +239,12 @@ The node-local persistent-storage foundation is now part of `main`:
   backups now support optional AES-256-GCM encryption and journaled key
   rotation (PR #71); the live volume and snapshot data paths still rely on
   host-level disk encryption and private filesystem permissions.
-- Controller-managed remote volume provisioning/inspection over the mTLS
-  gateway. The current controller API manages its local node provider; remote
-  nodes can mount volumes provisioned on their own host, and portable backups
-  can be imported/restored there through the node-local CLI.
+- Export/transfer of remote-node backup bytes through an authenticated
+  streaming endpoint. Remote provision, inspect, delete, snapshot, restore,
+  backup creation, listing, and deletion now run through the durable command
+  outbox and signed mTLS node-agent transport; final acknowledgements are
+  persisted and queryable. The controller does not yet stream a remote backup
+  archive back to itself or to another node.
 - Online/application-consistent snapshots, replication, automatic failover,
   and policy-driven recovery-point retention.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
@@ -279,7 +281,9 @@ Docker-daemon acceptance remains a separate operator validation.
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
   (encrypted portable backups and journaled key rotation). Exact-head CI passed
-  499, 544, 546, 549, 575, and 587 tests respectively; 548 tests
+  499, 544, 546, 549, 575, and 587 tests respectively; PR #72 adds durable
+  outbox-dispatched remote volume/snapshot/backup management over signed mTLS
+  with node acknowledgements and status polling. 548 tests
   respectively. PR #66 adds two independent node processes and live heartbeat
   partition/recovery coverage. Exact-head commit `b5ffed2` passed all 549
   tests. PR #67 adds encrypted offline CA backup and staged non-destructive
