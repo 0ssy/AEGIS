@@ -366,6 +366,21 @@ class DeploymentService:
             if new_reservation and placement_key and self.placement_scheduler is not None:
                 self.placement_scheduler.release(placement_key)
             raise
+        if placement_key and self.placement_scheduler is not None:
+            committed_spec = WorkloadSpec(
+                workload_id=placement_key,
+                cpu_cores=max(1, math.ceil(request.config.get("cpu_millis", 1000) / 1000)),
+                memory_mb=request.config.get("memory_mb", 512),
+                runtimes=("oci",),
+            )
+            try:
+                self.placement_scheduler.commit_reservation(
+                    committed_spec, target_node_id
+                )
+            except (KeyError, RuntimeError):
+                # The desired state remains durable; an offline node is not
+                # silently rescheduled. Its desired state stays pending.
+                pass
         batch = self.reconciliation.plan(
             request.build.scope,
             controller_id=controller_id,
