@@ -1059,7 +1059,8 @@ class LocalFilesystemVolumeProvider:
         source = Path(source_path).expanduser().absolute()
         if source.is_symlink() or not source.is_file():
             raise SnapshotIntegrityError("import source must be a regular non-symlink file")
-        if source.stat().st_size > self.MAX_ARCHIVE_BYTES:
+        # AES-GCM adds a bounded header and tag around the plaintext tar.
+        if source.stat().st_size > self.MAX_ARCHIVE_BYTES + 128:
             raise SnapshotIntegrityError("imported backup exceeds the maximum archive size")
         size, digest = self._digest_file(source)
         if digest != expected_sha256:
