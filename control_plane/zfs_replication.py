@@ -375,14 +375,27 @@ class ZFSBlockReplicationProvider:
         keystatus = self._remote("zfs get -H -o value keystatus " + shlex.quote(remote_dataset))
         if readonly != "on" or mounted == "yes" or keystatus != "available":
             raise VolumeReplicationError("destination ZFS dataset is not a locked/read-only standby")
-        self._remote("zfs set readonly=off " + shlex.quote(remote_dataset))
-        self._remote("zfs set canmount=on " + shlex.quote(remote_dataset))
-        self._remote("zfs set mountpoint=" + shlex.quote(mountpoint) + " " + shlex.quote(remote_dataset))
-        self._remote("zfs mount " + shlex.quote(remote_dataset))
-        mounted_after = self._remote("zfs get -H -o value mounted " + shlex.quote(remote_dataset))
-        readonly_after = self._remote("zfs get -H -o value readonly " + shlex.quote(remote_dataset))
-        if mounted_after != "yes" or readonly_after != "off":
-            raise VolumeReplicationError("destination ZFS promotion could not be verified")
+        try:
+            self._remote("zfs set readonly=off " + shlex.quote(remote_dataset))
+            self._remote("zfs set canmount=on " + shlex.quote(remote_dataset))
+            self._remote("zfs set mountpoint=" + shlex.quote(mountpoint) + " " + shlex.quote(remote_dataset))
+            self._remote("zfs mount " + shlex.quote(remote_dataset))
+            mounted_after = self._remote("zfs get -H -o value mounted " + shlex.quote(remote_dataset))
+            readonly_after = self._remote("zfs get -H -o value readonly " + shlex.quote(remote_dataset))
+            if mounted_after != "yes" or readonly_after != "off":
+                raise VolumeReplicationError("destination ZFS promotion could not be verified")
+        except Exception:
+            # Never leave a failed candidate writable. A rollback failure is
+            # still surfaced; the coordinator will keep failover incomplete.
+            try:
+                current_mount = self._remote("zfs get -H -o value mounted " + shlex.quote(remote_dataset))
+                if current_mount == "yes":
+                    self._remote("zfs unmount " + shlex.quote(remote_dataset))
+                self._remote("zfs set readonly=on " + shlex.quote(remote_dataset))
+                self._remote("zfs set canmount=off " + shlex.quote(remote_dataset))
+            except Exception:
+                pass
+            raise
         return {
             "active_node_id": policy.destination_node_id,
             "volume_id": policy.volume_id,
