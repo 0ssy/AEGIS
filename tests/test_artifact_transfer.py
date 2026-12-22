@@ -10,6 +10,7 @@ from control_plane.artifact_transfer import (
     ArtifactTransferError, ArtifactTransferSigner, NodeArtifactHTTPClient,
     NodeArtifactReceiver,
 )
+from control_plane.remote_agent_transport import NodeCommandHTTPServer
 from control_plane.secure_transport import (
     AgentCredential, InMemoryCredentialProvider, SQLiteReplayGuard,
 )
@@ -159,6 +160,47 @@ class TestNodeArtifactTransfer(unittest.TestCase):
         self.assertEqual(headers["x-aegis-artifact-id"], IMAGE_ID)
         self.assertEqual(headers["x-aegis-target-node"], "worker-a")
         connection.close.assert_called_once()
+
+
+    def test_node_command_http_handler_routes_signed_artifact_stream(self):
+        envelope = self.envelope()
+        headers = {
+            "X-AEGIS-Target-Node": envelope.target_node_id,
+            "X-AEGIS-Controller": envelope.controller_id,
+            "X-AEGIS-Artifact-ID": envelope.artifact_id,
+            "X-AEGIS-Archive-SHA256": envelope.archive_sha256,
+            "X-AEGIS-Size": str(envelope.size_bytes),
+            "X-AEGIS-Key-ID": envelope.key_id,
+            "X-AEGIS-Nonce": envelope.nonce,
+            "X-AEGIS-Message-ID": envelope.message_id,
+            "X-AEGIS-Sequence": str(envelope.sequence),
+            "X-AEGIS-Signature": envelope.signature,
+        }
+        server = NodeCommandHTTPServer.__new__(NodeCommandHTTPServer)
+        server.artifact_receiver = self.receiver
+        server.max_artifact_bytes = 1024
+        handler = Mock()
+        handler.headers = headers
+        handler.rfile = io.BytesIO(self.archive)
+        handler._json = Mock()
+        handler.send_error = Mock()
+        server._handle_artifact(handler)
+        handler._json.assert_called_once()
+        self.assertEqual(handler._json.call_args.args[0], 200)
+        self.assertEqual(self.runtime.calls[-1][0], self.archive)
+
+    def test_node_command_http_handler_rejects_missing_artifact_metadata(self):
+        server = NodeCommandHTTPServer.__new__(NodeCommandHTTPServer)
+        server.artifact_receiver = self.receiver
+        server.max_artifact_bytes = 1024
+        handler = Mock()
+        handler.headers = {"Content-Type": "application/octet-stream", "Content-Length": "1"}
+        handler.rfile = io.BytesIO(b"x")
+        handler._json = Mock()
+        handler.send_error = Mock()
+        server._handle_artifact(handler)
+        handler._json.assert_called_once()
+        self.assertEqual(handler._json.call_args.args[0], 400)
 
 
 if __name__ == "__main__":
