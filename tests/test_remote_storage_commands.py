@@ -16,8 +16,11 @@ class FakeVolumeProvider:
         self.provisioned = []
         self.snapshots = {}
         self.deleted_snapshots = []
+        self.failure = None
 
     def provision(self, scope, volume_id, capacity_bytes):
+        if self.failure is not None:
+            raise self.failure
         self.provisioned.append((scope, volume_id, capacity_bytes))
         return SimpleNamespace(
             scope=scope, volume_id=volume_id, node_id="node-a",
@@ -91,6 +94,18 @@ class RemoteStorageCommandTests(unittest.TestCase):
         row = self.inbox.get(accepted.command_id)
         self.assertNotIn("/private/node/path", row["ack_detail"])
         self.assertIn('"quota_enforced":true', row["ack_detail"])
+
+    def test_remote_storage_provider_errors_do_not_leak_host_paths(self):
+        self.provider.failure = PermissionError("/private/node/storage/secret denied")
+        accepted = self.submit({
+            "action": "provision", "scope": "project-a",
+            "volume_id": "database", "capacity_bytes": 8192,
+        })
+        result = self.agent.run_once()
+        self.assertEqual(result[0].status, AcknowledgementStatus.FAILED)
+        row = self.inbox.get(accepted.command_id)
+        self.assertNotIn("/private/node/storage/secret", row["ack_detail"])
+        self.assertIn("PermissionError", row["ack_detail"])
 
     def test_storage_commands_do_not_poison_workload_generation_fences(self):
         self.submit({
