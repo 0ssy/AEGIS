@@ -129,8 +129,12 @@ class XFSProjectQuotaBackend:
     def apply(self, path: Path, project_id: int, capacity_bytes: int) -> None:
         limit_kib = self._validate_project(project_id, capacity_bytes)
         project_path = Path(path)
+        # Validate the target before entering the rollback block so a rejected
+        # symlink or out-of-mount path is never passed to cleanup commands.
+        if project_path.expanduser().is_symlink():
+            raise XFSQuotaError("quota project path cannot be a symbolic link")
+        self._project_command(project_path, project_id, "-s")
         try:
-            self._project_command(project_path, project_id, "-s")
             self._run([
                 self.xfs_quota_executable, "-x", "-c",
                 f"limit -p bhard={limit_kib}k {project_id}",
