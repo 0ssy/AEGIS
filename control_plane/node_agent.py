@@ -1112,12 +1112,32 @@ class DockerCLIAdapter:
         except (TypeError, ValueError, AttributeError) as exc:
             raise RuntimeExecutionError("Malformed OCI container image references") from exc
 
-    def remove_managed_image_tag(self, tag: str) -> None:
-        """Remove one validated AEGIS build tag without force or image-prune."""
+    def remove_managed_image_tag(
+        self, tag: str, *, expected_image_id: str
+    ) -> None:
+        """Remove one AEGIS tag only if it still resolves to the inspected image."""
         if not isinstance(tag, str) or not re.fullmatch(
             r"aegis-build:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", tag
         ):
             raise ValueError("only validated aegis-build tags may be removed")
+        if not isinstance(expected_image_id, str) or not self.DIGEST.fullmatch(expected_image_id):
+            raise ValueError("expected_image_id must be an immutable sha256 image ID")
+        inspected = self._run(["image", "inspect", tag], check=False)
+        if inspected.returncode:
+            raise RuntimeExecutionError(
+                (inspected.stderr or "OCI image tag inspection failed")[:2000]
+            )
+        try:
+            values = json.loads(inspected.stdout)
+            if not isinstance(values, list) or len(values) != 1:
+                raise ValueError("unexpected image inspect result")
+            actual_image_id = values[0].get("Id")
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeExecutionError("Malformed OCI image tag inspection") from exc
+        if actual_image_id != expected_image_id:
+            raise RuntimeExecutionError(
+                "OCI image tag changed after garbage-collection candidate inspection"
+            )
         result = self._run(["image", "rm", tag], check=False)
         if result.returncode:
             raise RuntimeExecutionError(
