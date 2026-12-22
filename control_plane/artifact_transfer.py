@@ -176,11 +176,14 @@ class NodeArtifactReceiver:
                 raise PermissionError("artifact controller credential is expired")
         if not self.signer.verify(envelope, credential):
             raise PermissionError("artifact transfer signature verification failed")
-        self.replay_guard.accept(
-            envelope.controller_id, envelope.nonce,
-            expires_at=now + timedelta(seconds=self.max_age_seconds),
-            now=now, message_id=envelope.message_id, sequence=envelope.sequence,
-        )
+        try:
+            self.replay_guard.accept(
+                envelope.controller_id, envelope.nonce,
+                expires_at=now + timedelta(seconds=self.max_age_seconds),
+                now=now, message_id=envelope.message_id, sequence=envelope.sequence,
+            )
+        except ValueError as exc:
+            raise PermissionError("artifact transfer replay was rejected") from exc
 
         descriptor, temporary_path = tempfile.mkstemp(
             prefix="aegis-artifact-", suffix=".tar", dir=self.storage_dir,
