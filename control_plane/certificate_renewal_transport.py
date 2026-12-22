@@ -79,6 +79,9 @@ class NodeCertificateRenewalHTTPServer:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(server_cert, server_key)
+        self._tls_context = context
+        self._server_cert = server_cert
+        self._server_key = server_key
         authority = enrollment.authority
         context.load_verify_locations(cafile=str(authority.cert_path))
         # Require certificate revocation checking at the TLS boundary. The
@@ -171,6 +174,23 @@ class NodeCertificateRenewalHTTPServer:
     def shutdown(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def reload_client_crl(self, client_crl: Optional[str] = None) -> None:
+        """Reload the AEGIS node CA CRL for future renewal handshakes."""
+        crl_path = str(client_crl or self.enrollment.authority.crl_path)
+        if not Path(crl_path).is_file():
+            raise ValueError("client_crl must be an existing CRL file")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self._server_cert, self._server_key)
+        context.load_verify_locations(cafile=str(self.enrollment.authority.cert_path))
+        context.load_verify_locations(cafile=crl_path)
+        if hasattr(ssl, "VERIFY_CRL_CHECK_LEAF"):
+            context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
+        context.verify_mode = ssl.CERT_REQUIRED
+        self.server.socket.context = context
+        self._tls_context = context
+        self._client_crl = crl_path
 
 
 class NodeCertificateRenewalHTTPClient:
