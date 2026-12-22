@@ -11,6 +11,7 @@ from control_plane.backup_crypto import (
 from control_plane.storage import (
     LocalFilesystemVolumeProvider,
     SnapshotIntegrityError,
+    VolumeNotFoundError,
 )
 
 
@@ -261,7 +262,7 @@ class EncryptedBackupProviderTests(unittest.TestCase):
             self.provider.restore_snapshot(
                 snapshot.snapshot_id, "must-not-exist"
             )
-        with self.assertRaises(Exception):
+        with self.assertRaises(VolumeNotFoundError):
             self.provider.get_volume("project-a", "must-not-exist")
 
     def test_snapshot_key_rotation_reencrypts_and_preserves_restore(self):
