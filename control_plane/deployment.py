@@ -319,17 +319,6 @@ class DeploymentService:
                 self.overlay_network_provider.ensure_project_network(request.build.scope)
             except Exception as exc:
                 raise DeploymentError("project overlay network could not be provisioned") from exc
-        remote_request = request.node_id != self.local_node_id
-        if remote_request and (
-            self.artifact_exporter is None or self.artifact_distributor is None
-            or (
-                self.artifact_distribution_available is not None
-                and not self.artifact_distribution_available()
-            )
-        ):
-            raise DeploymentError(
-                "remote nodes require configured OCI artifact export and trusted-node distribution"
-            )
         self._validate_generation(request)
         controller_id, controller_epoch = self.current_controller()
         if (
@@ -354,6 +343,17 @@ class DeploymentService:
         target_node_id, placement_key, new_reservation = self._select_target_node(
             request, forced_node_id=volume_node_id
         )
+        remote_request = target_node_id != self.local_node_id
+        if remote_request and (
+            self.artifact_exporter is None or self.artifact_distributor is None
+            or (
+                self.artifact_distribution_available is not None
+                and not self.artifact_distribution_available()
+            )
+        ):
+            raise DeploymentError(
+                "remote nodes require configured OCI artifact export and trusted-node distribution"
+            )
         remote_target = target_node_id != self.local_node_id
         build = self.build_service.build(request.build)
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
