@@ -178,35 +178,54 @@ conflicting routes.
 
 ### Current status
 
-Persistent workload storage is not implemented as an AEGIS capability. The
-current OCI runtime does not expose an AEGIS-managed persistent-volume
-contract, provisioning provider, snapshot service, or backup/restore workflow.
-Container writable layers are not a substitute for persistent storage.
+<badge>Implemented foundation</badge>
+
+The node-local persistent-storage foundation is implemented on the D branch:
+
+- Versioned project-scoped volume and mount contracts with explicit node
+  affinity, single-writer access, and generation-fenced attachment claims.
+- A private local-filesystem provider with durable SQLite metadata, capacity
+  admission reservations, safe path handling, and deletion protection.
+- Docker bind-mount integration through provider-resolved paths only; workload
+  requests cannot supply host paths.
+- Authenticated loopback API for volume create/list/inspect/delete, snapshots,
+  backups, backup import, and restore.
+- Detached-volume snapshots with versioned manifests, SHA-256 integrity,
+  retention, traversal/symlink/special-file rejection, staged extraction, and
+  atomic restore into a new volume.
+- Portable backup import and restore onto a second provider with a different
+  node identity.
+- Remote node runtime composition includes its own node-local volume provider.
+- Tests cover persistence across provider restart, generation-fenced attach and
+  detach, container mount arguments, API workflows, corruption/path traversal,
+  retention, and cross-node restore.
 
 ### Still required
 
-- Versioned volume and mount contracts with explicit project ownership,
-  capacity, access mode, node affinity, and lifecycle policy.
-- A local filesystem or OCI-volume provider with safe path/ownership handling.
-- Volume provisioning, attach/detach, validation, and deletion protection.
-- Snapshot and backup creation with integrity metadata and retention policy.
-- Restore into a new volume, checksum verification, and recovery evidence.
-- A clear consistency model: quiesced/application-consistent versus
-  crash-consistent snapshots.
-- Node affinity and scheduler integration so a node-local volume cannot be
-  silently moved to another node.
-- A portable provider contract and at least one tested path for moving or
-  restoring data onto another node.
-- Failure tests for disk exhaustion, partial writes, interrupted snapshots,
-  corrupt archives, missing volumes, and concurrent attach/delete operations.
+- Hard per-volume filesystem quotas. Current capacity is reserved for admission
+  and checked on attach/snapshot; a plain directory does not enforce a kernel
+  write limit.
+- Encrypted volume and backup storage with managed key rotation. The current
+  provider relies on OS-level disk encryption and private filesystem permissions.
+- Controller-managed remote volume provisioning/inspection over the mTLS
+  gateway. The current controller API manages its local node provider; remote
+  nodes can mount volumes provisioned on their own host, and portable backups
+  can be imported/restored there.
+- Online/application-consistent snapshots, replication, automatic failover,
+  and policy-driven recovery-point retention.
+- Live Docker-daemon replacement and mount-recovery smoke tests on an operator
+  node; CI uses a deterministic fake Docker runner.
+- Further fault injection for interrupted archive writes and concurrent
+  attach/delete races.
 
 ### Acceptance gate
 
-A stateful workload must retain data across container replacement and node
-process restart. A snapshot must be restorable into a new volume and pass
-integrity verification. A failed restore must leave the source snapshot and
-existing volume untouched. Scheduling must never move a workload away from
-node-local data without an explicit supported data-movement operation.
+Provider-level tests must prove data survives provider restart and detach/reattach
+under a new workload generation. A snapshot must be restorable into a new volume
+and pass integrity verification. A failed restore must leave the source snapshot
+and existing volume untouched. Scheduling must never move a workload away from
+node-local data without an explicit supported data-movement operation. Live
+Docker-daemon acceptance remains a separate operator validation.
 
 ## Integration rules
 
