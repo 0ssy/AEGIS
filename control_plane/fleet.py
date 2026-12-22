@@ -101,7 +101,7 @@ class NodeFleet:
             self._registry.heartbeat(
                 node_id,
                 identity_fingerprint=fingerprint,
-                resource_usage=envelope.heartbeat.health.get("resource_usage"),
+                resource_usage=(envelope.heartbeat.health or {}).get("resource_usage"),
             )
             return receipt
 
