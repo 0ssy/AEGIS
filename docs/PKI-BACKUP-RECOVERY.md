@@ -1,4 +1,4 @@
-# AEGIS CA Backup and Recovery
+# AEGIS Controller Security-State Backup and Recovery
 
 ## Scope
 
@@ -11,30 +11,46 @@ The local CA stores four pieces of security-critical state:
 
 Losing or inconsistently restoring these files can break node/controller identity validation. Copying the directory while the CA is active is not a supported backup procedure.
 
+The controller also stores one-time bootstrap-token hashes and consumption
+state in the separate `NodeEnrollmentService` SQLite database. A CA-only
+(version 1) backup does not contain that database. When `--enrollment-db` is
+provided, AEGIS creates a version 2 controller backup that includes both CA
+state and enrollment-token state in the same authenticated encrypted archive.
+The scheduler takes the enrollment lock before the CA lock, matching the lock
+order used by enrollment and certificate rotation, and uses SQLite's online
+backup API for both databases.
+
 ## Create an encrypted backup
 
 Use a separate, high-entropy backup passphrase (at least 16 bytes). Do not reuse the CA private-key passphrase. Keep the backup passphrase in an independently protected operator secret store.
 
 ```python
 from pathlib import Path
-from control_plane.pki import NodeCertificateAuthority
+from control_plane.pki import NodeCertificateAuthority, NodeEnrollmentService
 from control_plane.pki_backup import create_ca_backup
 
 authority = NodeCertificateAuthority(
     "./state/pki",
     passphrase=bytes.fromhex("<CA_PASSPHRASE_HEX>"),
 )
+enrollment = NodeEnrollmentService(
+    fleet=None,
+    authority=authority,
+    database_path="./state/enrollment.sqlite",
+)
 try:
     encrypted_backup = create_ca_backup(
         authority,
         passphrase=bytes.fromhex("<BACKUP_PASSPHRASE_HEX>"),
+        enrollment_service=enrollment,
     )
-    Path("./protected-backups/aegis-ca.backup").write_bytes(encrypted_backup)
+    Path("./protected-backups/aegis-controller.backup").write_bytes(encrypted_backup)
 finally:
+    enrollment.close()
     authority.close()
 ```
 
-The helper takes the CA lock and uses SQLite's online backup API to capture a consistent revocation database snapshot. It packages only the four expected files and encrypts the archive with AES-256-GCM. The encryption key is derived with PBKDF2-HMAC-SHA256 (600,000 iterations), a random 16-byte salt, and a random 12-byte nonce. The authenticated header is included as associated data.
+The helper takes the enrollment lock (when configured) and then the CA lock, matching the lock order used by enrollment and rotation. It uses SQLite's online backup API to capture consistent revocation and enrollment-token database snapshots. It packages the four CA files and, when configured, the enrollment database as a version 2 archive. Both formats are encrypted with AES-256-GCM. The encryption key is derived with PBKDF2-HMAC-SHA256 (600,000 iterations), a random 16-byte salt, and a random 12-byte nonce. The authenticated header is included as associated data.
 
 Store the resulting backup off-host. The backup file contains no plaintext PEM or SQLite records.
 
@@ -58,21 +74,21 @@ print(restored_path)
 Before publishing the restored directory, AEGIS:
 
 1. Authenticates and decrypts the backup.
-2. Requires exactly the four expected archive entries; rejects duplicate, path-bearing, symlink, and unsupported entries.
+2. Requires the exact versioned archive manifest: four CA entries for version 1, or those four plus `enrollment.sqlite` for version 2; rejects duplicate, path-bearing, symlink, and unsupported entries.
 3. Enforces a 64 MiB expanded archive limit.
-4. Checks SQLite integrity and the revocation table schema.
+4. Checks SQLite integrity and the revocation table schema; version 2 also validates the enrollment-token table schema and records.
 5. Loads the encrypted CA key with the CA passphrase and validates the CA certificate/key pair.
 6. Regenerates the CRL from durable revocation records and verifies its signature.
 7. Atomically renames the staged directory into the previously absent destination.
 
-The CA key and revocation database are restored with owner-only permissions (0600); the directory is 0700.
+The CA key, revocation database, and version 2 enrollment database are restored with owner-only permissions (0600); the directory is 0700. A version 2 restore places `enrollment.sqlite` inside the restored CA directory; configure `NodeEnrollmentService.database_path` to that file before restarting the controller.
 
 ## Scheduled and off-host backups
 
-The automated service is implemented in `control_plane.pki_backup_service`.
+The automated service is implemented in `control_plane.pki_backup_service`. For full controller recovery, configure the active `NodeEnrollmentService` database path with `--enrollment-db`; the CLI JSON output reports `enrollment_database_included` so CA-only backups are distinguishable.
 Each run:
 
-1. Takes a consistent CA snapshot using SQLite's online backup API.
+1. When `--enrollment-db` is configured, takes a lock-coordinated snapshot of CA and bootstrap-token databases using SQLite's online backup API; otherwise it explicitly produces a CA-only version 1 backup.
 2. Encrypts the archive and restores it into a temporary, isolated directory.
 3. Validates the restored CA certificate/key and revocation state before publishing a local backup.
 4. Writes the backup atomically with owner-only permissions and verifies its SHA-256 after writing.
@@ -100,7 +116,7 @@ sudo systemctl start aegis-pki-backup.service
 sudo journalctl -u aegis-pki-backup.service --since today
 ```
 
-The unit uses systemd credentials, a restricted filesystem view, a dedicated service account, and a private temporary directory. If SFTP is required, add the five `--sftp-*` arguments to a systemd drop-in and expose the SSH identity and known-hosts files read-only to the service account.
+The unit uses systemd credentials, a restricted filesystem view, a dedicated service account, and a private temporary directory. Create `/var/lib/aegis/enrollment` before enabling the timer, make it writable only by the `aegis` account, and point the running `NodeEnrollmentService` at `/var/lib/aegis/enrollment/enrollment.sqlite`. If SFTP is required, add the five `--sftp-*` arguments to a systemd drop-in and expose the SSH identity and known-hosts files read-only to the service account.
 
 ### Windows Scheduled Task
 
@@ -114,9 +130,10 @@ Run PowerShell as the task account (elevated if required) from the repository ro
   -BackupDirectory "D:\AEGIS-Backups\pki" `
   -CaPassphraseFile "C:\ProgramData\AEGIS\secrets\ca.pass" `
   -BackupPassphraseFile "C:\ProgramData\AEGIS\secrets\backup.pass"
+  -EnrollmentDatabasePath "C:\ProgramData\AEGIS\enrollment.sqlite"
 ```
 
-The script registers a daily task, ignores overlapping instances, and restricts the secret-file and backup-directory ACLs to the task identity and SYSTEM. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
+Create a dedicated enrollment directory and place the database there. The script registers a daily task, ignores overlapping instances, and restricts the secret-file, enrollment database/directory, and backup-directory ACLs to the task identity and SYSTEM. The enrollment directory must remain writable by the task identity so SQLite can create its journal/WAL sidecar files. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
 
 ### Optional OpenSSH SFTP replication
 
@@ -125,6 +142,7 @@ Pass all five options to `backup-once` (or configure them in the scheduler):
 ```sh
 python -m control_plane.pki_backup_cli backup-once \
   --pki-dir /var/lib/aegis/pki \
+  --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite \
   --backup-dir /var/backups/aegis/pki \
   --ca-passphrase-file /etc/aegis/secrets/ca-passphrase \
   --backup-passphrase-file /etc/aegis/secrets/backup-passphrase \

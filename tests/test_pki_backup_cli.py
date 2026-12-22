@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from control_plane.pki import NodeCertificateAuthority
+from control_plane.pki import NodeCertificateAuthority, NodeEnrollmentService
 from control_plane.pki_backup_cli import main
 
 
@@ -56,6 +56,26 @@ class PKIBackupCLITests(unittest.TestCase):
         self.assertEqual(result["replicated"], False)
         self.assertNotIn(self.ca_passphrase.decode(), output.getvalue())
         self.assertNotIn(self.backup_passphrase.decode(), output.getvalue())
+
+    def test_cli_can_include_enrollment_database_in_controller_backup(self):
+        authority = NodeCertificateAuthority(
+            str(self.pki_dir), passphrase=self.ca_passphrase
+        )
+        enrollment_path = self.root / "enrollment.sqlite"
+        enrollment = NodeEnrollmentService(
+            fleet=None, authority=authority, database_path=str(enrollment_path)
+        )
+        enrollment.close()
+        authority.close()
+
+        output = io.StringIO()
+        errors = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = main(self._args("--enrollment-db", str(enrollment_path)))
+        self.assertEqual(status, 0, errors.getvalue())
+        result = json.loads(output.getvalue())
+        self.assertTrue(result["enrollment_database_included"])
+        self.assertTrue(Path(result["backup_path"]).is_file())
 
     def test_refuses_reused_passphrase_file(self):
         output = io.StringIO()

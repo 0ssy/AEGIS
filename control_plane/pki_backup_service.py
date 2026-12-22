@@ -17,7 +17,7 @@ import tempfile
 import threading
 from typing import Callable, Optional, Protocol
 
-from .pki import NodeCertificateAuthority
+from .pki import NodeCertificateAuthority, NodeEnrollmentService
 from .pki_backup import PKIBackupError, create_ca_backup, restore_ca_backup
 
 
@@ -229,7 +229,7 @@ class _ExclusiveFileLock:
 
 
 class PKIBackupScheduler:
-    """Create, restore-verify, optionally replicate, and retain CA backups."""
+    """Create, restore-verify, optionally replicate, and retain controller security-state backups."""
 
     def __init__(
         self,
@@ -240,6 +240,7 @@ class PKIBackupScheduler:
         backup_passphrase_provider: Callable[[], bytes],
         retention_count: int = 30,
         replicator: Optional[BackupReplicator] = None,
+        enrollment_service: Optional[NodeEnrollmentService] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         jitter: Callable[[float], float] = lambda seconds: random.uniform(seconds * 0.95, seconds * 1.05),
     ):
@@ -251,6 +252,12 @@ class PKIBackupScheduler:
             raise ValueError("retention_count must be a positive integer")
         if not callable(clock) or not callable(jitter):
             raise ValueError("clock and jitter must be callable")
+
+        if enrollment_service is not None and (
+            not isinstance(enrollment_service, NodeEnrollmentService)
+            or enrollment_service.authority is not authority
+        ):
+            raise ValueError("enrollment_service must belong to the supplied CA authority")
 
         requested = Path(backup_directory).expanduser()
         if not str(backup_directory).strip():
@@ -266,7 +273,22 @@ class PKIBackupScheduler:
         ):
             raise PKIBackupError("backup directory must be separate from the CA storage directory")
 
+        if enrollment_service is not None:
+            enrollment_path = Path(enrollment_service.database_path).resolve()
+            ca_files = {
+                self.storage_directory / name
+                for name in ("ca-key.pem", "ca-cert.pem", "ca-crl.pem", "revocations.sqlite")
+            }
+            if (
+                enrollment_path in ca_files
+                or enrollment_path == self.backup_directory
+                or self.backup_directory in enrollment_path.parents
+            ):
+                raise PKIBackupError(
+                    "enrollment database must not overlap a CA key/state file or backup directory"
+                )
         self.authority = authority
+        self.enrollment_service = enrollment_service
         self.ca_passphrase_provider = ca_passphrase_provider
         self.backup_passphrase_provider = backup_passphrase_provider
         self.retention_count = retention_count
@@ -296,6 +318,29 @@ class PKIBackupScheduler:
             try:
                 if restored.certificate_pem != self.authority.certificate_pem:
                     raise PKIBackupError("restored backup CA certificate differs from the active CA")
+                if self.enrollment_service is not None:
+                    enrollment_path = restored_path / "enrollment.sqlite"
+                    if not enrollment_path.is_file():
+                        raise PKIBackupError(
+                            "controller backup restore omitted the enrollment token database"
+                        )
+                    import sqlite3
+                    restored_db = sqlite3.connect(str(enrollment_path))
+                    try:
+                        restored_rows = restored_db.execute(
+                            "SELECT token_hash,node_id,expires_at,consumed_at "
+                            "FROM enrollment_token ORDER BY token_hash"
+                        ).fetchall()
+                        active_rows = self.enrollment_service._db.execute(
+                            "SELECT token_hash,node_id,expires_at,consumed_at "
+                            "FROM enrollment_token ORDER BY token_hash"
+                        ).fetchall()
+                        if restored_rows != active_rows:
+                            raise PKIBackupError(
+                                "restored enrollment token state differs from active state"
+                            )
+                    finally:
+                        restored_db.close()
             finally:
                 restored.close()
 
@@ -364,8 +409,25 @@ class PKIBackupScheduler:
         created_at = self.clock()
         if created_at.tzinfo is None:
             raise ValueError("backup clock must return a timezone-aware datetime")
-        backup = create_ca_backup(self.authority, passphrase=backup_passphrase)
-        self._verify_backup(backup, backup_passphrase, ca_passphrase)
+        if self.enrollment_service is None:
+            backup = create_ca_backup(
+                self.authority, passphrase=backup_passphrase
+            )
+            self._verify_backup(backup, backup_passphrase, ca_passphrase)
+        else:
+            # Keep both state stores frozen through restore verification so
+            # concurrent token issue/consume or certificate revocation cannot
+            # make a valid snapshot appear inconsistent after it is created.
+            with self.enrollment_service._lock:
+                with self.authority._lock:
+                    backup = create_ca_backup(
+                        self.authority,
+                        passphrase=backup_passphrase,
+                        enrollment_service=self.enrollment_service,
+                    )
+                    self._verify_backup(
+                        backup, backup_passphrase, ca_passphrase
+                    )
         backup_path = self._write_backup(backup, created_at)
         digest = hashlib.sha256(backup).hexdigest()
         remote_reference = None

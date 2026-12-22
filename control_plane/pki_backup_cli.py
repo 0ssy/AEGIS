@@ -9,7 +9,7 @@ import sqlite3
 import sys
 from typing import Optional, Sequence
 
-from .pki import NodeCertificateAuthority, PKIError
+from .pki import NodeCertificateAuthority, NodeEnrollmentService, PKIError
 from .pki_backup import PKIBackupError
 from .pki_backup_service import (
     PKIBackupReplicationError,
@@ -21,7 +21,7 @@ from .pki_backup_service import (
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aegis-pki-backup",
-        description="Create, restore-verify, and optionally replicate an encrypted AEGIS CA backup.",
+        description="Create, restore-verify, and optionally replicate an encrypted AEGIS controller security-state backup.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     backup = commands.add_parser(
@@ -32,6 +32,7 @@ def _parser() -> argparse.ArgumentParser:
     backup.add_argument("--backup-dir", required=True)
     backup.add_argument("--ca-passphrase-file", required=True)
     backup.add_argument("--backup-passphrase-file", required=True)
+    backup.add_argument("--enrollment-db")
     backup.add_argument("--retention-count", type=int, default=30)
     backup.add_argument("--sftp-host")
     backup.add_argument("--sftp-user")
@@ -69,6 +70,7 @@ def _inside(path: Path, parent: Path) -> bool:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parser().parse_args(argv)
     authority = None
+    enrollment_service = None
     try:
         pki_dir = Path(args.pki_dir).expanduser().resolve()
         backup_dir_requested = Path(args.backup_dir).expanduser()
@@ -116,6 +118,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         authority = NodeCertificateAuthority(
             str(pki_dir), passphrase=ca_passphrase
         )
+        if args.enrollment_db:
+            enrollment_path = Path(args.enrollment_db).expanduser()
+            if enrollment_path.is_symlink() or not enrollment_path.is_file():
+                raise ValueError(
+                    "enrollment database must be an existing regular file, not a symlink"
+                )
+            enrollment_service = NodeEnrollmentService(
+                fleet=None,
+                authority=authority,
+                database_path=str(enrollment_path),
+            )
         scheduler = PKIBackupScheduler(
             authority,
             backup_directory=str(backup_dir),
@@ -123,6 +136,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             backup_passphrase_provider=lambda: backup_passphrase,
             retention_count=args.retention_count,
             replicator=replicator,
+            enrollment_service=enrollment_service,
         )
         result = scheduler.run_once()
         print(json.dumps({
@@ -131,6 +145,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "size_bytes": result.size_bytes,
             "created_at": result.created_at.isoformat(),
             "replicated": result.replicated,
+            "enrollment_database_included": enrollment_service is not None,
             "remote_reference": result.remote_reference,
         }, sort_keys=True))
         return 0
@@ -146,6 +161,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 2
     finally:
+        if enrollment_service is not None:
+            enrollment_service.close()
         if authority is not None:
             authority.close()
 

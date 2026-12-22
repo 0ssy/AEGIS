@@ -1,5 +1,5 @@
 [Unit]
-Description=Create and verify an encrypted AEGIS CA backup
+Description=Create and verify an encrypted AEGIS controller security-state backup
 Documentation=man:aegis-pki-backup(1)
 After=local-fs.target network-online.target
 Wants=network-online.target
@@ -13,7 +13,7 @@ UMask=0077
 Environment=PYTHONUNBUFFERED=1
 LoadCredential=ca-passphrase:/etc/aegis/secrets/ca-passphrase
 LoadCredential=backup-passphrase:/etc/aegis/secrets/backup-passphrase
-ExecStart=/opt/aegis/.venv/bin/python -m control_plane.pki_backup_cli backup-once --pki-dir /var/lib/aegis/pki --backup-dir /var/backups/aegis/pki --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --retention-count 30
+ExecStart=/opt/aegis/.venv/bin/python -m control_plane.pki_backup_cli backup-once --pki-dir /var/lib/aegis/pki --enrollment-db /var/lib/aegis/enrollment/enrollment.sqlite --backup-dir /var/backups/aegis/pki --ca-passphrase-file %d/ca-passphrase --backup-passphrase-file %d/backup-passphrase --retention-count 30
 
 NoNewPrivileges=yes
 PrivateTmp=yes
@@ -26,4 +26,4 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-ReadWritePaths=/var/lib/aegis/pki /var/backups/aegis/pki
+ReadWritePaths=/var/lib/aegis/pki /var/lib/aegis/enrollment.sqlite /var/backups/aegis/pki

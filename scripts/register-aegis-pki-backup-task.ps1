@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory = $true)][string]$BackupDirectory,
     [Parameter(Mandatory = $true)][string]$CaPassphraseFile,
     [Parameter(Mandatory = $true)][string]$BackupPassphraseFile,
+    [string]$EnrollmentDatabasePath,
     [string]$TaskName = "AEGIS-PKI-Backup",
     [string]$DailyAt = "02:15",
     [int]$RetentionCount = 30,
@@ -40,6 +41,16 @@ if (-not (Test-Path -LiteralPath $BackupDirectory)) {
 # CA and backup passphrases in separate files and do not place them in the CA
 # directory or backup directory.
 $taskIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+if ($EnrollmentDatabasePath) {
+    if (-not (Test-Path -LiteralPath $EnrollmentDatabasePath -PathType Leaf)) {
+        throw "Enrollment database must be an existing file: $EnrollmentDatabasePath"
+    }
+    & icacls $EnrollmentDatabasePath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database." }
+    $enrollmentDirectory = Split-Path -Parent $EnrollmentDatabasePath
+    & icacls $enrollmentDirectory /inheritance:r /grant:r "$($taskIdentity):(OI)(CI)(M)" "SYSTEM:(OI)(CI)(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on enrollment database directory." }
+}
 foreach ($secretPath in @($CaPassphraseFile, $BackupPassphraseFile)) {
     & icacls $secretPath /inheritance:r /grant:r "$($taskIdentity):(R)" "SYSTEM:(F)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Could not restrict ACL on secret file: $secretPath" }
@@ -55,6 +66,9 @@ $arguments = @(
     "--backup-passphrase-file", $BackupPassphraseFile,
     "--retention-count", "$RetentionCount"
 )
+if ($EnrollmentDatabasePath) {
+    $arguments += @("--enrollment-db", $EnrollmentDatabasePath)
+}
 $sftpValues = @($SftpHost, $SftpUser, $SftpDirectory, $SshIdentityFile, $KnownHostsFile)
 if ($sftpValues | Where-Object { $_ }) {
     if ($sftpValues | Where-Object { -not $_ }) {
