@@ -103,15 +103,41 @@ Initial enrollment material must be installed into the generation layout with
 deployments using flat certificate/key paths must migrate those files into
 this layout before enabling the agent.
 
+## Remote runtime integration
+
+`RemoteNodeAgentRuntime` can supervise the renewal loop directly. Supply
+the optional `certificate_renewal` mapping with:
+
+- `identity_dir`: the generation-based identity directory;
+- `renewal_url`: the controller's HTTPS renewal endpoint;
+- `key_passphrase`: at least 16 bytes used to encrypt locally generated
+  private keys;
+- optional `renew_before_days`, `valid_days`, `interval_seconds`,
+  and `max_backoff_seconds` tuning values.
+
+The runtime requires all four node certificate/key path arguments (client and
+server) to point at `identity_dir/current/cert.pem` and
+`identity_dir/current/key.pem`. This prevents the renewal agent from silently
+rotating a different identity from the one used by the live mTLS transports.
+The runtime starts and stops the renewal loop with its other worker threads,
+reports renewal failures through `on_error`, and retries with bounded
+exponential backoff. On successful rotation, the node command HTTPS listener
+builds a replacement TLS context and applies it to future TLS handshakes
+without dropping the listening socket. The heartbeat and acknowledgement
+clients use the same generation paths and therefore load the current pair
+when creating subsequent TLS connections.
+
+The durable `reload-required` marker still protects a process crash between
+the filesystem switch and TLS reload. If reload fails, the marker remains and
+the agent retries the reload callback before attempting another renewal.
+
 ## Remaining integration work
 
-The agent and transport are available but are not yet supervised by the
-standard node runtime. A production rollout still needs lifecycle wiring into
-the remote node service, a concrete callback that reloads each live TLS
-client/listener, coordinated CRL reload across all control-plane and node
-TLS contexts, and multi-node recovery tests. The renewal listener loads the
-CRL into its TLS context at startup; application-level verification checks the
-live revocation database for every renewal request, but other long-lived TLS
-listeners still need coordinated reload. Until those pieces are integrated,
-the agent must be started by an external supervisor and the process may need
-restart after a successful rotation.
+The controller-side gateway's renewal listener and other long-lived
+control-plane TLS contexts still need coordinated CRL/context reload when CA
+revocations change. The node runtime reloads its command listener identity, but
+a full multi-node test must still exercise renewal during live command,
+heartbeat, and acknowledgement traffic, then restart both node and controller
+processes and prove that the new identity works while the old serial remains
+rejected. Production release also requires operator validation of the
+generation-directory migration and private-key passphrase provisioning.
