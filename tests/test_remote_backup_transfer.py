@@ -22,6 +22,29 @@ from control_plane.storage import LocalFilesystemVolumeProvider
 
 
 class BackupExportSignerTests(unittest.TestCase):
+    def test_import_request_signature_binds_archive_digest_size_and_key_id(self):
+        signer = BackupExportSigner()
+        controller = AgentCredential("controller-a", "controller-key", b"controller-secret")
+        request = signer.sign_import_request(
+            node_id="node-b", backup_id="replica-1", scope="project-a",
+            archive_sha256="a" * 64, size_bytes=1024,
+            encryption_key_id="backup-key",
+            credential=controller, sequence=7,
+        )
+        self.assertTrue(signer.verify_import_request(request, controller))
+        self.assertFalse(signer.verify_import_request(
+            request.__class__(**{**vars(request), "archive_sha256": "b" * 64}),
+            controller,
+        ))
+        self.assertFalse(signer.verify_import_request(
+            request.__class__(**{**vars(request), "size_bytes": 1025}),
+            controller,
+        ))
+        self.assertFalse(signer.verify_import_request(
+            request.__class__(**{**vars(request), "encryption_key_id": "other-key"}),
+            controller,
+        ))
+
     def test_request_and_response_signatures_detect_metadata_changes(self):
         signer = BackupExportSigner()
         controller = AgentCredential("controller-a", "controller-key", b"controller-secret")
