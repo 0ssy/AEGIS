@@ -162,9 +162,12 @@ class EncryptedBackupProviderTests(unittest.TestCase):
         self.provider.create_backup(snapshot.snapshot_id, "recover-backup")
         backup = self.provider.get_backup("recover-backup")
         encrypted_temp = self.provider.backups_dir / ".rotate-recover-backup.tmp"
-        from control_plane.backup_crypto import encrypt_file
+        from control_plane.backup_crypto import decrypt_file, encrypt_file
         plaintext = self.root / "rotation-plaintext.tar"
-        plaintext.write_bytes(Path(backup.archive_path).read_bytes())
+        decrypt_file(
+            Path(backup.archive_path), plaintext,
+            keyring={"key-a": self.key_a}, max_plaintext_bytes=1024 * 1024,
+        )
         encrypt_file(plaintext, encrypted_temp, key_id="key-b", key=self.key_b)
         size, digest = self.provider._digest_file(encrypted_temp)
         self.provider.connection.execute(
