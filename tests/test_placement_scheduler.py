@@ -22,6 +22,16 @@ class TestDeterministicCapacityScheduler(unittest.TestCase):
         self.registry.heartbeat("node-a", identity_fingerprint="fingerprint-a")
         self.scheduler = DeterministicScheduler(self.registry)
 
+    def test_workload_resource_contract_version_is_validated(self):
+        workload = WorkloadSpec(
+            "project-a:versioned", cpu_cores=1, memory_mb=512,
+            ephemeral_storage_mb=256, runtimes=("oci",),
+            contract_version="1.0",
+        )
+        self.assertEqual(workload.contract_version, "1.0")
+        with self.assertRaisesRegex(ValueError, "unsupported workload resource contract"):
+            WorkloadSpec("project-a:unsupported", contract_version="2.0")
+
     def test_placement_reserves_cpu_and_memory_capacity(self):
         first = self.scheduler.placement(
             WorkloadSpec("project-a:web", cpu_cores=1, memory_mb=1024, runtimes=("oci",))
