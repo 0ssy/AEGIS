@@ -686,7 +686,7 @@ class LocalControlPlaneRuntime:
             fence_source=fence_source,
             verify_fence=verify_fence,
             promote_replica=promotion,
-            clock=self.clock,
+            clock=self._clock,
         )
         return self.volume_replication_coordinator
 
