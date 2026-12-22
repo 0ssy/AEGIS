@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import http.client
@@ -96,7 +96,7 @@ class BackupExportSigner:
             backup_id=backup_id, scope=scope, key_id=credential.key_id,
             nonce=secrets.token_urlsafe(24), message_id=secrets.token_urlsafe(24),
             sequence=sequence, issued_at=issued_at.isoformat(),
-            deadline=(issued_at + __import__("datetime").timedelta(seconds=30)).isoformat(),
+            deadline=(issued_at + timedelta(seconds=30)).isoformat(),
             signature="",
         )
         signature = hmac.new(
