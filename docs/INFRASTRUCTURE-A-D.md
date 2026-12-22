@@ -81,7 +81,7 @@ developer workflows are deliberately outside this effort.
   through a trusted out-of-band channel; the HTTPS CSR exchange is implemented,
   but token issuance is not exposed as a remote operator API.
 - Automated certificate renewal and coordinated certificate/CRL reload.
-- Protected CA backup/restore and explicit CA-key recovery procedures.
+- Explicit CA-key recovery procedures and automated backup scheduling/off-host replication. The encrypted backup/restore primitive is implemented; operators still manage backup cadence, off-host retention, and independent passphrases.
 - Automated certificate renewal, coordinated certificate/CRL reload,
   protected CA backup/restore, and explicit CA-key recovery procedures remain
   open.
