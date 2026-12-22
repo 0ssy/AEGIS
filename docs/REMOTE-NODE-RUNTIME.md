@@ -73,3 +73,18 @@ distribution, and automated enrollment remain outstanding.
 
 The tests in tests/test_remote_runtime.py validate component composition,
 required credentials, lifecycle idempotency, and safe shutdown behavior.
+
+
+## OCI artifact uploads
+
+The node command HTTPS listener also exposes POST /v1/artifacts. It requires
+the same mutual-TLS controller client certificate and a separately signed
+artifact envelope. The receiver verifies the controller credential, target
+node, immutable image ID, archive SHA-256, byte length, replay sequence, and
+configured maximum archive size. It streams to a private temporary directory,
+imports with DockerCLIAdapter.load_artifact, verifies the resulting image ID,
+and removes the archive after processing.
+
+The node must have sufficient free disk space for the temporary archive and
+the imported image. Resumable uploads and crash-orphan cleanup are not yet
+implemented.
