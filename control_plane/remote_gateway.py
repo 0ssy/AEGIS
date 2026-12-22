@@ -136,6 +136,10 @@ class RemoteTransportGateway:
         self.controller_credential = controller_credential
         self.controller_lease = controller_lease
         self.controller_lease_provider = controller_lease_provider
+        self.node_client_ca = node_client_ca
+        if enrollment_service is not None and node_client_crl is None:
+            node_client_crl = str(enrollment_service.authority.crl_path)
+        self.node_client_crl = node_client_crl
         self.local_inbox_for_node = local_inbox_for_node
         self.on_error = on_error
 
@@ -206,6 +210,7 @@ class RemoteTransportGateway:
                 port=renewal_port,
                 server_cert=server_cert,
                 server_key=server_key,
+                on_certificate_renewed=self.reload_node_crl,
             )
             if enrollment_service is not None else None
         )
@@ -525,6 +530,29 @@ class RemoteTransportGateway:
                 self._report("node-fleet-monitor", exc)
             self._stop.wait(self.monitor.interval_seconds)
 
+    def reload_node_crl(self) -> None:
+        """Reload the current node CA/CRL material on every mTLS listener."""
+        self.acknowledgement_server.reload_tls_credentials(
+            client_ca=self.node_client_ca,
+            client_crl=self.node_client_crl,
+        )
+        self.heartbeat_server.reload_tls_credentials(
+            client_ca=self.node_client_ca,
+            client_crl=self.node_client_crl,
+        )
+        if self.renewal_server is not None:
+            self.renewal_server.reload_tls_credentials()
+
+    def _crl_reload_forever(self) -> None:
+        while not self._stop.is_set():
+            if self.renewal_server is not None and self.renewal_server.crl_reload_pending:
+                try:
+                    self.reload_node_crl()
+                except Exception as exc:
+                    if self.on_error is not None:
+                        self.on_error("node-crl-reload", exc)
+            self._stop.wait(1.0)
+
     def start(self) -> None:
         with self._lock:
             if self._closed:
@@ -558,6 +586,11 @@ class RemoteTransportGateway:
                 self._threads.insert(3, threading.Thread(
                     target=self.renewal_server.serve_forever,
                     name="aegis-node-certificate-renewal",
+                    daemon=True,
+                ))
+                self._threads.append(threading.Thread(
+                    target=self._crl_reload_forever,
+                    name="aegis-node-crl-reloader",
                     daemon=True,
                 ))
             started = []
