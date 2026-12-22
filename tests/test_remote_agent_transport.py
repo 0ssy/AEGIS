@@ -123,20 +123,20 @@ class TestRemoteServerCRLReload(unittest.TestCase):
                 client_crl=str(first_crl),
             )
             try:
-                old_ack_context = acknowledgement_server.server.socket.context
-                old_node_context = node_server.server.socket.context
+                old_ack_context = acknowledgement_server.server.tls_context
+                old_node_context = node_server.server.tls_context
                 acknowledgement_server.reload_client_crl(str(second_crl))
                 node_server.reload_client_crl(str(second_crl))
                 self.assertIsNot(
-                    acknowledgement_server.server.socket.context, old_ack_context
+                    acknowledgement_server.server.tls_context, old_ack_context
                 )
-                self.assertIsNot(node_server.server.socket.context, old_node_context)
+                self.assertIsNot(node_server.server.tls_context, old_node_context)
                 self.assertTrue(
-                    acknowledgement_server.server.socket.context.verify_flags
+                    acknowledgement_server.server.tls_context.verify_flags
                     & ssl.VERIFY_CRL_CHECK_LEAF
                 )
                 self.assertTrue(
-                    node_server.server.socket.context.verify_flags
+                    node_server.server.tls_context.verify_flags
                     & ssl.VERIFY_CRL_CHECK_LEAF
                 )
             finally:
