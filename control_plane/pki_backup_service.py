@@ -275,16 +275,17 @@ class PKIBackupScheduler:
 
         if enrollment_service is not None:
             enrollment_path = Path(enrollment_service.database_path).resolve()
+            ca_files = {
+                self.storage_directory / name
+                for name in ("ca-key.pem", "ca-cert.pem", "ca-crl.pem", "revocations.sqlite")
+            }
             if (
-                enrollment_path == self.storage_directory
-                or enrollment_path in self.storage_directory.parents
-                or self.storage_directory in enrollment_path.parents
+                enrollment_path in ca_files
                 or enrollment_path == self.backup_directory
-                or enrollment_path in self.backup_directory.parents
                 or self.backup_directory in enrollment_path.parents
             ):
                 raise PKIBackupError(
-                    "enrollment database must be separate from CA and backup directories"
+                    "enrollment database must not overlap a CA key/state file or backup directory"
                 )
         self.authority = authority
         self.enrollment_service = enrollment_service
