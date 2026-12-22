@@ -74,14 +74,22 @@ docker --context "$AEGIS_NODE_B_CONTEXT" run -d --name "$NAME_B" \
   --network "$NETWORK_A" --network-alias aegis-probe-b busybox:1.36 \
   sh -c 'mkdir -p /www && printf "node-b-ok\\n" >/www/index.html && httpd -f -p 8080 -h /www' >/dev/null
 
-for _ in $(seq 1 30); do
-  if docker --context "$AEGIS_NODE_B_CONTEXT" run --rm --network "$NETWORK_A" \
-      busybox:1.36 wget -q -T 2 -O - http://aegis-probe-a:8080/ 2>/dev/null |
-      grep -qx "node-a-ok"; then
-    break
-  fi
-  sleep 1
-done
+wait_for_http() {
+  local context="$1" network="$2" alias="$3" expected="$4"
+  for _ in $(seq 1 30); do
+    if docker --context "$context" run --rm --network "$network" \
+        busybox:1.36 wget -q -T 2 -O - "http://$alias:8080/" 2>/dev/null |
+        grep -qx "$expected"; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "Timed out waiting for $alias over $network from $context." >&2
+  return 1
+}
+
+wait_for_http "$AEGIS_NODE_B_CONTEXT" "$NETWORK_A" aegis-probe-a node-a-ok
+wait_for_http "$AEGIS_NODE_A_CONTEXT" "$NETWORK_A" aegis-probe-b node-b-ok
 
 docker --context "$AEGIS_NODE_B_CONTEXT" run --rm --network "$NETWORK_A" \
   busybox:1.36 wget -q -T 5 -O - http://aegis-probe-a:8080/ |
