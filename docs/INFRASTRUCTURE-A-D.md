@@ -132,17 +132,17 @@ developer workflows are deliberately outside this effort.
 
 ### Still required
 
-- The PKI and controller-state archives are separate artifacts and are
-  not yet produced as one scheduled, atomic recovery set. Controller-state
-  backup creation/replication is currently an API workflow, not yet wired into
-  the PKI scheduler's retention and off-host SFTP task. Operators must preserve
-  matching recovery points and restore both archives into the same isolated
-  environment, then verify trust, controller fencing, and reconciliation
-  before dispatch resumes. Node-local command inboxes, runtime state, OCI
-  images, and volume data are excluded and require node/storage recovery
-  procedures. Periodic off-host restore drills remain operator-managed; CA key
-  rotation and multi-CA migration are separate release gates. See
-  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md) and
+- PR #102 adds paired recovery-set packaging and staged atomic restore.
+  The PKI scheduler can now create, verify, retain, and replicate a paired
+  recovery set when supplied with a live controller-state provider and a
+  deployment-owned quiescence barrier. The default local runtime and operator
+  CLI do not yet construct those hooks, so production scheduling is not
+  considered enabled by this API alone. Node-local command inboxes, runtime
+  state, OCI images, and volume data remain outside this recovery set and need
+  separate node/storage recovery procedures. Periodic off-host restore drills
+  remain an operator acceptance gate; CA key rotation and multi-CA migration
+  are separate release gates. See [paired recovery sets](PAIRED-RECOVERY-SETS.md),
+  [PKI backup and recovery](PKI-BACKUP-RECOVERY.md), and
   [controller state backup](CONTROLLER-STATE-BACKUP.md).
 - Durable reconciliation and placement behavior across control-plane
   restarts under concurrent deployment load.
@@ -372,7 +372,7 @@ Docker-daemon acceptance remains a separate operator validation.
 
 ## Change log
 
-- 2026-12-22: Merged PR #101 (encrypted fleet, desired-state, and scheduler backup v1; 684 tests), PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
+- 2026-12-22: Merged PR #102 (paired PKI/controller recovery-set packaging and atomic restore; 690 tests), PR #101 (encrypted fleet, desired-state, and scheduler backup v1; 684 tests), PR #99 (per-container pressure-aware placement and command-contract propagation; 680 tests), PR #97 (versioned workload resource contract v1.0; 676 tests), PR #95 (encrypted controller backup v2 with enrollment-token replay-state recovery; 673 tests), PR #93 (verified XFS hard inode-count quotas through provider, local API, and remote node command; 670 tests), PR #60 (encrypted project overlay foundation), PR #61
   (persistent storage foundation), PR #63 (separate-process remote node
   restart and durable lease recovery), PR #64 (last-known-good workload
   generation protection), PR #70 (XFS hard project quotas), and PR #71
