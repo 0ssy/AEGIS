@@ -695,6 +695,9 @@ class LocalFilesystemVolumeProvider:
         with self._lock:
             self._ensure_open()
             row = self._snapshot_row(snapshot_id)
+            size, digest = self._digest_file(Path(row["archive_path"]))
+            if size != int(row["size_bytes"]) or digest != row["sha256"]:
+                raise SnapshotIntegrityError("snapshot archive checksum does not match metadata")
             return SnapshotRecord(
                 row["snapshot_id"], row["scope"], row["volume_id"],
                 row["source_node_id"], row["archive_path"], int(row["size_bytes"]),
