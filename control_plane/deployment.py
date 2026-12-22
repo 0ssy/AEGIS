@@ -148,9 +148,10 @@ class DeploymentRequest:
                 "container_port": container_port,
                 "host_port": host_port,
                 "protocol": protocol,
+                "host_ip": host_ip,
             })
-        if normalized_ports and network_mode != "project":
-            raise ValueError("config.ports requires network_mode=project")
+        if normalized_ports and network_mode not in {"project", "overlay"}:
+            raise ValueError("config.ports requires project or overlay networking")
         secret_refs = config.get("secret_refs", {})
         if not isinstance(secret_refs, Mapping):
             raise ValueError("config.secret_refs must map environment names to secret references")
