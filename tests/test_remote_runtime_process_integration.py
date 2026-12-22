@@ -78,8 +78,13 @@ def _remote_node_worker(config, state_path, ready_queue, stop_event, error_queue
             workload_runtime=ProcessRecordingWorkloadRuntime(state_path),
             on_error=on_error,
         )
+        fence_before_start = runtime.fence_store.current()
         runtime.start()
-        ready_queue.put({"ready": True, "address": runtime.address})
+        ready_queue.put({
+            "ready": True,
+            "address": runtime.address,
+            "fence_before_start": fence_before_start,
+        })
         while not stop_event.wait(0.05):
             pass
     except BaseException as exc:
@@ -244,6 +249,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
             self.fail(f"remote node process did not start; errors={errors!r}")
         self.assertTrue(ready.get("ready"), ready)
         self.assertTrue(self.process.is_alive())
+        return ready
 
     def _stop_worker(self):
         if self.process is None:
@@ -353,7 +359,11 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
             timeout=5,
         )
 
-        self._start_worker()
+        restarted = self._start_worker()
+        self.assertEqual(
+            tuple(restarted["fence_before_start"]),
+            ("controller-a", 1),
+        )
         self._wait_for(
             lambda: self.fleet.get("node-a").health == NodeHealth.ONLINE,
             "node heartbeat after process restart",
