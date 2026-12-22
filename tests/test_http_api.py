@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+import shutil
+import tempfile
 import threading
 import unittest
 from datetime import datetime, timezone
@@ -257,6 +260,55 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["command"]["status"], "SUCCEEDED")
         self.assertEqual(body["command"]["detail"]["volume"]["volume_id"], "database")
+
+    def test_remote_backup_import_streams_and_verifies_encrypted_archive(self):
+        from types import SimpleNamespace
+        from control_plane.storage import LocalFilesystemVolumeProvider
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        keyring = {"backup-key": b"k" * 32}
+        local = LocalFilesystemVolumeProvider(
+            root_dir=str(Path(temp.name) / "controller"),
+            node_id="controller",
+            backup_keyring=keyring,
+            active_backup_key_id="backup-key",
+        )
+        remote = LocalFilesystemVolumeProvider(
+            root_dir=str(Path(temp.name) / "node-b"),
+            node_id="node-b",
+            backup_keyring=keyring,
+            active_backup_key_id="backup-key",
+        )
+        self.addCleanup(local.close)
+        self.addCleanup(remote.close)
+        volume = remote.provision("project-a", "database", 1024 * 1024)
+        (Path(volume.path) / "records.db").write_bytes(b"remote-api-backup")
+        snapshot = remote.create_snapshot("project-a", "database")
+        backup = remote.create_backup(snapshot.snapshot_id, "remote-backup")
+        def export(node_id, backup_id, scope, destination):
+            self.assertEqual((node_id, backup_id, scope), ("node-b", "remote-backup", "project-a"))
+            shutil.copyfile(backup.archive_path, destination)
+            return SimpleNamespace(
+                archive_sha256=backup.sha256,
+                size_bytes=backup.size_bytes,
+                encryption_key_id=backup.encryption_key_id,
+            )
+        self.api.volume_provider = local
+        self.api.remote_gateway = SimpleNamespace(export_remote_backup=export)
+        status, body = self.request(
+            "/v1/nodes/node-b/storage/backups/remote-backup/import",
+            method="POST",
+            body={"scope": "project-a", "backup_id": "imported-backup"},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(body["backup"]["backup_id"], "imported-backup")
+        self.assertEqual(body["backup"]["encryption_key_id"], "backup-key")
+        restored = local.restore_backup("imported-backup", "restored-from-remote")
+        self.assertEqual(
+            (Path(restored.path) / "records.db").read_bytes(),
+            b"remote-api-backup",
+        )
 
     def test_remote_storage_endpoint_requires_bearer_token(self):
         status, body = self.request(
