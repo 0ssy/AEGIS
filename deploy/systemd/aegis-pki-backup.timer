@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily verified AEGIS CA backup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15m
+Unit=aegis-pki-backup.service
+
+[Install]
+WantedBy=timers.target
