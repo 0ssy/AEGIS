@@ -198,6 +198,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         )
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
+            heartbeat_server=SimpleNamespace(controller_lease_provider=None),
             remote_inboxes={"node-remote": remote_inbox},
             fleet=SimpleNamespace(get=lambda node_id: record, placement_registry=Mock()),
             inbox_for_node=lambda node_id: remote_inbox,
@@ -226,6 +227,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
     def test_remote_gateway_starts_before_first_reconciliation(self):
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
+            heartbeat_server=SimpleNamespace(controller_lease_provider=None),
             remote_inboxes={},
             fleet=SimpleNamespace(get=lambda node_id: None, placement_registry=Mock()),
             inbox_for_node=Mock(),
@@ -244,6 +246,7 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.runtime.start()
         gateway = SimpleNamespace(
             repository=self.runtime.repository,
+            heartbeat_server=SimpleNamespace(controller_lease_provider=None),
             remote_inboxes={},
             fleet=SimpleNamespace(placement_registry=Mock()),
             inbox_for_node=Mock(),
