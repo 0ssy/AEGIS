@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
+import tempfile
 import threading
 import uuid
 from typing import Any, Callable, Mapping, Optional
@@ -12,7 +14,7 @@ from .agent_commands import AgentCommand, AgentOperation
 from .outbox import OutboxDispatcher
 
 from .artifact_transfer import NodeArtifactHTTPClient
-from .backup_transfer import NodeBackupHTTPClient
+from .backup_transfer import BackupTransferError, NodeBackupHTTPClient
 from .enrollment_transport import NodeEnrollmentHTTPServer
 from .certificate_renewal_transport import NodeCertificateRenewalHTTPServer
 from .fleet import (
@@ -427,33 +429,71 @@ class RemoteTransportGateway:
             "correlation_id": command.correlation_id,
         }
 
+    def _backup_client_for(self, node_id: str):
+        client = self.backup_clients.get(node_id)
+        if client is not None:
+            return client
+        endpoint = self.remote_endpoints.get(node_id)
+        if endpoint is None:
+            raise KeyError(f"no backup transport is configured for node {node_id!r}")
+        client = NodeBackupHTTPClient(
+            endpoint.base_url,
+            server_ca=endpoint.server_ca,
+            client_cert=self._backup_client_options["controller_client_cert"],
+            client_key=self._backup_client_options["controller_client_key"],
+            controller_credential=self.controller_credential,
+            node_credentials=self.credentials,
+            sequence_store=self.sequence_store,
+        )
+        self.backup_clients[node_id] = client
+        return client
+
+    def _require_trusted_online_backup_node(self, node_id: str, role: str) -> None:
+        from .nodes import NodeHealth, NodeTrustState
+
+        record = self.fleet.get(node_id)
+        if record.trust_state != NodeTrustState.TRUSTED:
+            raise PermissionError(f"remote backup {role} node is not trusted")
+        if record.health != NodeHealth.ONLINE:
+            raise PermissionError(f"remote backup {role} node is not online")
+
     def export_remote_backup(
         self, node_id: str, backup_id: str, scope: str, destination: str,
     ):
         """Fetch and authenticate a backup archive from a trusted online node."""
-        from .nodes import NodeHealth, NodeTrustState
-
-        client = self.backup_clients.get(node_id)
-        if client is None:
-            endpoint = self.remote_endpoints.get(node_id)
-            if endpoint is None:
-                raise KeyError(f"no backup export transport is configured for node {node_id!r}")
-            client = NodeBackupHTTPClient(
-                endpoint.base_url,
-                server_ca=endpoint.server_ca,
-                client_cert=self._backup_client_options["controller_client_cert"],
-                client_key=self._backup_client_options["controller_client_key"],
-                controller_credential=self.controller_credential,
-                node_credentials=self.credentials,
-                sequence_store=self.sequence_store,
-            )
-            self.backup_clients[node_id] = client
-        record = self.fleet.get(node_id)
-        if record.trust_state != NodeTrustState.TRUSTED:
-            raise PermissionError("remote backup source node is not trusted")
-        if record.health != NodeHealth.ONLINE:
-            raise PermissionError("remote backup source node is not online")
+        self._require_trusted_online_backup_node(node_id, "source")
+        client = self._backup_client_for(node_id)
         return client.fetch(node_id, backup_id, scope, destination)
+
+    def replicate_remote_backup(
+        self, source_node_id: str, destination_node_id: str,
+        backup_id: str, scope: str, destination_backup_id: Optional[str] = None,
+    ):
+        """Copy a verified encrypted backup between trusted nodes through the controller."""
+        if source_node_id == destination_node_id:
+            raise ValueError("source and destination nodes must be different")
+        self._require_trusted_online_backup_node(source_node_id, "source")
+        self._require_trusted_online_backup_node(destination_node_id, "destination")
+        destination_backup_id = destination_backup_id or backup_id
+        with tempfile.TemporaryDirectory(prefix="aegis-backup-replication-") as directory:
+            archive = Path(directory) / "backup.tar"
+            source_receipt = self.export_remote_backup(
+                source_node_id, backup_id, scope, str(archive)
+            )
+            if not source_receipt.encryption_key_id:
+                raise BackupTransferError(
+                    "remote-to-remote backup replication requires an encrypted source archive"
+                )
+            destination_client = self._backup_client_for(destination_node_id)
+            return destination_client.push(
+                destination_node_id,
+                destination_backup_id,
+                scope,
+                archive,
+                archive_sha256=source_receipt.archive_sha256,
+                size_bytes=source_receipt.size_bytes,
+                encryption_key_id=source_receipt.encryption_key_id,
+            )
 
     def distribute_artifact(
         self, node_id: str, artifact_id: str, archive_path: str,

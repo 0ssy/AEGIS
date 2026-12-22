@@ -249,8 +249,10 @@ The node-local persistent-storage foundation is now part of `main`:
   the controller. The controller verifies the node-signed metadata, scope,
   credential identity, byte count, and SHA-256 before importing the archive;
   encrypted backups retain their key ID and require the matching receiving
-  keyring for restore. Repeated imports with identical content are idempotent,
-  while conflicting content under the same backup ID is rejected.
+  keyring for restore. Controller-mediated replication now copies encrypted,
+  signed backups between two trusted online nodes. Repeated imports with
+  identical content are idempotent, while conflicting content under the same
+  backup ID is rejected.
 - Tests cover persistence across provider restart, generation-fenced attach and
   detach, container mount arguments, deployment node affinity, authenticated
   API and node-local CLI workflows, interrupted writes, corruption/path
@@ -271,9 +273,9 @@ The node-local persistent-storage foundation is now part of `main`:
 - Live-volume replication and automatic failover, application-consistent
   online snapshots, and policy-driven recovery-point retention. Remote volume,
   snapshot, and backup management uses the durable command outbox and signed
-  mTLS node-agent transport; backup archives can now be exported to the
-  controller and imported onto another node. This is an explicit backup/restore
-  path, not live volume replication.
+  mTLS node-agent transport; encrypted backup archives can be exported to the
+  controller and replicated onto another trusted node. This is an explicit
+  backup/restore path, not continuous live-volume replication.
 - Live Docker-daemon replacement and mount-recovery smoke tests on an operator
   node; CI uses a deterministic fake Docker runner.
 - Further fault injection for interrupted archive writes and concurrent
@@ -321,11 +323,12 @@ Docker-daemon acceptance remains a separate operator validation.
   seven focused backup/recovery tests. Remaining A–D release gates are tracked
   above: automated PKI renewal/reload and controller recovery, complete
   readiness-gated rollout coordination, live two-node Swarm validation and
-  managed ingress/policy, non-XFS/inode quotas, encrypted *volume contents* and encrypted snapshots,
-  remote mTLS volume management, and live Docker storage validation. PR #71
-  adds optional AES-256-GCM encryption for portable backups, authenticated
-  restore/import, and journaled backup-key rotation; it does not encrypt live
-  volume data or snapshot archives at rest. PR #70 adds an optional XFS
+  managed ingress/policy, non-XFS/inode quotas, actual LUKS host boot/unlock/
+  recovery acceptance, continuous live-volume replication and automatic
+  failover, application-consistent online snapshots, remote mTLS volume
+  management, and live Docker storage validation. PR #71 adds optional
+  AES-256-GCM encryption for portable backups and journaled backup-key
+  rotation; PR #74 extends archive encryption to snapshots. PR #70 adds an optional XFS
   project-quota backend and a live kernel enforcement script; CI validates the
   provider/backend contracts, while a real XFS host is still required for the
   kernel acceptance gate.
@@ -337,3 +340,6 @@ Docker-daemon acceptance remains a separate operator validation.
   and enforcement (627 tests). PR #76 adds authenticated certificate renewal
   without a second bootstrap token (632 tests). PR #77 adds the mTLS renewal
   HTTP transport and real client/server integration coverage (633 tests).
+  PR #80 adds authenticated encrypted backup replication between trusted
+  online nodes; exact-head CI passed 637 tests after incorporating the
+  certificate-renewal work merged on main.

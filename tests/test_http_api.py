@@ -261,6 +261,40 @@ class TestAegisHTTPAPI(unittest.TestCase):
         self.assertEqual(body["command"]["status"], "SUCCEEDED")
         self.assertEqual(body["command"]["detail"]["volume"]["volume_id"], "database")
 
+    def test_remote_backup_replication_api_dispatches_between_nodes(self):
+        calls = []
+        receipt = SimpleNamespace(
+            backup_id="replicated-backup",
+            scope="project-a",
+            archive_sha256="a" * 64,
+            size_bytes=4096,
+            encryption_key_id="backup-key",
+            duplicate=False,
+        )
+        def replicate(*args):
+            calls.append(args)
+            return receipt
+        self.api.remote_gateway = SimpleNamespace(
+            replicate_remote_backup=replicate
+        )
+        status, body = self.request(
+            "/v1/nodes/node-a/storage/backups/source-backup/replicate",
+            method="POST",
+            body={
+                "scope": "project-a",
+                "destination_node_id": "node-b",
+                "destination_backup_id": "replicated-backup",
+            },
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(calls, [(
+            "node-a", "node-b", "source-backup",
+            "project-a", "replicated-backup",
+        )])
+        self.assertEqual(body["destination_node_id"], "node-b")
+        self.assertEqual(body["backup_id"], "replicated-backup")
+        self.assertFalse(body["duplicate"])
+
     def test_remote_backup_import_streams_and_verifies_encrypted_archive(self):
         from types import SimpleNamespace
         from control_plane.storage import LocalFilesystemVolumeProvider
