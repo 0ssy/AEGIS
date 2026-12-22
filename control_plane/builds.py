@@ -195,9 +195,12 @@ class BuildRepository:
         limit: int = 10,
         max_attempts: int = 3,
         build_id: Optional[str] = None,
+        include_queued: bool = True,
     ) -> tuple[BuildRecord, ...]:
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValueError("worker_id is required")
+        if not isinstance(include_queued, bool):
+            raise ValueError("include_queued must be a boolean")
         if (
             not isinstance(lease_seconds, (int, float)) or isinstance(lease_seconds, bool)
             or not math.isfinite(lease_seconds) or not 0 < lease_seconds <= 86400
@@ -224,11 +227,18 @@ class BuildRepository:
                     exhausted_query += " AND build_id=?"
                     exhausted_args += (build_id,)
                 self._db.execute(exhausted_query, exhausted_args)
-                query = (
-                    "SELECT build_id FROM builds WHERE "
-                    "(status=? OR (status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND attempts<?))"
-                )
-                args = [BuildStatus.QUEUED.value, BuildStatus.RUNNING.value, timestamp, max_attempts]
+                if include_queued:
+                    query = (
+                        "SELECT build_id FROM builds WHERE "
+                        "(status=? OR (status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND attempts<?))"
+                    )
+                    args = [BuildStatus.QUEUED.value, BuildStatus.RUNNING.value, timestamp, max_attempts]
+                else:
+                    query = (
+                        "SELECT build_id FROM builds WHERE "
+                        "(status=? AND (lease_expires_at IS NULL OR lease_expires_at<=?) AND attempts<?)"
+                    )
+                    args = [BuildStatus.RUNNING.value, timestamp, max_attempts]
                 if build_id is not None:
                     query += " AND build_id=?"
                     args.append(build_id)
@@ -549,6 +559,45 @@ class BuildService:
                 break
             completed.append(self._execute(claims[0], worker_id))
         return tuple(completed)
+
+    def recover_expired(self, worker_id: str, *, limit: int = 4) -> tuple[BuildRecord, ...]:
+        """Recover only expired RUNNING builds; never race synchronous QUEUED builds."""
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        completed = []
+        for _ in range(limit):
+            claims = self.repository.claim_pending(
+                worker_id, now=self.clock(), lease_seconds=self.lease_seconds,
+                limit=1, max_attempts=self.max_attempts, include_queued=False,
+            )
+            if not claims:
+                break
+            completed.append(self._execute(claims[0], worker_id))
+        return tuple(completed)
+
+    def run_recovery_forever(
+        self, stop_event: threading.Event, *, worker_id: str,
+        interval_seconds: float = 5.0, limit: int = 4,
+        on_error: Optional[Callable[[Exception], None]] = None,
+    ) -> None:
+        """Supervise expired-build recovery without claiming new queued work."""
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id is required")
+        if (
+            not isinstance(interval_seconds, (int, float))
+            or isinstance(interval_seconds, bool)
+            or not math.isfinite(interval_seconds) or interval_seconds <= 0
+        ):
+            raise ValueError("interval_seconds must be finite and positive")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        while not stop_event.is_set():
+            try:
+                self.recover_expired(worker_id, limit=limit)
+            except Exception as exc:
+                if on_error is not None:
+                    on_error(exc)
+            stop_event.wait(interval_seconds)
 
     def _execute(self, record: BuildRecord, worker_id: str) -> BuildRecord:
         request = BuildRequest(
