@@ -107,7 +107,7 @@ class RemoteRuntimeProcessIntegrationTests(unittest.TestCase):
         self.ca_path.write_bytes(self.authority.certificate_pem)
 
         self.controller_cert, self.controller_key = self._identity_files(
-            "controller", "controller-a", "controller",
+            "controller", "controller-a", "controller", ip_addresses=("127.0.0.1",),
         )
         self.node_cert, self.node_key = self._identity_files(
             "node", "node-a", "node", ip_addresses=("127.0.0.1",),
