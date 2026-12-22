@@ -35,21 +35,6 @@ Construct the provider on the source node:
 from control_plane.zfs_replication import ZFSBlockReplicationProvider
 from control_plane.ipmi_fencing import IPMIStonithFencer
 
-zfs = ZFSBlockReplicationProvider(
-    source_node_id="node-a",
-    destination_node_id="node-b",
-    local_dataset_root="tank/aegis",
-    remote_dataset_root="tank/aegis-replica",
-    remote_host="node-b-oob.example.net",
-    remote_user="aegis",
-    identity_file="/etc/aegis/ssh/zfs-replication",
-    known_hosts_file="/etc/aegis/ssh/known_hosts",
-    destination_mountpoint=lambda policy: (
-        f"/var/lib/aegis/volumes/{policy.volume_id}"
-    ),
-    temporary_dir="/var/lib/aegis/zfs-streams",
-)
-
 fencer = IPMIStonithFencer(
     source_bmc_by_node={
         "node-a": {
@@ -59,6 +44,21 @@ fencer = IPMIStonithFencer(
         }
     },
     signing_key_file="/etc/aegis/secrets/fencing-proof-key",
+)
+
+zfs = ZFSBlockReplicationProvider(
+    source_node_id="node-a",
+    destination_node_id="node-b",
+    local_dataset_root="tank/aegis",
+    remote_dataset_root="tank/aegis-replica",
+    remote_host="node-b-oob.example.net",
+    remote_user="aegis",
+    identity_file="/etc/aegis/ssh/zfs-replication",
+    known_hosts_file="/etc/aegis/ssh/known_hosts",
+    # Resolve this from the destination node's actual volume provider.
+    destination_mountpoint=destination_volume_mountpoint,
+    temporary_dir="/var/lib/aegis/zfs-streams",
+    verify_fencing_proof=fencer.verify,
 )
 
 runtime.configure_volume_replication(
