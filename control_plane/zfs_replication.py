@@ -266,14 +266,22 @@ class ZFSBlockReplicationProvider:
     ) -> Mapping[str, Any]:
         remote_dataset = self._dataset(self.remote_dataset_root, policy)
         stream_path = Path(str(checkpoint.get("stream_path", "")))
+        owned_stream = (
+            stream_path.parent.resolve() == self.temporary_dir.resolve()
+            and stream_path.name.startswith("aegis-zfs-send-")
+            and stream_path.suffix == ".stream"
+        )
         try:
-            if stream_path.is_symlink() or not stream_path.is_file():
+            if not owned_stream or stream_path.is_symlink() or not stream_path.is_file():
                 raise VolumeReplicationError("ZFS send stream is missing or unsafe")
-            data_digest = hashlib.sha256(stream_path.read_bytes()).hexdigest()
-            if (
-                data_digest != checkpoint.get("sha256")
-                or stream_path.stat().st_size != checkpoint.get("size_bytes")
-            ):
+            digest_state = hashlib.sha256()
+            size = 0
+            with stream_path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest_state.update(chunk)
+                    size += len(chunk)
+            data_digest = digest_state.hexdigest()
+            if data_digest != checkpoint.get("sha256") or size != checkpoint.get("size_bytes"):
                 raise VolumeReplicationError("ZFS send stream digest or size changed before transfer")
             command = (
                 "zfs receive -u -o readonly=on -o mountpoint=none "
@@ -292,7 +300,8 @@ class ZFSBlockReplicationProvider:
                 ),
             }
         finally:
-            stream_path.unlink(missing_ok=True)
+            if owned_stream:
+                stream_path.unlink(missing_ok=True)
 
     def verify_checkpoint(
         self, policy: VolumeReplicationPolicy,
