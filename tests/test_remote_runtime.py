@@ -118,6 +118,68 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
         server.shutdown.assert_called_once()
         runtime.agent_service.run_forever.assert_called_once()
 
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_supervises_renewal_agent_and_reloads_all_node_tls_contexts(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        identity_dir = Path(self.temp.name) / "identity"
+        identity_dir.mkdir()
+        cert_path = identity_dir / "cert.pem"
+        key_path = identity_dir / "key.pem"
+        cert_path.write_bytes(b"initial certificate")
+        key_path.write_bytes(b"initial encrypted key")
+        config = dict(self.config)
+        config.update({
+            "node_client_cert": str(cert_path),
+            "node_client_key": str(key_path),
+            "node_server_cert": str(cert_path),
+            "node_server_key": str(key_path),
+        })
+        class FakeRenewalAgent:
+            def __init__(self):
+                self.node_id = "worker-1"
+                self.certificate_path = cert_path
+                self.private_key_path = key_path
+                self.on_identity_rotated = Mock()
+                self.started = threading.Event()
+            def run_forever(self, stop_event, on_error=None):
+                self.started.set()
+                stop_event.wait()
+        import threading
+        renewal_agent = FakeRenewalAgent()
+        runtime = RemoteNodeAgentRuntime(
+            **config,
+            workload_runtime=Mock(),
+            certificate_renewal_agent=renewal_agent,
+            node_tls_key_password=b"node-key-passphrase",
+        )
+        try:
+            new_cert = identity_dir / "new-cert.pem"
+            new_key = identity_dir / "new-key.pem"
+            new_cert.write_bytes(b"replacement certificate")
+            new_key.write_bytes(b"replacement encrypted key")
+            renewal_agent.on_identity_rotated(str(new_cert), str(new_key))
+            server_cls.return_value.reload_tls_identity.assert_called_once_with(
+                str(new_cert), str(new_key),
+                private_key_password=b"node-key-passphrase",
+            )
+            ack_cls.return_value.reload_identity.assert_called_once_with(
+                str(new_cert), str(new_key),
+                private_key_password=b"node-key-passphrase",
+            )
+            heartbeat_cls.return_value.reload_identity.assert_called_once_with(
+                str(new_cert), str(new_key),
+                private_key_password=b"node-key-passphrase",
+            )
+            runtime.start()
+            self.assertTrue(renewal_agent.started.wait(1))
+        finally:
+            runtime.close()
+
     def test_rejects_missing_identity_and_credentials(self):
         invalid = dict(self.config)
         invalid["controller_secret"] = b""
