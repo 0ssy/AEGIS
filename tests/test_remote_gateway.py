@@ -3,7 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from control_plane.backup_transfer import BackupExportReceipt, BackupImportReceipt
+from control_plane.backup_transfer import (
+    BackupExportReceipt, BackupImportReceipt, BackupTransferError,
+)
 from control_plane.fleet import NodeFleet
 from control_plane.node_store import NodeStateStore
 from control_plane.nodes import NodeCapabilities, NodeTrustState
@@ -126,6 +128,15 @@ class TestRemoteTransportGateway(unittest.TestCase):
         )
         self.assertEqual(result, destination_receipt)
         source_client.fetch.assert_called_once()
+        destination_client.push.assert_called_once()
+        source_client.fetch.side_effect = None
+        source_client.fetch.return_value = BackupExportReceipt(
+            "node-a", "backup-a", "project-a", "b" * 64, 17, None
+        )
+        with self.assertRaisesRegex(BackupTransferError, "requires an encrypted"):
+            gateway.replicate_remote_backup(
+                "node-a", "node-b", "backup-a", "project-a", "backup-b"
+            )
         destination_client.push.assert_called_once()
         gateway.close()
 
