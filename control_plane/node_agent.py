@@ -31,6 +31,9 @@ class _StorageCommandCompleted(Exception):
     def __init__(self, detail: str):
         self.detail = detail
 
+class _StorageScopeViolation(PermissionError):
+    pass
+
 class WorkloadRuntime(Protocol):
     def start(self, node_id: str, workload_id: str, generation: int, payload: Mapping[str, Any]) -> None: ...
     def stop(self, node_id: str, workload_id: str, generation: int) -> None: ...
@@ -1147,7 +1150,7 @@ class NodeAgent:
         if action == "restore_snapshot":
             source = provider.get_snapshot(payload["snapshot_id"])
             if source.scope != payload["scope"]:
-                raise PermissionError("snapshot restore scope does not match the requested scope")
+                raise _StorageScopeViolation("snapshot restore scope does not match the requested scope")
             record = provider.restore_snapshot(
                 payload["snapshot_id"], payload["new_volume_id"],
                 capacity_bytes=payload.get("capacity_bytes"),
@@ -1156,7 +1159,7 @@ class NodeAgent:
         if action == "backup":
             source = provider.get_snapshot(payload["snapshot_id"])
             if source.scope != payload["scope"]:
-                raise PermissionError("backup snapshot scope does not match the requested scope")
+                raise _StorageScopeViolation("backup snapshot scope does not match the requested scope")
             record = provider.create_backup(
                 payload["snapshot_id"], payload.get("backup_id")
             )
@@ -1173,12 +1176,12 @@ class NodeAgent:
         if action == "delete_snapshot":
             source = provider.get_snapshot(payload["snapshot_id"])
             if source.scope != payload["scope"]:
-                raise PermissionError("snapshot delete scope does not match the requested scope")
+                raise _StorageScopeViolation("snapshot delete scope does not match the requested scope")
             return {"deleted": bool(provider.delete_snapshot(payload["snapshot_id"]))}
         if action == "delete_backup":
             source = provider.get_backup(payload["backup_id"])
             if source.scope != payload["scope"]:
-                raise PermissionError("backup delete scope does not match the requested scope")
+                raise _StorageScopeViolation("backup delete scope does not match the requested scope")
             return {"deleted": bool(provider.delete_backup(payload["backup_id"]))}
         raise ValueError("storage action is not allow-listed")
 
@@ -1207,7 +1210,7 @@ class NodeAgent:
             if op == AgentOperation.MANAGE_STORAGE:
                 try:
                     result = self._manage_storage(payload)
-                except PermissionError:
+                except _StorageScopeViolation:
                     raise
                 except Exception as exc:
                     # Provider errors can contain host paths or subprocess
