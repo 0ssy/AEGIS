@@ -113,7 +113,7 @@ class DeploymentRequest:
             raise ValueError("config.working_directory must be an absolute normalized path")
         network_mode = config.get("network_mode", "isolated")
         if not isinstance(network_mode, str) or network_mode not in {"isolated", "project", "overlay"}:
-            raise ValueError("config.network_mode must be isolated or project")
+            raise ValueError("config.network_mode must be isolated, project, or overlay")
         ports = config.get("ports", [])
         if not isinstance(ports, (list, tuple)) or len(ports) > 32:
             raise ValueError("config.ports must be a list of at most 32 port mappings")
@@ -128,7 +128,7 @@ class DeploymentRequest:
             host_port = item["host_port"]
             protocol = item.get("protocol", "tcp")
             host_ip = item.get("host_ip", "127.0.0.1")
-            if host_ip not in {"127.0.0.1", "0.0.0.0"}:
+            if not isinstance(host_ip, str) or host_ip not in {"127.0.0.1", "0.0.0.0"}:
                 raise ValueError("config.ports host_ip must be 127.0.0.1 or 0.0.0.0")
             for field_name, value in (
                 ("container_port", container_port), ("host_port", host_port)
