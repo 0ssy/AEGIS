@@ -130,6 +130,7 @@ Run PowerShell as the task account (elevated if required) from the repository ro
   -BackupDirectory "D:\AEGIS-Backups\pki" `
   -CaPassphraseFile "C:\ProgramData\AEGIS\secrets\ca.pass" `
   -BackupPassphraseFile "C:\ProgramData\AEGIS\secrets\backup.pass"
+  -EnrollmentDatabasePath "C:\ProgramData\AEGIS\enrollment.sqlite"
 ```
 
 The script registers a daily task, ignores overlapping instances, and restricts the secret-file and backup-directory ACLs to the task identity and SYSTEM. Keep the SSH private key and `known_hosts` under similarly restricted ACLs if SFTP is enabled. The task runs as the current account using S4U; it uses key-based SSH authentication rather than an interactive password prompt.
