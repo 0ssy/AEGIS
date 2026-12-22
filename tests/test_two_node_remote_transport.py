@@ -7,6 +7,7 @@ import unittest
 
 from cryptography.hazmat.primitives import serialization
 
+from control_plane.artifact_transfer import NodeArtifactReceiver
 from control_plane.agent_commands import (
     AgentCommand,
     AgentCommandInbox,
@@ -28,6 +29,15 @@ from control_plane.secure_transport import (
     ReplayGuard,
 )
 from control_plane.state_store import SQLiteStateRepository
+
+
+class FakeArtifactRuntime:
+    def __init__(self):
+        self.imported = []
+
+    def load_artifact(self, archive_path, expected_image_id, *, max_archive_bytes):
+        self.imported.append((archive_path, expected_image_id, max_archive_bytes))
+        return expected_image_id
 
 
 class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
@@ -57,6 +67,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
         self.node_threads = []
         self.node_inboxes = {}
         self.node_fences = {}
+        self.artifact_runtimes = {}
         endpoints = []
 
         for node_id, cpu_cores, memory_mb in (
@@ -104,6 +115,15 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
                 replay_guard=ReplayGuard(),
                 clock=lambda: self.now,
             )
+            artifact_runtime = FakeArtifactRuntime()
+            artifact_receiver = NodeArtifactReceiver(
+                local_node_id=node_id,
+                credentials=self.credentials,
+                replay_guard=ReplayGuard(),
+                runtime=artifact_runtime,
+                storage_dir=str(self.root / f"{node_id}-artifacts"),
+                clock=lambda: self.now,
+            )
             server = NodeCommandHTTPServer(
                 receiver,
                 host="127.0.0.1",
@@ -112,6 +132,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
                 server_key=str(key_path),
                 client_ca=str(self.ca_path),
                 peer_identity_verifier=self.authority.verify_peer_identity,
+                artifact_receiver=artifact_receiver,
             )
             thread = threading.Thread(
                 target=server.serve_forever,
@@ -131,6 +152,7 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
             self.node_threads.append(thread)
             self.node_inboxes[node_id] = inbox
             self.node_fences[node_id] = fence
+            self.artifact_runtimes[node_id] = artifact_runtime
 
         self.repository = SQLiteStateRepository(str(self.root / "state.sqlite"))
         self.gateway = RemoteTransportGateway(
@@ -229,6 +251,22 @@ class TestTwoNodeRemoteTransportIntegration(unittest.TestCase):
         self.assertEqual(len(self.node_inboxes["node-b"].pending()), 1)
         with self.assertRaises(KeyError):
             self.gateway.inbox_for_node("node-unknown")
+
+    def test_gateway_distributes_signed_oci_artifacts_to_both_nodes(self):
+        artifact_id = "sha256:" + "b" * 64
+        archive = self.root / "image.tar"
+        archive.write_bytes(b"small deterministic OCI archive fixture")
+        for node_id in ("node-a", "node-b"):
+            receipt = self.gateway.distribute_artifact(
+                node_id, artifact_id, str(archive)
+            )
+            self.assertTrue(receipt.imported)
+            self.assertEqual(receipt.node_id, node_id)
+            self.assertEqual(receipt.artifact_id, artifact_id)
+            self.assertEqual(len(self.artifact_runtimes[node_id].imported), 1)
+            self.assertEqual(
+                self.artifact_runtimes[node_id].imported[0][1], artifact_id
+            )
 
     def test_gateway_rejects_untrusted_remote_node_before_routing(self):
         self.fleet.revoke("node-b")
