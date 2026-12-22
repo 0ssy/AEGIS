@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 import re
+import hashlib
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -285,9 +286,23 @@ class DeploymentService:
                         or archive.get("artifact_id") != build.artifact_id
                         or archive.get("archive_path") != archive_path
                         or not isinstance(archive.get("size_bytes"), int)
+                        or isinstance(archive.get("size_bytes"), bool)
                         or archive["size_bytes"] < 1
+                        or not isinstance(archive.get("archive_sha256"), str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", archive["archive_sha256"])
                     ):
                         raise DeploymentError("artifact exporter returned an invalid archive record")
+                    archive_file = Path(archive_path)
+                    if archive_file.is_symlink() or not archive_file.is_file():
+                        raise DeploymentError("artifact exporter did not create a regular archive")
+                    if archive_file.stat().st_size != archive["size_bytes"]:
+                        raise DeploymentError("artifact archive size does not match exporter metadata")
+                    archive_digest = hashlib.sha256()
+                    with archive_file.open("rb") as handle:
+                        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                            archive_digest.update(chunk)
+                    if archive_digest.hexdigest() != archive["archive_sha256"]:
+                        raise DeploymentError("artifact archive checksum does not match exporter metadata")
                     receipt = self.artifact_distributor(
                         request.node_id, build.artifact_id, archive_path,
                     )
