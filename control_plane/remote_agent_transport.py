@@ -1044,9 +1044,13 @@ class NodeCommandHTTPServer:
         max_body_bytes: int = 1024 * 1024,
         artifact_receiver: Any = None,
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
+        artifact_timeout_seconds: float = 60.0,
     ):
-        if max_body_bytes < 1 or max_artifact_bytes < 1:
-            raise ValueError("HTTP body limits must be positive")
+        if (
+            max_body_bytes < 1 or max_artifact_bytes < 1
+            or artifact_timeout_seconds <= 0
+        ):
+            raise ValueError("HTTP body limits and artifact timeout must be positive")
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.verify_mode = ssl.CERT_REQUIRED
@@ -1054,6 +1058,7 @@ class NodeCommandHTTPServer:
         context.load_verify_locations(cafile=client_ca)
         self.max_body_bytes = max_body_bytes
         self.max_artifact_bytes = max_artifact_bytes
+        self.artifact_timeout_seconds = float(artifact_timeout_seconds)
         self.receiver = receiver
         self.artifact_receiver = artifact_receiver
 
@@ -1135,6 +1140,7 @@ class NodeCommandHTTPServer:
 
 
     def _handle_artifact(self, handler: BaseHTTPRequestHandler) -> None:
+        handler.connection.settimeout(self.artifact_timeout_seconds)
         if self.artifact_receiver is None:
             handler.send_error(404)
             return
