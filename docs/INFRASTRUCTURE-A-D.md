@@ -94,7 +94,7 @@ developer workflows are deliberately outside this effort.
 
 - Node-side renewal scheduling, encrypted key generation, atomic credential
   installation, retry/backoff, runtime supervision, and live node command-
-  listener TLS identity reload are implemented (PRs #79 and #81). The renewal
+  listener TLS identity reload are implemented (PRs #79 and #82). The renewal
   agent is started and stopped with `RemoteNodeAgentRuntime`; outbound mTLS
   clients use the same generation paths. Coordinated CRL/context reload across
   all controller listeners and multi-node renewal/restart acceptance remain
@@ -346,6 +346,6 @@ Docker-daemon acceptance remains a separate operator validation.
   PR #80 adds authenticated encrypted backup replication between trusted
   online nodes; exact-head CI passed 637 tests. PR #79 adds the expiry-aware
   node renewal agent and atomic encrypted identity generations; exact-head CI
-  passed 637 tests. PR #81 integrates supervised renewal into the remote node
+  passed 637 tests. PR #82 integrates supervised renewal into the remote node
   runtime and live TLS context reload for subsequent inbound connections; its
   exact-head CI is the acceptance gate for this integration.
