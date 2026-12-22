@@ -40,7 +40,7 @@ cannot enforce the requested quota, container creation fails. AEGIS does not
 silently ignore the request or claim an unenforced quota.
 
 Docker's actual storage filesystem is discovered from the daemon's cached
-\`DockerRootDir\`; AEGIS does not assume its state directory shares that mount.
+`DockerRootDir`; AEGIS does not assume its state directory shares that mount.
 If the Docker storage root cannot be discovered or measured, available disk is
 reported as zero and new placements fail closed.
 
