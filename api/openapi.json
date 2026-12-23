@@ -731,6 +731,126 @@
           }
         }
       }
+    },
+    "/v1/iam/roles": {
+      "get": {
+        "summary": "List scoped role bindings",
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Role bindings"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      },
+      "post": {
+        "summary": "Grant a scoped role to a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "role",
+                  "scope"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "developer",
+                      "operator",
+                      "security_admin",
+                      "organization_admin"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Role binding created"
+          },
+          "400": {
+            "description": "Invalid role binding"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      }
+    },
+    "/v1/iam/roles/revoke": {
+      "post": {
+        "summary": "Revoke a scoped role from a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "role",
+                  "scope"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Role binding revoked"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          },
+          "404": {
+            "description": "Role binding not found"
+          }
+        }
+      }
     }
   }
 }
