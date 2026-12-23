@@ -423,20 +423,33 @@ class DeveloperPlatformStore:
 
     def list_deployments(
         self, project_id: str, environment_id: str, service_id: str,
-        *, limit: int = 50,
+        *, limit: int = 50, after_id: Optional[int] = None,
     ) -> tuple[dict[str, Any], ...]:
         project_id = _identifier(project_id, "project_id")
         environment_id = _identifier(environment_id, "environment_id")
         service_id = _identifier(service_id, "service_id")
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
             raise ValueError("limit must be between 1 and 200")
+        if after_id is not None and (
+            not isinstance(after_id, int) or isinstance(after_id, bool) or after_id < 0
+        ):
+            raise ValueError("after_id must be a non-negative integer")
         with self._lock:
-            rows = self._db.execute(
-                """SELECT * FROM developer_deployments
-                   WHERE project_id=? AND environment_id=? AND service_id=?
-                   ORDER BY deployment_id DESC LIMIT ?""",
-                (project_id, environment_id, service_id, limit),
-            ).fetchall()
+            if after_id is None:
+                rows = self._db.execute(
+                    """SELECT * FROM developer_deployments
+                       WHERE project_id=? AND environment_id=? AND service_id=?
+                       ORDER BY deployment_id DESC LIMIT ?""",
+                    (project_id, environment_id, service_id, limit),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    """SELECT * FROM developer_deployments
+                       WHERE project_id=? AND environment_id=? AND service_id=?
+                         AND deployment_id>?
+                       ORDER BY deployment_id ASC LIMIT ?""",
+                    (project_id, environment_id, service_id, after_id, limit),
+                ).fetchall()
         return tuple(dict(row) for row in rows)
 
     def close(self) -> None:
