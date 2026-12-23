@@ -237,7 +237,12 @@ class OIDCVerifier:
             raise OIDCError("OIDC token issuer does not match configured issuer")
         aud = claims.get("aud")
         audiences = [aud] if isinstance(aud, str) else aud
-        if not isinstance(audiences, list) or self.audience not in audiences:
+        if (
+            not isinstance(audiences, list)
+            or not audiences
+            or any(not isinstance(item, str) or not item for item in audiences)
+            or self.audience not in audiences
+        ):
             raise OIDCError("OIDC token audience does not include this API")
         if len(audiences) > 1 and claims.get("azp") != self.audience:
             raise OIDCError("OIDC token authorized party does not match this API")
