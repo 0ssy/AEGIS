@@ -1,4 +1,5 @@
 import json
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import threading
@@ -23,6 +24,14 @@ class FakeDeploymentService:
     def deploy(self, request):
         self.requests.append(request)
         return {"status": "DISPATCHED", "workload_id": request.workload_id}
+
+
+class FakeGitSourceProvider:
+    @contextmanager
+    def prepare(self, repository, revision):
+        self.repository = repository
+        self.revision = revision
+        yield "/tmp/aegis-pinned-source"
 
 
 class TestDeveloperPlatformStore(unittest.TestCase):
@@ -208,6 +217,36 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(history["deployments"]), 1)
         self.assertEqual(history["deployments"][0]["service_revision"], 1)
+
+    def test_git_source_service_deploy_uses_pinned_checkout_context(self):
+        self.api.developer_source_provider = FakeGitSourceProvider()
+        self.store.create_project("gitapp", "Git application")
+        self.store.create_environment("gitapp", "dev", "Development")
+        revision = "b" * 40
+        self.store.put_service("gitapp", "dev", "web", {
+            "context_path": "/unused/fallback",
+            "source": {"type": "git", "repository": "/srv/repos/gitapp", "revision": revision},
+            "workload_id": "web", "node_id": "node-a", "generation": 1, "config": {},
+        })
+        status, body = self.request(
+            "/v1/projects/gitapp/environments/dev/services/web/deploy",
+            method="POST", body={},
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(self.deployment.requests[-1].build.context_path, "/tmp/aegis-pinned-source")
+        history = self.store.list_deployments("gitapp", "dev", "web")
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["status"], "UNKNOWN")
+
+    def test_dashboard_is_static_and_openapi_is_authenticated(self):
+        with urlopen(self.base + "/dashboard", timeout=3) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn(b"AEGIS / Developer Console", response.read())
+        status, body = self.request("/openapi.json", token=None)
+        self.assertEqual(status, 401)
+        status, body = self.request("/openapi.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["openapi"], "3.1.0")
 
     def test_project_catalogue_requires_authentication(self):
         status, body = self.request("/v1/projects", token=None)
