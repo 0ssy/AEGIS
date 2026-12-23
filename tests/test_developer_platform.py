@@ -242,6 +242,14 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         manifest = json.loads(history[0]["manifest_json"])
         self.assertEqual(manifest["source"]["revision"], revision)
         self.assertEqual(manifest["builder_policy"]["network"], "none")
+        request = Request(
+            self.base + "/v1/projects/sample/environments/staging/services/web/events?after_id=0&timeout=1",
+            headers={"Authorization": "Bearer " + TOKEN},
+        )
+        with urlopen(request, timeout=3) as response:
+            stream = response.read().decode("utf-8")
+        self.assertIn("event: deployment", stream)
+        self.assertIn('"build_id"', stream)
 
     def test_dashboard_is_static_and_openapi_is_authenticated(self):
         with urlopen(self.base + "/dashboard", timeout=3) as response:
