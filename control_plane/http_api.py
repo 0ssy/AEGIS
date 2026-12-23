@@ -485,11 +485,19 @@ class AegisHTTPAPI:
                         if method == "GET":
                             query = parse_qs(urlsplit(self.path).query)
                             subject = query.get("subject", [None])[0]
-                        else:
-                            payload = self._body()
-                            if set(payload) != {"subject"}:
-                                raise APIError(400, "assessment request requires subject")
-                            subject = payload["subject"]
+                            if not isinstance(subject, str) or not subject.strip():
+                                raise APIError(400, "subject is required")
+                            try:
+                                limit = int(query.get("limit", ["100"])[0])
+                                assessments = api.operational_evidence_store.list_assessments(subject, limit)
+                            except ValueError as exc:
+                                raise APIError(400, str(exc)) from exc
+                            self._send(200, {"assessments": assessments})
+                            return
+                        payload = self._body()
+                        if set(payload) != {"subject"}:
+                            raise APIError(400, "assessment request requires subject")
+                        subject = payload["subject"]
                         if not isinstance(subject, str) or not subject.strip():
                             raise APIError(400, "subject is required")
                         try:
