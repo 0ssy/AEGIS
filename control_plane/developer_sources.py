@@ -97,4 +97,8 @@ class GitSourceProvider:
                 self._run(["-C", str(repository), "worktree", "remove", "--force", str(checkout)])
             except GitSourceError:
                 pass
+            try:
+                self._run(["-C", str(repository), "worktree", "prune"])
+            except GitSourceError:
+                pass
             shutil.rmtree(workspace, ignore_errors=True)
