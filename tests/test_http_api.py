@@ -584,6 +584,8 @@ class TestAegisHTTPAPI(unittest.TestCase):
 
         class FakeOIDCVerifier:
             def verify(self, token):
+                if token == "malformed-oidc-result":
+                    return None
                 if token != "valid-oidc-token":
                     raise OIDCError("invalid token")
                 return {"principal_id": "oidc:subject-123"}
@@ -608,6 +610,10 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertEqual(denied["resource"], "project/project-b/api")
             status, _ = self.request(
                 "/v1/scopes/project-a", token="invalid-oidc-token"
+            )
+            self.assertEqual(status, 401)
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="malformed-oidc-result"
             )
             self.assertEqual(status, 401)
 
