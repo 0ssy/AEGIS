@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import contextmanager
-import hashlib, hmac, json, sqlite3, threading, time, uuid
+import hashlib, hmac, json, sqlite3, threading, time, uuid, secrets
 
 class AuthorizationError(RuntimeError): pass
 class AuditIntegrityError(AuthorizationError): pass
@@ -32,6 +32,7 @@ class AuthorizationStore:
    db.executescript("""
    CREATE TABLE IF NOT EXISTS role_bindings(principal_id TEXT NOT NULL,role TEXT NOT NULL,scope TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(principal_id,role,scope));
    CREATE TABLE IF NOT EXISTS audit_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,occurred_at REAL NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,resource TEXT NOT NULL,outcome TEXT NOT NULL,details_json TEXT NOT NULL,previous_hash TEXT NOT NULL,event_hash TEXT NOT NULL UNIQUE);
+   CREATE TABLE IF NOT EXISTS api_tokens(token_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,token_sha256 TEXT NOT NULL UNIQUE,label TEXT NOT NULL,created_at REAL NOT NULL,expires_at REAL,revoked_at REAL);
    CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END;
    CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END;
    """)
@@ -87,6 +88,48 @@ class AuthorizationStore:
   result=self.authorize(principal_id,permission,resource)
   if not result.allowed: raise AuthorizationError(f"principal {principal_id!r} is not authorized for {permission!r} on {resource!r}")
   return result
+ def register_token(self,actor,principal_id,token,label="local bootstrap"):
+  if not all(isinstance(v,str) and v.strip() for v in (actor,principal_id,token,label)): raise ValueError("actor, principal, token, and label are required")
+  if len(token)<32: raise ValueError("API token must contain at least 32 characters")
+  token_id=str(uuid.uuid4()); digest=hashlib.sha256(token.encode("utf-8")).hexdigest(); now=time.time()
+  with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
+   db.execute("INSERT INTO api_tokens VALUES(?,?,?,?,?,?,NULL)",(token_id,principal_id,digest,label,now,None))
+   self._append(db,actor,"iam.token.register",principal_id,"SUCCESS",{"token_id":token_id,"label":label})
+  return token_id
+ def issue_token(self,actor,principal_id,label="API token",expires_in_seconds=None):
+  if expires_in_seconds is not None and (not isinstance(expires_in_seconds,int) or isinstance(expires_in_seconds,bool) or not 60<=expires_in_seconds<=31536000):
+   raise ValueError("expires_in_seconds must be between 60 and 31536000")
+  token=secrets.token_urlsafe(32)
+  token_id=str(uuid.uuid4()); digest=hashlib.sha256(token.encode("utf-8")).hexdigest(); now=time.time()
+  expires_at=now+expires_in_seconds if expires_in_seconds is not None else None
+  if not all(isinstance(v,str) and v.strip() for v in (actor,principal_id,label)): raise ValueError("actor, principal, and label are required")
+  with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
+   db.execute("INSERT INTO api_tokens VALUES(?,?,?,?,?,?,NULL)",(token_id,principal_id,digest,label,now,expires_at))
+   self._append(db,actor,"iam.token.issue",principal_id,"SUCCESS",{"token_id":token_id,"label":label,"expires_at":expires_at})
+  return {"token_id":token_id,"principal_id":principal_id,"token":token,"label":label,"created_at":now,"expires_at":expires_at}
+ def authenticate_token(self,token):
+  if not isinstance(token,str) or not token: return None
+  digest=hashlib.sha256(token.encode("utf-8")).hexdigest(); now=time.time()
+  with self._connect() as db:
+   row=db.execute("SELECT principal_id FROM api_tokens WHERE token_sha256=? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?)",(digest,now)).fetchone()
+  return row["principal_id"] if row else None
+ def revoke_token(self,actor,token_id):
+  if not all(isinstance(v,str) and v.strip() for v in (actor,token_id)): raise ValueError("actor and token_id are required")
+  with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
+   cur=db.execute("UPDATE api_tokens SET revoked_at=? WHERE token_id=? AND revoked_at IS NULL",(time.time(),token_id))
+   self._append(db,actor,"iam.token.revoke",token_id,"SUCCESS" if cur.rowcount else "NOT_FOUND",{})
+   return cur.rowcount==1
+ def list_tokens(self,principal_id=None):
+  if principal_id is not None and (not isinstance(principal_id,str) or not principal_id.strip()): raise ValueError("principal_id must be non-empty")
+  with self._connect() as db:
+   if principal_id is None:
+    rows=db.execute("SELECT token_id,principal_id,label,created_at,expires_at,revoked_at FROM api_tokens ORDER BY created_at DESC").fetchall()
+   else:
+    rows=db.execute("SELECT token_id,principal_id,label,created_at,expires_at,revoked_at FROM api_tokens WHERE principal_id=? ORDER BY created_at DESC",(principal_id,)).fetchall()
+  return [{"token_id":r["token_id"],"principal_id":r["principal_id"],"label":r["label"],"created_at":r["created_at"],"expires_at":r["expires_at"],"revoked_at":r["revoked_at"]} for r in rows]
  def list_bindings(self,principal_id=None,scope=None):
   clauses=[]; values=[]
   if principal_id is not None:
