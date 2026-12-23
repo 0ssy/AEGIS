@@ -17,7 +17,7 @@ def _windows_user_sid() -> str:
     stdout, stderr = process.communicate()
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, [str(whoami)], output=stdout, stderr=stderr)
-    match = re.search(r"\\b(S-1-\\d+(?:-\\d+)+)\\b", stdout)
+    match = re.search(r"\b(S-1-\d+(?:-\d+)+)\b", stdout)
     if match is None:
         raise OSError("could not determine the current Windows user SID")
     return match.group(1)
