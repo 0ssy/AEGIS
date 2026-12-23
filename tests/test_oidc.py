@@ -206,6 +206,10 @@ class OIDCVerifierTests(unittest.TestCase):
         class FakeResponse:
             status = 200
             headers = FakeHeaders()
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
             def geturl(self):
                 return "https://attacker.example/jwks"
             def read(self, _limit):
