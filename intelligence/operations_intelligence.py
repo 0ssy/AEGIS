@@ -51,6 +51,12 @@ class OperationalEvidenceStore:
    if digest!=row["payload_sha256"]: raise IntelligenceError("evidence integrity check failed")
    result.append({"evidence_id":row["evidence_id"],"subject":row["subject"],"evidence_type":row["evidence_type"],"observed_at":row["observed_at"],"payload":payload,"payload_sha256":digest})
   return result
+ def list_assessments(self,subject,limit=100):
+  if not isinstance(subject,str) or not subject.strip(): raise ValueError("subject is required")
+  if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=1000: raise ValueError("limit must be between 1 and 1000")
+  with self._connect() as db:
+   rows=db.execute("SELECT assessment_json FROM operational_assessments WHERE subject=? ORDER BY created_at DESC,assessment_id DESC LIMIT ?",(subject,limit)).fetchall()
+  return [json.loads(row["assessment_json"]) for row in rows]
  def assess(self,subject):
   evidence=self.list_for_subject(subject)
   if not evidence: raise IntelligenceError("cannot assess a subject without evidence")
