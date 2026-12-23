@@ -431,6 +431,43 @@
           }
         }
       }
+    },
+    "/v1/artifacts": {
+      "get": {
+        "summary": "List locally registered immutable OCI artifacts",
+        "responses": {
+          "200": {
+            "description": "Artifact metadata; filesystem paths are not disclosed"
+          },
+          "503": {
+            "description": "Artifact registry unavailable"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{artifact_id}": {
+      "parameters": [
+        {
+          "name": "artifact_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Inspect and checksum-verify a registered OCI artifact",
+        "responses": {
+          "200": {
+            "description": "Verified artifact metadata"
+          },
+          "404": {
+            "description": "Artifact not found"
+          }
+        }
+      }
     }
   }
 }
