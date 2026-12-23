@@ -13,6 +13,7 @@ from control_plane.certificate_renewal_agent import (
 from control_plane.fleet import NodeFleet
 from control_plane.nodes import NodeCapabilities
 from control_plane.node_store import NodeStateStore
+from tests.windows_permissions import assert_private_path
 from control_plane.pki import (
     NodeCertificateAuthority,
     NodeEnrollmentService,
@@ -136,14 +137,8 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             ("127.0.0.1",),
         )
         self.assertFalse(self.authority.verify_identity(old_cert, "node", "worker-a"))
-        self.assertEqual(
-            (self._current_generation() / "cert.pem").stat().st_mode & 0o777,
-            0o600,
-        )
-        self.assertEqual(
-            (self._current_generation() / "key.pem").stat().st_mode & 0o777,
-            0o600,
-        )
+        assert_private_path(self, self._current_generation() / "cert.pem")
+        assert_private_path(self, self._current_generation() / "key.pem")
 
     def test_invalid_replacement_leaves_current_generation_unchanged(self):
         old_link = self._current_marker()
