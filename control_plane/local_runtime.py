@@ -19,7 +19,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
 from .authorization import AuthorizationStore
-from .providers import ProviderCatalog
+from .providers import ProviderCatalog, LocalNodeProvider, run_provider_conformance
 from intelligence.operations_intelligence import OperationalEvidenceStore
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
 from .contracts import Ownership
@@ -314,6 +314,9 @@ class LocalControlPlaneRuntime:
             host="127.0.0.1",
             port=api_port,
         )
+        self.local_provider_adapter = LocalNodeProvider(self)
+        self.provider_catalog.register(self.local_provider_adapter.descriptor)
+        self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
         self.image_garbage_collector = None
         if all(callable(getattr(self.workload_runtime, name, None)) for name in (
             "list_managed_images", "list_container_image_ids", "remove_managed_image_tag"
