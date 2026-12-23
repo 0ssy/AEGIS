@@ -606,6 +606,13 @@ class LocalControlPlaneRuntime:
 
     def _record_node_heartbeat_evidence(self, heartbeat: NodeHeartbeat, *, source: str) -> None:
         node_id = heartbeat.node_id
+        try:
+            heartbeat_time = datetime.fromisoformat(heartbeat.sent_at)
+        except (TypeError, ValueError) as exc:
+            raise PermissionError("heartbeat timestamp is invalid") from exc
+        if heartbeat_time.tzinfo is None:
+            raise PermissionError("heartbeat timestamp must include a timezone")
+        observed_at = heartbeat_time.timestamp()
         grouped = {state.scope: state.resources for state in heartbeat.actual_states}
         scopes = set(self.repository.list_scopes()) | set(grouped)
         for scope in sorted(scopes):
@@ -632,6 +639,7 @@ class LocalControlPlaneRuntime:
                     "workload_statuses": statuses,
                     "source": source,
                 },
+                observed_at=observed_at,
             )
             self.operational_evidence_store.record(
                 "project/" + scope,
@@ -643,6 +651,7 @@ class LocalControlPlaneRuntime:
                     "workload_count": len(resources),
                     "source": source,
                 },
+                observed_at=observed_at,
             )
         health = getattr(heartbeat, "health", {})
         sli_metrics = health.get("sli") if isinstance(health, Mapping) else None
@@ -660,6 +669,7 @@ class LocalControlPlaneRuntime:
                             "observed_at": heartbeat.sent_at,
                             "source": source,
                         },
+                        observed_at=observed_at,
                     )
         usage = health.get("resource_usage") if isinstance(health, Mapping) else None
         if isinstance(usage, Mapping):
@@ -703,6 +713,9 @@ class LocalControlPlaneRuntime:
                         "medium_load_per_cpu": 1.0,
                     },
                 },
+                observed_at=datetime.fromisoformat(
+                    usage.get("observed_at", heartbeat.sent_at)
+                ).timestamp(),
             )
 
     def _cleanup_stale_secret_env_files(self) -> None:
