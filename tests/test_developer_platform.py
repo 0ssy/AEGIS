@@ -202,6 +202,12 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         request = self.deployment.requests[0]
         self.assertEqual(request.build.scope, "sample--staging")
         self.assertEqual(request.workload_id, "web")
+        status, history = self.request(
+            "/v1/projects/sample/environments/staging/services/web/deployments"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(history["deployments"]), 1)
+        self.assertEqual(history["deployments"][0]["service_revision"], 1)
 
     def test_project_catalogue_requires_authentication(self):
         status, body = self.request("/v1/projects", token=None)
