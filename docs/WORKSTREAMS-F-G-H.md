@@ -75,8 +75,10 @@ operational acceptance, and documentation evidence all pass.
   storage/network health, and provider usage through versioned adapters.
 - Causal correlation across infrastructure resources, including telemetry
   from real remote nodes and external providers.
-- Capacity forecasting, deployment-risk scoring, SLO/error-budget evaluation,
-  anomaly feedback and model evaluation.
+- Capacity forecasting, deployment-risk scoring, anomaly feedback and model
+  evaluation. Request-based SLO/error-budget evaluation is now implemented
+  from integrity-checked SLI evidence; instrumentation coverage and live service
+  telemetry acceptance remain required.
 - Policy-authorized remediation plans, independent approval, bounded execution,
   post-action verification, rollback, and operational memory.
 - Data-quality, drift, false-positive, adversarial-input, and outage acceptance.
@@ -204,3 +206,9 @@ until every listed release gate is evidenced and reviewed.
   require a double-submit CSRF token bound to the server-side session. Access
   tokens are never placed in URLs or browser storage. Exact-head CI and live
   reverse-proxy/identity-provider acceptance remain pending.
+
+- 2026-12-23: Added request-based SLO evaluation over integrity-checked `sli`
+  evidence. The evaluator validates counters and time windows, computes
+  availability and error-budget consumption, reports MET/BREACHED/NO_DATA, and
+  remains ADVISORY_ONLY. Added authenticated API and CLI entry points plus
+  regression tests for targets, windows, malformed counters and budget burn.

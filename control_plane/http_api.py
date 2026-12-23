@@ -431,6 +431,7 @@ class AegisHTTPAPI:
                     elif scope is None and method in {"POST", "PUT"} and (
                         path in {"/v1/deployments", "/v1/intelligence/evidence",
                                  "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
+                                 "/v1/intelligence/slo/evaluate",
                                  "/v1/intelligence/dependencies/impact", "/v1/secrets"}
                         or path.startswith("/v1/nodes/")
                         or path.startswith("/v1/ingress/")
@@ -775,6 +776,19 @@ class AegisHTTPAPI:
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
                         self._send(200, {"impact": impact})
+                        return
+                    if path == "/v1/intelligence/slo/evaluate" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"subject", "target", "window_seconds"}:
+                            raise APIError(400, "SLO evaluation requires subject, target, and window_seconds")
+                        try:
+                            result = api.operational_evidence_store.evaluate_slo(
+                                payload["subject"], payload["target"], payload["window_seconds"])
+                        except (TypeError, ValueError, IntelligenceError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"evaluation": result})
                         return
                     if path == "/v1/intelligence/evidence" and method == "POST":
                         if api.operational_evidence_store is None:

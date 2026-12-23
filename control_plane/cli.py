@@ -277,6 +277,11 @@ class AegisAPIClient:
             query["state"] = state
         return self.request("GET", "/v1/providers/operations?" + urlencode(query))
 
+    def evaluate_slo(self, subject, target, window_seconds):
+        return self.request("POST", "/v1/intelligence/slo/evaluate", {
+            "subject": subject, "target": target, "window_seconds": window_seconds,
+        })
+
     def record_evidence(self, subject, evidence_type, payload):
         return self.request("POST", "/v1/intelligence/evidence", {
             "subject": subject, "evidence_type": evidence_type, "payload": payload,
@@ -438,6 +443,10 @@ def build_parser() -> argparse.ArgumentParser:
     provider_ops = sub.add_parser("provider-operations", help="List durable provider lifecycle operations")
     provider_ops.add_argument("--limit", type=int, default=100)
     provider_ops.add_argument("--state", choices=("RUNNING", "SUCCEEDED", "FAILED"))
+    slo = sub.add_parser("slo-evaluate", help="Evaluate request-based SLO evidence over a time window")
+    slo.add_argument("subject")
+    slo.add_argument("target", type=float)
+    slo.add_argument("window_seconds", type=int)
     evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
     evidence.add_argument("subject")
     evidence.add_argument("evidence_type")
@@ -550,6 +559,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.provider_operation(args.provider_id, operation)
         elif args.command == "provider-operations":
             status, result = client.provider_operations(args.limit, args.state)
+        elif args.command == "slo-evaluate":
+            status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds)
         elif args.command == "evidence-add":
             try:
                 payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))

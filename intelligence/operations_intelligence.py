@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from contextlib import contextmanager
-import hashlib,json,sqlite3,time,uuid
+import hashlib,json,sqlite3,time,uuid,math
 
 class IntelligenceError(RuntimeError): pass
 
@@ -129,6 +129,48 @@ class OperationalEvidenceStore:
     queue.append((dependent,next_path,next_evidence))
   impacted.sort(key=lambda item:(len(item["dependency_path"]),item["service"]))
   return {"subject":subject,"failed_nodes":sorted(set(failed_nodes)),"impacted_services":impacted,"authority":"ADVISORY_ONLY"}
+
+ def evaluate_slo(self,subject,target,window_seconds,now=None):
+  """Evaluate request-based availability evidence; result is advisory only."""
+  if not isinstance(subject,str) or not subject.strip():
+   raise ValueError("subject is required")
+  if not isinstance(target,(int,float)) or isinstance(target,bool) or not math.isfinite(float(target)) or not 0 < target < 1:
+   raise ValueError("SLO target must be a finite fraction strictly between zero and one")
+  if not isinstance(window_seconds,int) or isinstance(window_seconds,bool) or not 60 <= window_seconds <= 2678400:
+   raise ValueError("window_seconds must be between 60 and 2678400")
+  current=time.time() if now is None else now
+  if not isinstance(current,(int,float)) or isinstance(current,bool) or not math.isfinite(float(current)):
+   raise ValueError("now must be a finite Unix timestamp")
+  cutoff=float(current)-window_seconds
+  samples=[item for item in self.list_for_subject(subject)
+           if item["evidence_type"]=="sli" and cutoff <= item["observed_at"] <= float(current)]
+  good=total=0
+  evidence_ids=[]
+  for item in samples:
+   payload=item["payload"]
+   sample_good=payload.get("good_events")
+   sample_total=payload.get("total_events")
+   if (not isinstance(sample_good,int) or isinstance(sample_good,bool)
+       or not isinstance(sample_total,int) or isinstance(sample_total,bool)
+       or sample_total <= 0 or sample_good < 0 or sample_good > sample_total):
+    raise IntelligenceError("SLI evidence contains invalid good_events/total_events counters")
+   good += sample_good
+   total += sample_total
+   evidence_ids.append(item["evidence_id"])
+  result={"subject":subject,"target":float(target),"window_seconds":window_seconds,
+          "good_events":good,"total_events":total,"bad_events":total-good,
+          "evidence_ids":evidence_ids,"authority":"ADVISORY_ONLY"}
+  if total == 0:
+   result.update({"status":"NO_DATA","availability":None,"error_budget_consumed":None,"error_budget_remaining":None})
+   return result
+  availability=good/total
+  allowed_error=1.0-float(target)
+  consumed=((total-good)/total)/allowed_error
+  result.update({"status":"MET" if availability >= target else "BREACHED",
+                 "availability":availability,
+                 "error_budget_consumed":consumed,
+                 "error_budget_remaining":max(0.0,1.0-consumed)})
+  return result
  def assess(self,subject):
   evidence=self.list_for_subject(subject)
   if not evidence: raise IntelligenceError("cannot assess a subject without evidence")
