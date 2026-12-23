@@ -25,6 +25,10 @@ class OperationalEvidenceStore:
    db.execute("CREATE TABLE IF NOT EXISTS operational_assessments(assessment_id TEXT PRIMARY KEY,subject TEXT NOT NULL,created_at REAL NOT NULL,assessment_json TEXT NOT NULL,evidence_digest TEXT NOT NULL)")
    db.execute("CREATE TABLE IF NOT EXISTS service_dependencies(subject TEXT NOT NULL,dependent TEXT NOT NULL,dependency TEXT NOT NULL,evidence_id TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(subject,dependent,dependency))")
    db.execute("CREATE INDEX IF NOT EXISTS idx_service_dependencies_subject ON service_dependencies(subject)")
+   db.execute("CREATE TRIGGER IF NOT EXISTS operational_evidence_no_update BEFORE UPDATE ON operational_evidence BEGIN SELECT RAISE(ABORT,'operational evidence is append-only'); END")
+   db.execute("CREATE TRIGGER IF NOT EXISTS operational_evidence_no_delete BEFORE DELETE ON operational_evidence BEGIN SELECT RAISE(ABORT,'operational evidence is append-only'); END")
+   db.execute("CREATE TRIGGER IF NOT EXISTS service_dependencies_no_update BEFORE UPDATE ON service_dependencies BEGIN SELECT RAISE(ABORT,'service dependencies are append-only'); END")
+   db.execute("CREATE TRIGGER IF NOT EXISTS service_dependencies_no_delete BEFORE DELETE ON service_dependencies BEGIN SELECT RAISE(ABORT,'service dependencies are append-only'); END")
  @contextmanager
  def _connect(self):
   db=sqlite3.connect(self.database,timeout=10)
