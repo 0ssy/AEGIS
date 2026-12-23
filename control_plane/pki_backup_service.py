@@ -140,7 +140,6 @@ class SFTPBackupDestination:
         if requested.is_symlink():
             raise PKIBackupError("recovery drill destination must not be a symbolic link")
         requested.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        secure_private_path(requested.parent, directory=True)
         if requested.exists():
             raise PKIBackupError("recovery drill destination already exists")
         target_dir = requested.parent.resolve(strict=True)
