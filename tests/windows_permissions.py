@@ -1,12 +1,18 @@
 """Permission assertions that validate POSIX modes and Windows ACLs."""
 from __future__ import annotations
 
-import csv
 import os
 from pathlib import Path
-import re
 import subprocess
 import unittest
+
+
+def _run(command: list[str]) -> str:
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stdout, stderr = process.communicate()
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, output=stdout, stderr=stderr)
+    return stdout
 
 
 def assert_private_path(
@@ -19,24 +25,12 @@ def assert_private_path(
         testcase.assertEqual(target.stat().st_mode & 0o777, expected)
         return
 
-    system_root = Path(os.environ.get("WINDIR", r"C:\Windows"))
-    whoami = system_root / "System32" / "whoami.exe"
-    icacls = system_root / "System32" / "icacls.exe"
-    identity = subprocess.run(
-        [str(whoami), "/user", "/fo", "csv", "/nh"],
-        capture_output=True, text=True, check=True,
-    )
-    rows = list(csv.reader(identity.stdout.splitlines()))
-    testcase.assertTrue(rows and len(rows[0]) >= 2, "could not read current Windows identity")
-    account = rows[0][0].strip()
-    sid = rows[0][1].strip()
-    testcase.assertRegex(sid, r"^S-1-\d+(?:-\d+)+$")
-    acl = subprocess.run(
-        [str(icacls), str(target)],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    testcase.assertTrue(account in acl or sid in acl, "current user has no explicit ACL entry")
+    username = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    domain = os.environ.get("USERDOMAIN")
+    account = f"{domain}\{username}" if domain else username
+    testcase.assertTrue(username, "could not determine current Windows account")
+    icacls = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icacls.exe"
+    acl = _run([str(icacls), str(target)])
+    testcase.assertIn(account, acl, "current user has no explicit ACL entry")
     testcase.assertRegex(acl, r"\(F\)")
-    testcase.assertNotRegex(
-        acl, r"(?i)(Everyone|Authenticated Users|BUILTIN\\Users)"
-    )
+    testcase.assertNotRegex(acl, r"(?i)(Everyone|Authenticated Users|BUILTIN\\Users)")
