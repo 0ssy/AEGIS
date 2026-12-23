@@ -595,6 +595,28 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertEqual(status, 403)
             self.assertEqual(body["resource"], "project/project-b/api")
 
+    def test_deployment_write_uses_body_scope_for_tenant_authorization(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "developer", "project/project-a/*")
+            self.api.authorization_store = store
+            payload = {
+                "scope": "project-a", "context_path": "/srv/build/app",
+                "dockerfile": "Dockerfile", "build_id": "scoped-build",
+                "workload_id": "web", "node_id": "node-a", "generation": 2,
+                "config": {"cpu_millis": 500, "memory_mb": 256},
+                "readiness_probe": "oci_healthcheck",
+            }
+            status, _ = self.request("/v1/deployments", method="POST", body=payload)
+            self.assertEqual(status, 202)
+            other = dict(payload)
+            other["scope"] = "project-b"
+            status, body = self.request("/v1/deployments", method="POST", body=other)
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
+
     def test_iam_api_issues_principal_tokens_and_revokes_them(self):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
