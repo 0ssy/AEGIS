@@ -315,6 +315,7 @@ class LocalControlPlaneRuntime:
             port=api_port,
         )
         self.local_provider_adapter = LocalNodeProvider(self)
+        self.api.provider_adapters[self.local_provider_adapter.descriptor.provider_id] = self.local_provider_adapter
         self.provider_conformance = None
         self.image_garbage_collector = None
         if all(callable(getattr(self.workload_runtime, name, None)) for name in (
