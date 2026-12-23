@@ -156,6 +156,10 @@ class OIDCVerifierTests(unittest.TestCase):
             verifier.verify(self.token({"amr": ["pwd"], "acr": "urn:example:loa:2"}))["sub"],
             "user-123",
         )
+        with self.assertRaises(OIDCError):
+            verifier.verify(self.token({
+                "amr": ["pwd", "mfa"], "acr": "urn:example:untrusted"
+            }))
 
     def test_multiple_audiences_require_matching_authorized_party(self):
         with self.assertRaises(OIDCError):
