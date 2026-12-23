@@ -310,7 +310,8 @@ class AegisHTTPAPI:
                         scope = unquote(parts[3])
                     elif scope is None and method in {"POST", "PUT"} and (
                         path in {"/v1/deployments", "/v1/intelligence/evidence",
-                                 "/v1/intelligence/assessments", "/v1/secrets"}
+                                 "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
+                                 "/v1/intelligence/dependencies/impact", "/v1/secrets"}
                         or path.startswith("/v1/nodes/")
                         or path.startswith("/v1/ingress/")
                     ):
@@ -321,6 +322,11 @@ class AegisHTTPAPI:
                             subject = self._body().get("subject")
                             if isinstance(subject, str) and subject.startswith("project/"):
                                 scope = subject[len("project/"):]
+                    if scope is None and path == "/v1/intelligence/dependencies" and method == "GET":
+                        query = parse_qs(urlsplit(self.path).query)
+                        subject = query.get("subject", [None])[0]
+                        if isinstance(subject, str) and subject.startswith("project/"):
+                            scope = subject[len("project/"):]
                     if scope is None and len(parts) >= 2 and parts[0] == "v1":
                         reserved = {"projects", "deployments", "builds", "providers", "intelligence",
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
@@ -340,6 +346,8 @@ class AegisHTTPAPI:
                         permission = "providers.read" if method == "GET" else "providers.manage"
                     elif path.startswith("/v1/audit"):
                         permission = "audit.read"
+                    elif path.startswith("/v1/intelligence/dependencies"):
+                        permission = "telemetry.read" if method == "GET" else "telemetry.write"
                     elif path.startswith("/v1/intelligence/assessments"):
                         permission = "incidents.read" if method == "GET" else "telemetry.write"
                     elif path.startswith("/v1/intelligence/evidence"):
@@ -570,6 +578,50 @@ class AegisHTTPAPI:
                         except (TypeError, ValueError) as exc:
                             raise APIError(400, "invalid provider descriptor: " + str(exc)) from exc
                         self._send(201, {"provider": _json_value(descriptor)})
+                        return
+                    if path == "/v1/intelligence/dependencies" and method in {"GET", "POST"}:
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        if method == "GET":
+                            query = parse_qs(urlsplit(self.path).query)
+                            subject = query.get("subject", [None])[0]
+                            if not isinstance(subject, str) or not subject.strip():
+                                raise APIError(400, "subject is required")
+                            try:
+                                graph = api.operational_evidence_store.dependency_graph(subject)
+                            except (IntelligenceError, ValueError) as exc:
+                                raise APIError(409, str(exc)) from exc
+                            self._send(200, {"graph": graph})
+                            return
+                        payload = self._body()
+                        if set(payload) != {"subject", "dependent", "dependency", "evidence_id"}:
+                            raise APIError(400, "dependency requires subject, dependent, dependency and evidence_id")
+                        try:
+                            created = api.operational_evidence_store.add_dependency(
+                                payload["subject"], payload["dependent"],
+                                payload["dependency"], payload["evidence_id"],
+                            )
+                        except IntelligenceError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201 if created else 200, {"created": created})
+                        return
+                    if path == "/v1/intelligence/dependencies/impact" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"subject", "failed_nodes"}:
+                            raise APIError(400, "impact request requires subject and failed_nodes")
+                        try:
+                            impact = api.operational_evidence_store.trace_impacted(
+                                payload["subject"], payload["failed_nodes"]
+                            )
+                        except IntelligenceError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"impact": impact})
                         return
                     if path == "/v1/intelligence/evidence" and method == "POST":
                         if api.operational_evidence_store is None:
