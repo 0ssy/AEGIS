@@ -230,9 +230,18 @@ class AegisHTTPAPI:
                 if not header.startswith(prefix):
                     return False
                 supplied = header[len(prefix):]
-                return hmac.compare_digest(
+                if api.authorization_store is not None:
+                    principal_id = api.authorization_store.authenticate_token(supplied)
+                    if principal_id is None:
+                        return False
+                    self._principal_id = principal_id
+                    return True
+                if hmac.compare_digest(
                     supplied.encode("utf-8"), api._token.encode("utf-8")
-                )
+                ):
+                    self._principal_id = api.api_principal_id
+                    return True
+                return False
 
             def _body(self) -> Mapping[str, Any]:
                 raw_length = self.headers.get("Content-Length")
@@ -298,7 +307,7 @@ class AegisHTTPAPI:
                         permission = "telemetry.read" if method == "GET" else "secrets.manage"
                     else:
                         permission = "telemetry.read" if method == "GET" else "deployments.write"
-                    decision = api.authorization_store.authorize(api.api_principal_id, permission, resource)
+                    decision = api.authorization_store.authorize(self._principal_id, permission, resource)
                     if not decision.allowed:
                         self._send(403, {"error": "forbidden", "permission": permission,
                                          "resource": resource, "decision_id": decision.decision_id})
@@ -394,7 +403,7 @@ class AegisHTTPAPI:
                             raise APIError(400, "role binding requires principal_id, role, and scope")
                         try:
                             api.authorization_store.bind_role(
-                                api.api_principal_id, payload["principal_id"],
+                                self._principal_id, payload["principal_id"],
                                 payload["role"], payload["scope"])
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
