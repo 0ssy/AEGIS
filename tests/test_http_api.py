@@ -578,6 +578,39 @@ class TestAegisHTTPAPI(unittest.TestCase):
             status, invalid = self.request("/v1/audit?after_sequence=-1")
             self.assertEqual(status, 400)
 
+    def test_oidc_bearer_authentication_is_still_gated_by_scoped_rbac(self):
+        from control_plane.authorization import AuthorizationStore
+        from control_plane.oidc import OIDCError
+
+        class FakeOIDCVerifier:
+            def verify(self, token):
+                if token != "valid-oidc-token":
+                    raise OIDCError("invalid token")
+                return {"principal_id": "oidc:subject-123"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role(
+                "bootstrap", "oidc:subject-123", "viewer", "project/project-a/*"
+            )
+            self.api.authorization_store = store
+            self.api.oidc_verifier = FakeOIDCVerifier()
+
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="valid-oidc-token"
+            )
+            self.assertEqual(status, 200)
+            status, denied = self.request(
+                "/v1/scopes/project-b", token="valid-oidc-token"
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(denied["resource"], "project/project-b/api")
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="invalid-oidc-token"
+            )
+            self.assertEqual(status, 401)
+
     def test_iam_api_grants_lists_and_revokes_scoped_roles(self):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
