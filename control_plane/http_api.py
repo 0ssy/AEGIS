@@ -278,7 +278,9 @@ class AegisHTTPAPI:
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
                         scope = unquote(parts[1]) if parts[1] not in reserved else None
                     resource = "project/" + scope + "/api" if scope else "org/default/api"
-                    if path.startswith("/v1/providers"):
+                    if path.startswith("/v1/iam"):
+                        permission = "iam.manage"
+                    elif path.startswith("/v1/providers"):
                         permission = "providers.read" if method == "GET" else "providers.manage"
                     elif path.startswith("/v1/audit"):
                         permission = "audit.read"
@@ -370,6 +372,44 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/iam/roles" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        principal_id = query.get("principal_id", [None])[0]
+                        scope_filter = query.get("scope", [None])[0]
+                        try:
+                            bindings = api.authorization_store.list_bindings(principal_id, scope_filter)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"bindings": bindings})
+                        return
+                    if path == "/v1/iam/roles" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"principal_id", "role", "scope"}:
+                            raise APIError(400, "role binding requires principal_id, role, and scope")
+                        try:
+                            api.authorization_store.bind_role(
+                                api.api_principal_id, payload["principal_id"],
+                                payload["role"], payload["scope"])
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201, {"bound": True, "principal_id": payload["principal_id"],
+                                         "role": payload["role"], "scope": payload["scope"]})
+                        return
+                    if path == "/v1/iam/roles/revoke" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"principal_id", "role", "scope"}:
+                            raise APIError(400, "role revocation requires principal_id, role, and scope")
+                        revoked = api.authorization_store.revoke_role(
+                            api.api_principal_id, payload["principal_id"],
+                            payload["role"], payload["scope"])
+                        self._send(200 if revoked else 404, {"revoked": revoked})
+                        return
                     if path == "/v1/audit" and method == "GET":
                         if api.authorization_store is None:
                             raise APIError(503, "authorization and audit store is not configured")
