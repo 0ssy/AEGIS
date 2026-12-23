@@ -33,6 +33,8 @@ from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 from .developer_platform import DeveloperPlatformStore
+from .developer_sources import GitSourceProvider
+from .artifact_registry import LocalArtifactRegistry
 from .storage import LocalFilesystemVolumeProvider
 from .rollouts import RolloutCoordinator, RolloutStore
 from .volume_replication import (
@@ -122,6 +124,7 @@ class LocalControlPlaneRuntime:
 
         self.repository = SQLiteStateRepository(str(self.data_dir / "state.sqlite"))
         self.developer_platform_store = DeveloperPlatformStore(str(self.data_dir / "developer-platform.sqlite"), clock=clock)
+        self.artifact_registry = LocalArtifactRegistry(str(self.data_dir / "artifacts"), clock=clock)
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
         self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
         self.rollout_store = RolloutStore(str(self.data_dir / "rollouts.sqlite"))
@@ -138,6 +141,7 @@ class LocalControlPlaneRuntime:
         self.builder = builder or LocalOCIBuilder(
             allowed_roots=build_roots, executable=oci_executable
         )
+        self.developer_source_provider = GitSourceProvider(allowed_roots=build_roots)
         self.secret_tmp_dir = str(self.data_dir / "tmp")
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
@@ -288,6 +292,8 @@ class LocalControlPlaneRuntime:
             ingress_controller=None,
             volume_replication_store=self.volume_replication_store,
             developer_platform_store=self.developer_platform_store,
+            developer_source_provider=self.developer_source_provider,
+            artifact_registry=self.artifact_registry,
             host="127.0.0.1",
             port=api_port,
         )
@@ -786,6 +792,7 @@ class LocalControlPlaneRuntime:
                 self.volume_provider.close()
             if self.secret_store is not None:
                 self.secret_store.close()
+            self.artifact_registry.close()
             self.developer_platform_store.close()
             self.volume_replication_store.close()
             self.rollout_store.close()

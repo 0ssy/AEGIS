@@ -1,0 +1,533 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AEGIS Developer API",
+    "version": "1.0.0",
+    "description": "Authenticated local-first API for projects, environments, services, source-pinned builds, deployment history and environment promotion."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8765",
+      "description": "Local loopback control plane; HTTPS is required for non-loopback deployments."
+    }
+  ],
+  "security": [
+    {
+      "BearerAuth": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "security": [],
+        "summary": "Control-plane health",
+        "responses": {
+          "200": {
+            "description": "Healthy"
+          }
+        }
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "summary": "List projects",
+        "responses": {
+          "200": {
+            "description": "Project catalogue"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create project",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "project_id",
+                  "name"
+                ],
+                "properties": {
+                  "project_id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "409": {
+            "description": "Conflict"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}": {
+      "parameters": [
+        {
+          "name": "project_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get project",
+        "responses": {
+          "200": {
+            "description": "Project"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete project and catalogue children",
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments": {
+      "parameters": [
+        {
+          "name": "project_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List environments",
+        "responses": {
+          "200": {
+            "description": "Environments"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create environment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "environment_id",
+                  "name"
+                ],
+                "properties": {
+                  "environment_id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}": {
+      "parameters": [
+        {
+          "name": "project_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "environment_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "service_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Get service definition",
+        "responses": {
+          "200": {
+            "description": "Service"
+          }
+        }
+      },
+      "put": {
+        "summary": "Create or revise service definition",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "context_path",
+                  "workload_id",
+                  "node_id",
+                  "generation",
+                  "config"
+                ],
+                "properties": {
+                  "context_path": {
+                    "type": "string"
+                  },
+                  "dockerfile": {
+                    "type": "string"
+                  },
+                  "workload_id": {
+                    "type": "string"
+                  },
+                  "node_id": {
+                    "type": "string"
+                  },
+                  "generation": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "config": {
+                    "type": "object"
+                  },
+                  "readiness_probe": {
+                    "type": "string",
+                    "enum": [
+                      "oci_healthcheck"
+                    ]
+                  },
+                  "source": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "repository",
+                      "revision"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "git"
+                      },
+                      "repository": {
+                        "type": "string"
+                      },
+                      "revision": {
+                        "type": "string",
+                        "pattern": "^[0-9a-fA-F]{40,64}$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid definition"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete service definition",
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/deploy": {
+      "post": {
+        "summary": "Build and deploy stored service revision",
+        "responses": {
+          "202": {
+            "description": "Deployment accepted"
+          },
+          "422": {
+            "description": "Build or deployment rejected"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/deployments": {
+      "get": {
+        "summary": "List deployment history",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Append-only deployment history"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/promote": {
+      "post": {
+        "summary": "Promote a service definition to another environment",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target_environment_id"
+                ],
+                "properties": {
+                  "target_environment_id": {
+                    "type": "string"
+                  },
+                  "target_generation": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Promoted definition"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "summary": "OpenAPI contract",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document"
+          }
+        }
+      }
+    },
+    "/dashboard": {
+      "get": {
+        "security": [],
+        "summary": "Developer console HTML",
+        "responses": {
+          "200": {
+            "description": "Static browser developer console"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/events": {
+      "get": {
+        "summary": "Stream deployment status events using Server-Sent Events",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after_id",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "timeout",
+            "in": "query",
+            "schema": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 60
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "text/event-stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/artifacts": {
+      "get": {
+        "summary": "List locally registered immutable OCI artifacts",
+        "responses": {
+          "200": {
+            "description": "Artifact metadata; filesystem paths are not disclosed"
+          },
+          "503": {
+            "description": "Artifact registry unavailable"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{artifact_id}": {
+      "parameters": [
+        {
+          "name": "artifact_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Inspect and checksum-verify a registered OCI artifact",
+        "responses": {
+          "200": {
+            "description": "Verified artifact metadata"
+          },
+          "404": {
+            "description": "Artifact not found"
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/rollout": {
+      "post": {
+        "summary": "Start health-gated progressive rollout using configured ingress and rollout adapters",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target_node_id"
+                ],
+                "properties": {
+                  "target_node_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Rollout accepted"
+          },
+          "422": {
+            "description": "Readiness or rollout policy rejected the request"
+          },
+          "503": {
+            "description": "Managed progressive rollouts are not configured"
+          }
+        }
+      }
+    }
+  }
+}

@@ -7,11 +7,15 @@ operators should use the separately authenticated mTLS agent transport.
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
+from contextlib import nullcontext
 from enum import Enum
 import hmac
+import hashlib
 import ipaddress
 import json
+from pathlib import Path
 import secrets
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
@@ -57,6 +61,34 @@ def _ingress_route_value(route: IngressRoute) -> dict:
     value.pop("certificate_file", None)
     value.pop("private_key_file", None)
     return value
+
+def _build_provenance(
+    *, project_id: str, environment_id: str, service_id: str,
+    service_revision: int, build_id: str, definition: Mapping[str, Any],
+    status: str, artifact_id: Any,
+) -> tuple[dict[str, Any], str]:
+    source = definition.get("source")
+    manifest = {
+        "schema_version": 1,
+        "platform": "AEGIS",
+        "project_id": project_id,
+        "environment_id": environment_id,
+        "service_id": service_id,
+        "service_revision": service_revision,
+        "build_id": build_id,
+        "source": (
+            {"type": "git", "revision": source["revision"]}
+            if source is not None else {"type": "local-path", "pinned": False}
+        ),
+        "dockerfile": definition.get("dockerfile", "Dockerfile"),
+        "builder_policy": {"network": "none", "pull": False, "build_arguments": False},
+        "generation": definition["generation"],
+        "status": status,
+        "artifact_id": artifact_id,
+    }
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return manifest, hashlib.sha256(encoded).hexdigest()
+
 
 def _storage_value(value: Any) -> Any:
     """Serialize storage records without disclosing host filesystem paths."""
@@ -110,6 +142,8 @@ class AegisHTTPAPI:
         ingress_controller: Any = None,
         volume_replication_store: Any = None,
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
+        developer_source_provider: Any = None,
+        artifact_registry: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -140,6 +174,8 @@ class AegisHTTPAPI:
         self.ingress_controller = ingress_controller
         self.volume_replication_store = volume_replication_store
         self.developer_platform_store = developer_platform_store
+        self.developer_source_provider = developer_source_provider
+        self.artifact_registry = artifact_registry
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -161,6 +197,17 @@ class AegisHTTPAPI:
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(encoded)
+
+            def _send_html(self, content: bytes) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                self.end_headers()
+                self.wfile.write(content)
 
             def _authorized(self) -> bool:
                 header = self.headers.get("Authorization", "")
@@ -194,8 +241,24 @@ class AegisHTTPAPI:
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
                     return
+                if method == "GET" and path in {"/dashboard", "/dashboard/"}:
+                    dashboard = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
+                    try:
+                        content = dashboard.read_bytes()
+                    except OSError:
+                        self._send(404, {"error": "developer dashboard is not installed"})
+                        return
+                    self._send_html(content)
+                    return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
+                    return
+                if method == "GET" and path == "/openapi.json":
+                    contract = Path(__file__).resolve().parent.parent / "api" / "openapi.json"
+                    try:
+                        self._send(200, json.loads(contract.read_text(encoding="utf-8")))
+                    except (OSError, json.JSONDecodeError):
+                        self._send(404, {"error": "OpenAPI contract is not installed"})
                     return
                 if method == "GET" and path == "/v1/volume-replications":
                     if api.volume_replication_store is None:
@@ -261,6 +324,36 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/artifacts" and method == "GET":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit must be an integer") from exc
+                        records = api.artifact_registry.list(limit=limit)
+                        self._send(200, {"artifacts": [
+                            {"artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
+                             "size_bytes": item.size_bytes, "metadata": item.metadata,
+                             "created_at": item.created_at}
+                            for item in records
+                        ]})
+                        return
+                    if path.startswith("/v1/artifacts/") and method == "GET":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        artifact_id = unquote(path[len("/v1/artifacts/"):])
+                        try:
+                            item = api.artifact_registry.get(artifact_id, verify=True)
+                        except KeyError as exc:
+                            raise APIError(404, "artifact not found") from exc
+                        self._send(200, {"artifact": {
+                            "artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
+                            "size_bytes": item.size_bytes, "metadata": item.metadata,
+                            "created_at": item.created_at,
+                        }})
+                        return
                     store = api.developer_platform_store
                     if path == "/v1/projects":
                         if store is None:
@@ -296,7 +389,11 @@ class AegisHTTPAPI:
                                 return
                         if len(parts) == 2 and parts[1] == "environments":
                             if method == "GET":
-                                self._send(200, {"environments": _json_value(store.list_environments(project_id))})
+                                try:
+                                    environments = store.list_environments(project_id)
+                                except KeyError as exc:
+                                    raise APIError(404, "project not found") from exc
+                                self._send(200, {"environments": _json_value(environments)})
                                 return
                             if method == "POST":
                                 payload = self._body()
@@ -322,8 +419,80 @@ class AegisHTTPAPI:
                                 self._send(200 if deleted else 404, {"deleted": deleted})
                                 return
                         if len(parts) == 4 and parts[1] == "environments" and parts[3] == "services" and method == "GET":
-                            self._send(200, {"services": _json_value(store.list_services(project_id, parts[2]))})
+                            try:
+                                services = store.list_services(project_id, parts[2])
+                            except KeyError as exc:
+                                raise APIError(404, "environment not found") from exc
+                            self._send(200, {"services": _json_value(services)})
                             return
+                        if len(parts) == 6 and parts[1] == "environments" and parts[3] == "services":
+                            environment_id, service_id, action = parts[2], parts[4], parts[5]
+                            if action == "deployments" and method == "GET":
+                                query = parse_qs(urlsplit(self.path).query)
+                                try:
+                                    limit = int(query.get("limit", ["50"])[0])
+                                except ValueError as exc:
+                                    raise APIError(400, "limit must be an integer") from exc
+                                try:
+                                    records = store.list_deployments(project_id, environment_id, service_id, limit=limit)
+                                except ValueError as exc:
+                                    raise APIError(400, str(exc)) from exc
+                                self._send(200, {"deployments": _json_value(records)})
+                                return
+                            if action == "events" and method == "GET":
+                                query = parse_qs(urlsplit(self.path).query)
+                                try:
+                                    after_id = int(query.get("after_id", ["0"])[0])
+                                    timeout_seconds = float(query.get("timeout", ["15"])[0])
+                                except ValueError as exc:
+                                    raise APIError(400, "after_id and timeout must be numeric") from exc
+                                if after_id < 0 or not 1 <= timeout_seconds <= 60:
+                                    raise APIError(400, "after_id must be non-negative and timeout must be between 1 and 60 seconds")
+                                self.send_response(200)
+                                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                                self.send_header("Cache-Control", "no-store")
+                                self.send_header("X-Content-Type-Options", "nosniff")
+                                self.send_header("X-Accel-Buffering", "no")
+                                self.end_headers()
+                                cursor = after_id
+                                deadline = time.monotonic() + timeout_seconds
+                                try:
+                                    while time.monotonic() < deadline:
+                                        records = store.list_deployments(
+                                            project_id, environment_id, service_id,
+                                            limit=50, after_id=cursor,
+                                        )
+                                        for record in records:
+                                            cursor = max(cursor, int(record["deployment_id"]))
+                                            event = json.dumps(record, sort_keys=True, separators=(",", ":"))
+                                            self.wfile.write(
+                                                ("id: " + str(cursor) + "\nevent: deployment\ndata: " + event + "\n\n").encode("utf-8")
+                                            )
+                                        if records:
+                                            self.wfile.flush()
+                                        else:
+                                            self.wfile.write(b": keep-alive\n\n")
+                                            self.wfile.flush()
+                                            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                                    return
+                                return
+                            if action == "promote" and method == "POST":
+                                payload = self._body()
+                                if set(payload) - {"target_environment_id", "target_generation"} or "target_environment_id" not in payload:
+                                    raise APIError(400, "promotion requires target_environment_id and optional target_generation")
+                                try:
+                                    promoted = store.promote_service(
+                                        project_id, environment_id,
+                                        payload["target_environment_id"], service_id,
+                                        target_generation=payload.get("target_generation"),
+                                    )
+                                except KeyError as exc:
+                                    raise APIError(404, "source or target environment/service not found") from exc
+                                except (TypeError, ValueError, DeveloperPlatformError) as exc:
+                                    raise APIError(409, str(exc)) from exc
+                                self._send(201, {"service": _json_value(promoted), "promoted_from": environment_id})
+                                return
                         if len(parts) in {5, 6} and parts[1] == "environments" and parts[3] == "services":
                             environment_id, service_id = parts[2], parts[4]
                             if len(parts) == 5 and method == "GET":
@@ -344,6 +513,71 @@ class AegisHTTPAPI:
                                 deleted = store.delete_service(project_id, environment_id, service_id)
                                 self._send(200 if deleted else 404, {"deleted": deleted})
                                 return
+                            if len(parts) == 6 and parts[5] == "rollout" and method == "POST":
+                                if api.rollout_submitter is None:
+                                    raise APIError(503, "managed progressive rollouts are not configured")
+                                payload = self._body()
+                                if set(payload) != {"target_node_id"}:
+                                    raise APIError(400, "rollout requires exactly target_node_id")
+                                target_node_id = payload["target_node_id"]
+                                if not isinstance(target_node_id, str) or not target_node_id.strip():
+                                    raise APIError(400, "target_node_id must be a non-empty string")
+                                try:
+                                    service = store.get_service(project_id, environment_id, service_id)
+                                except KeyError as exc:
+                                    raise APIError(404, "service definition not found") from exc
+                                definition = service.definition
+                                if definition.get("readiness_probe") != "oci_healthcheck":
+                                    raise APIError(422, "progressive rollouts require readiness_probe=oci_healthcheck")
+                                source = definition.get("source")
+                                source_context = nullcontext(definition["context_path"])
+                                if source is not None:
+                                    if api.developer_source_provider is None:
+                                        raise APIError(503, "Git source integration is not configured")
+                                    source_context = api.developer_source_provider.prepare(
+                                        source["repository"], source["revision"]
+                                    )
+                                rollout_build_id = "rollout-" + uuid.uuid4().hex[:24]
+                                try:
+                                    with source_context as context_path:
+                                        build = BuildRequest(
+                                            scope=project_id + "--" + environment_id,
+                                            context_path=context_path,
+                                            dockerfile=definition.get("dockerfile", "Dockerfile"),
+                                            build_id=rollout_build_id,
+                                        )
+                                        request = DeploymentRequest(
+                                            build=build, workload_id=definition["workload_id"],
+                                            node_id="auto", generation=definition["generation"],
+                                            config=definition["config"],
+                                            readiness_probe=definition.get("readiness_probe"),
+                                        )
+                                        rollout = api.rollout_submitter(request, target_node_id)
+                                    phase = getattr(getattr(rollout, "phase", None), "value", "UNKNOWN")
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=rollout_build_id, definition=definition,
+                                        status="ROLLOUT_" + phase, artifact_id=None,
+                                    )
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=rollout_build_id, status="ROLLOUT_" + phase,
+                                        generation=definition["generation"],
+                                        target_node_id=target_node_id,
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
+                                        reason=getattr(rollout, "last_error", None),
+                                    )
+                                except APIError:
+                                    raise
+                                except Exception as exc:
+                                    raise APIError(422, str(exc)[:1000]) from exc
+                                self._send(202, {"rollout": _json_value(rollout),
+                                    "project_id": project_id, "environment_id": environment_id,
+                                    "service_id": service_id, "service_revision": service.revision})
+                                return
                             if len(parts) == 6 and parts[5] == "deploy" and method == "POST":
                                 try:
                                     service = store.get_service(project_id, environment_id, service_id)
@@ -351,21 +585,85 @@ class AegisHTTPAPI:
                                     raise APIError(404, "service definition not found") from exc
                                 definition = service.definition
                                 scope = project_id + "--" + environment_id
-                                build = BuildRequest(
-                                    scope=scope, context_path=definition["context_path"],
-                                    dockerfile=definition.get("dockerfile", "Dockerfile"),
-                                    build_id="dev-" + uuid.uuid4().hex[:24],
-                                )
-                                try:
-                                    request = DeploymentRequest(
-                                        build=build, workload_id=definition["workload_id"],
-                                        node_id=definition["node_id"], generation=definition["generation"],
-                                        config=definition["config"],
-                                        readiness_probe=definition.get("readiness_probe"),
+                                build_id = "dev-" + uuid.uuid4().hex[:24]
+                                source = definition.get("source")
+                                source_context = nullcontext(definition["context_path"])
+                                if source is not None:
+                                    if api.developer_source_provider is None:
+                                        raise APIError(503, "Git source integration is not configured")
+                                    source_context = api.developer_source_provider.prepare(
+                                        source["repository"], source["revision"]
                                     )
-                                    result = api.deployment_service.deploy(request)
-                                except (TypeError, ValueError, DeploymentError) as exc:
-                                    raise APIError(422, str(exc)) from exc
+                                try:
+                                    with source_context as context_path:
+                                        build = BuildRequest(
+                                            scope=scope, context_path=context_path,
+                                            dockerfile=definition.get("dockerfile", "Dockerfile"),
+                                            build_id=build_id,
+                                        )
+                                        request = DeploymentRequest(
+                                            build=build, workload_id=definition["workload_id"],
+                                            node_id=definition["node_id"], generation=definition["generation"],
+                                            config=definition["config"],
+                                            readiness_probe=definition.get("readiness_probe"),
+                                        )
+                                        result = api.deployment_service.deploy(request)
+                                    build_record = getattr(result, "build", None)
+                                    deployment_status = getattr(getattr(result, "status", None), "value", "UNKNOWN")
+                                    artifact_id = getattr(build_record, "artifact_id", None)
+                                    registry_warning = None
+                                    if artifact_id and api.artifact_registry is not None:
+                                        exporter = getattr(api.deployment_service, "artifact_exporter", None)
+                                        if callable(exporter):
+                                            try:
+                                                api.artifact_registry.publish(
+                                                    artifact_id, exporter,
+                                                    metadata={
+                                                        "project_id": project_id,
+                                                        "environment_id": environment_id,
+                                                        "service_id": service_id,
+                                                        "service_revision": service.revision,
+                                                        "build_id": build_id,
+                                                    },
+                                                )
+                                            except Exception as registry_exc:
+                                                registry_warning = "artifact registry publication failed: " + str(registry_exc)[:500]
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, definition=definition,
+                                        status=deployment_status, artifact_id=artifact_id,
+                                    )
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, status=deployment_status,
+                                        generation=definition["generation"],
+                                        target_node_id=getattr(result, "target_node_id", definition["node_id"]),
+                                        artifact_id=artifact_id, reason=registry_warning or getattr(result, "reason", None),
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
+                                    )
+                                except APIError:
+                                    raise
+                                except Exception as exc:
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, definition=definition,
+                                        status="FAILED", artifact_id=None,
+                                    )
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, status="FAILED",
+                                        generation=definition["generation"],
+                                        target_node_id=definition["node_id"],
+                                        reason=str(exc)[:1000],
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
+                                    )
+                                    raise APIError(422, str(exc)[:1000]) from exc
                                 self._send(202, {"project_id": project_id, "environment_id": environment_id,
                                     "service_id": service_id, "service_revision": service.revision,
                                     "deployment": _json_value(result)})
