@@ -131,11 +131,15 @@ class OIDCVerifier:
                 if response.status != 200:
                     raise OIDCError("OIDC JWKS endpoint returned a non-200 response")
                 configured_origin = urlsplit(uri)
-                final_origin = urlsplit(response.geturl())
+                try:
+                    final_origin = urlsplit(response.geturl())
+                    final_port = final_origin.port
+                except ValueError as exc:
+                    raise OIDCError("OIDC JWKS redirect URL is invalid") from exc
                 if (
                     final_origin.scheme != "https"
                     or final_origin.hostname != configured_origin.hostname
-                    or final_origin.port != configured_origin.port
+                    or final_port != configured_origin.port
                 ):
                     raise OIDCError("OIDC JWKS redirect changed the configured HTTPS origin")
                 if response.headers.get_content_type() not in {
