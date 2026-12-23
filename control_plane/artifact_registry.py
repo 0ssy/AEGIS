@@ -155,7 +155,10 @@ class LocalArtifactRegistry:
                 return None
             raise KeyError(artifact_id)
         record = self._record(row)
-        path = self.root / record.archive_name
+        expected_name = artifact_id.replace(":", "-") + ".tar"
+        if record.archive_name != expected_name:
+            raise ArtifactRegistryError("registered artifact archive name is invalid")
+        path = self.root / expected_name
         if path.is_symlink() or not path.is_file():
             raise ArtifactRegistryError("registered artifact archive is missing or unsafe")
         if path.stat().st_size != record.size_bytes:
