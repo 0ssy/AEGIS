@@ -15,6 +15,7 @@ import ipaddress
 import json
 from pathlib import Path
 import secrets
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
@@ -397,6 +398,44 @@ class AegisHTTPAPI:
                                 except ValueError as exc:
                                     raise APIError(400, str(exc)) from exc
                                 self._send(200, {"deployments": _json_value(records)})
+                                return
+                            if action == "events" and method == "GET":
+                                query = parse_qs(urlsplit(self.path).query)
+                                try:
+                                    after_id = int(query.get("after_id", ["0"])[0])
+                                    timeout_seconds = float(query.get("timeout", ["15"])[0])
+                                except ValueError as exc:
+                                    raise APIError(400, "after_id and timeout must be numeric") from exc
+                                if after_id < 0 or not 1 <= timeout_seconds <= 60:
+                                    raise APIError(400, "after_id must be non-negative and timeout must be between 1 and 60 seconds")
+                                self.send_response(200)
+                                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                                self.send_header("Cache-Control", "no-store")
+                                self.send_header("X-Content-Type-Options", "nosniff")
+                                self.send_header("X-Accel-Buffering", "no")
+                                self.end_headers()
+                                cursor = after_id
+                                deadline = time.monotonic() + timeout_seconds
+                                try:
+                                    while time.monotonic() < deadline:
+                                        records = store.list_deployments(
+                                            project_id, environment_id, service_id,
+                                            limit=50, after_id=cursor,
+                                        )
+                                        for record in records:
+                                            cursor = max(cursor, int(record["deployment_id"]))
+                                            event = json.dumps(record, sort_keys=True, separators=(",", ":"))
+                                            self.wfile.write(
+                                                ("id: " + str(cursor) + "\nevent: deployment\ndata: " + event + "\n\n").encode("utf-8")
+                                            )
+                                        if records:
+                                            self.wfile.flush()
+                                        else:
+                                            self.wfile.write(b": keep-alive\n\n")
+                                            self.wfile.flush()
+                                            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                                    return
                                 return
                             if action == "promote" and method == "POST":
                                 payload = self._body()
