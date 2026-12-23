@@ -31,7 +31,7 @@ class ProviderTests(unittest.TestCase):
      self.catalog.register(descriptor)
  def test_conformance_redacts(self):
   result=run_provider_conformance(FakeProvider())
-  self.assertTrue(result["healthy"]); self.assertFalse(result["provisioning_performed"]); self.assertNotIn("token",result["details"])
+  self.assertTrue(result["healthy"]); self.assertFalse(result["provisioning_performed"]); self.assertEqual(result["details"]["token"],"<redacted>")
  def test_conformance_recursively_redacts_nested_secrets(self):
   class NestedProvider(FakeProvider):
    def healthcheck(self):
