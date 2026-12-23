@@ -146,6 +146,18 @@ class LocalNodeProvider:
  def create_snapshot(self,scope,volume_id):
   if not self.descriptor.capabilities.snapshots: raise ProviderError("local snapshots are unavailable")
   return self.runtime.volume_provider.create_snapshot(scope,volume_id)
+ def delete_volume(self,scope,volume_id):
+  method=getattr(self.runtime.volume_provider,"delete",None)
+  if not callable(method): raise ProviderError("local volume deletion is unavailable")
+  return method(scope,volume_id)
+ def delete_snapshot(self,snapshot_id):
+  method=getattr(self.runtime.volume_provider,"delete_snapshot",None)
+  if not callable(method): raise ProviderError("local snapshot deletion is unavailable")
+  return method(snapshot_id)
+ def delete_backup(self,backup_id):
+  method=getattr(self.runtime.volume_provider,"delete_backup",None)
+  if not callable(method): raise ProviderError("local backup deletion is unavailable")
+  return method(backup_id)
  def create_backup(self,snapshot_id,backup_id):
   method=getattr(self.runtime.volume_provider,"create_backup",None)
   if not callable(method): raise ProviderError("local backups are unavailable")

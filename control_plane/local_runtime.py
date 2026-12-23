@@ -137,6 +137,8 @@ class LocalControlPlaneRuntime:
             "bootstrap", "local-api", api_token, label="local bootstrap bearer"
         )
         self.provider_catalog = ProviderCatalog(str(self.data_dir / "providers.sqlite"))
+        from .provider_lifecycle import ProviderOperationStore
+        self.provider_operation_store = ProviderOperationStore(str(self.data_dir / "provider-operations.sqlite"), adapters={})
         self.operational_evidence_store = OperationalEvidenceStore(
             str(self.data_dir / "operational-evidence.sqlite")
         )
@@ -314,6 +316,7 @@ class LocalControlPlaneRuntime:
             authorization_store=self.authorization_store,
             api_principal_id="local-api",
             provider_catalog=self.provider_catalog,
+            provider_operation_store=self.provider_operation_store,
             operational_evidence_store=self.operational_evidence_store,
             oidc_verifier=oidc_verifier,
             host="127.0.0.1",
@@ -321,6 +324,7 @@ class LocalControlPlaneRuntime:
         )
         self.local_provider_adapter = LocalNodeProvider(self)
         self.api.provider_adapters[self.local_provider_adapter.descriptor.provider_id] = self.local_provider_adapter
+        self.provider_operation_store.adapters = self.api.provider_adapters
         self.provider_conformance = None
         self.image_garbage_collector = None
         if all(callable(getattr(self.workload_runtime, name, None)) for name in (

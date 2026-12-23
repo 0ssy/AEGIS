@@ -105,8 +105,11 @@ operational acceptance, and documentation evidence all pass.
 - Production local/self-managed adapters for compute, storage, networking,
   ingress, snapshots, encryption, usage and cost.
 - External adapters and credential isolation/rotation.
-- Provision/deprovision, idempotency, quotas, reconciliation, billing,
-  support and provider failure isolation.
+- Durable local volume provision/deprovision operations with idempotency keys,
+  quota admission, a persistent operation ledger, restart-visible RUNNING
+  operations and authenticated API/CLI-queryable operation history. External
+  provider reconciliation, billing, support and provider failure isolation
+  remain open.
 - Cross-provider portability and conformance test suite.
 - AEGIS-operated hosting needs real infrastructure, isolation, monitoring,
   backup, incident response, billing, capacity planning, and runbooks.
@@ -184,3 +187,11 @@ until every listed release gate is evidenced and reviewed.
   records retain the remote node identity and source provenance. Added transport
   regression assertions for callback delivery and sequence ordering. Exact-head
   CI pending.
+
+- 2026-12-23: Added a durable provider lifecycle operation ledger for local
+  volume provision/deprovision and snapshot/backup operations. It enforces
+  configurable active-volume and capacity quotas, binds idempotency keys to
+  canonical requests, persists RUNNING/SUCCEEDED/FAILED state, prevents unsafe
+  automatic replay after a crash, and exposes authenticated operation history
+  and execution endpoints. External cloud adapter reconciliation and billing
+  are still not claimed.

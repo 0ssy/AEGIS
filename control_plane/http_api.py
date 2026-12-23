@@ -25,6 +25,7 @@ from .builds import BuildRequest
 from .authorization import AuthorizationStore
 from .oidc import OIDCError
 from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
+from .provider_lifecycle import ProviderOperationStore, ProviderLifecycleError
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
 from .backup_crypto import BackupEncryptionError
@@ -152,6 +153,7 @@ class AegisHTTPAPI:
         api_principal_id: str = "local-api",
         provider_catalog: Optional[ProviderCatalog] = None,
         provider_adapters: Optional[Mapping[str, Any]] = None,
+        provider_operation_store: Optional[ProviderOperationStore] = None,
         operational_evidence_store: Optional[OperationalEvidenceStore] = None,
         oidc_verifier: Any = None,
         host: str = "127.0.0.1",
@@ -198,6 +200,7 @@ class AegisHTTPAPI:
         self.api_principal_id = api_principal_id
         self.provider_catalog = provider_catalog
         self.provider_adapters = dict(provider_adapters or {})
+        self.provider_operation_store = provider_operation_store
         self.operational_evidence_store = operational_evidence_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
@@ -535,6 +538,39 @@ class AegisHTTPAPI:
                             ),
                             "chain_valid": api.authorization_store.verify_audit_chain(),
                         })
+                        return
+                    if path == "/v1/providers/operations" and method == "GET":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit must be an integer") from exc
+                        state = query.get("state", [None])[0]
+                        try:
+                            operations = api.provider_operation_store.list_operations(limit=limit, state=state)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"operations": operations})
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/operations") and method == "POST":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        provider_id = unquote(path[len("/v1/providers/"):-len("/operations")])
+                        if not provider_id or "/" in provider_id:
+                            raise APIError(400, "provider ID is invalid")
+                        payload = self._body()
+                        allowed = {"operation", "idempotency_key", "scope", "resource_id", "capacity_bytes", "snapshot_id", "backup_id"}
+                        if set(payload) - allowed or not {"operation", "idempotency_key", "scope"}.issubset(payload):
+                            raise APIError(400, "provider operation requires operation, idempotency_key, and scope")
+                        try:
+                            result = api.provider_operation_store.execute(provider_id=provider_id, **payload)
+                        except ProviderLifecycleError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(202, {"operation": result})
                         return
                     if path.startswith("/v1/providers/") and path.endswith("/health") and method == "GET":
                         if api.provider_catalog is None:
