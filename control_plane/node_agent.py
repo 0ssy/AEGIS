@@ -24,6 +24,7 @@ from .state import ActualState, ResourceState
 from .remote_agent_transport import NodeHeartbeat
 from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
 from .image_gc import ManagedImage
+from .file_security import secure_private_path
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -88,14 +89,15 @@ class DockerCLIAdapter:
         self.readiness_poll_interval_seconds = float(readiness_poll_interval_seconds)
         self.monotonic = monotonic
         self.sleeper = sleeper
-        if secret_tmp_dir is not None:
-            if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
-                raise ValueError("secret_tmp_dir must be a non-empty path")
-            os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
-            try:
-                os.chmod(secret_tmp_dir, 0o700)
-            except OSError:
-                pass
+        if secret_tmp_dir is not None and (
+            not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip()
+        ):
+            raise ValueError("secret_tmp_dir must be a non-empty path")
+        secret_tmp_dir = secret_tmp_dir or str(
+            Path(tempfile.gettempdir()) / "aegis-secrets"
+        )
+        os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
+        secure_private_path(secret_tmp_dir, directory=True)
         self.secret_tmp_dir = secret_tmp_dir
         self._storage_root_cache: Optional[str] = None
         self.overlay_network_provider = overlay_network_provider or DockerSwarmOverlayNetworkProvider(
@@ -673,6 +675,7 @@ class DockerCLIAdapter:
             if environment:
                 descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-", dir=self.secret_tmp_dir)
                 try:
+                    secure_private_path(env_file)
                     if hasattr(os, "fchmod"):
                         os.fchmod(descriptor, 0o600)
                     with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
