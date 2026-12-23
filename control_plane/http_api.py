@@ -538,6 +538,8 @@ class AegisHTTPAPI:
                             else:
                                 raise APIError(409, "provider ID is already registered; provider replacement is not supported")
                             api.provider_catalog.register(descriptor)
+                        except ProviderError as exc:
+                            raise APIError(409, str(exc)) from exc
                         except (TypeError, ValueError) as exc:
                             raise APIError(400, "invalid provider descriptor: " + str(exc)) from exc
                         self._send(201, {"provider": _json_value(descriptor)})
