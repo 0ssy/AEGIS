@@ -176,6 +176,65 @@ class OperationalEvidenceStore:
                  "error_budget_consumed":consumed,
                  "error_budget_remaining":round(max(0.0,1.0-consumed),12)})
   return result
+
+ def forecast_capacity(self,subject,horizon_seconds,lookback_seconds=86400,now=None,min_samples=3):
+  """Linear trend projection from integrity-checked capacity evidence; advisory only."""
+  if not isinstance(subject,str) or not subject.strip():
+   raise ValueError("subject is required")
+  if not isinstance(horizon_seconds,int) or isinstance(horizon_seconds,bool) or not 60 <= horizon_seconds <= 2678400:
+   raise ValueError("horizon_seconds must be between 60 and 2678400")
+  if not isinstance(lookback_seconds,int) or isinstance(lookback_seconds,bool) or not 300 <= lookback_seconds <= 2678400:
+   raise ValueError("lookback_seconds must be between 300 and 2678400")
+  if not isinstance(min_samples,int) or isinstance(min_samples,bool) or not 3 <= min_samples <= 1000:
+   raise ValueError("min_samples must be between 3 and 1000")
+  current=time.time() if now is None else now
+  if not isinstance(current,(int,float)) or isinstance(current,bool) or not math.isfinite(float(current)):
+   raise ValueError("now must be a finite Unix timestamp")
+  evidence=[item for item in self.list_for_subject(subject)
+            if item["evidence_type"]=="capacity"
+            and float(current)-lookback_seconds <= item["observed_at"] <= float(current)]
+  samples={"memory_free_ratio":[],"disk_free_ratio":[],"cpu_load_per_cpu":[]}
+  evidence_ids=[]
+  for item in evidence:
+   usage=item["payload"].get("resource_usage",{})
+   if not isinstance(usage,dict):
+    continue
+   memory_total,memory_free=usage.get("memory_total_mb"),usage.get("memory_available_mb")
+   disk_total,disk_free=usage.get("disk_total_gb"),usage.get("disk_available_gb")
+   cpu_count,cpu_load=usage.get("cpu_count"),usage.get("cpu_load_1m")
+   values={}
+   if isinstance(memory_total,(int,float)) and not isinstance(memory_total,bool) and memory_total>0 and isinstance(memory_free,(int,float)) and not isinstance(memory_free,bool) and 0<=memory_free<=memory_total:
+    values["memory_free_ratio"]=float(memory_free)/float(memory_total)
+   if isinstance(disk_total,(int,float)) and not isinstance(disk_total,bool) and disk_total>0 and isinstance(disk_free,(int,float)) and not isinstance(disk_free,bool) and 0<=disk_free<=disk_total:
+    values["disk_free_ratio"]=float(disk_free)/float(disk_total)
+   if isinstance(cpu_count,int) and not isinstance(cpu_count,bool) and cpu_count>0 and isinstance(cpu_load,(int,float)) and not isinstance(cpu_load,bool) and cpu_load>=0:
+    values["cpu_load_per_cpu"]=float(cpu_load)/cpu_count
+   if values:
+    evidence_ids.append(item["evidence_id"])
+    for name,value in values.items():
+     samples[name].append((float(item["observed_at"]),value))
+  forecasts={}
+  for name,points in samples.items():
+   if len(points)<min_samples or len({point[0] for point in points})<2:
+    continue
+   mean_x=sum(x for x,_ in points)/len(points)
+   mean_y=sum(y for _,y in points)/len(points)
+   denominator=sum((x-mean_x)**2 for x,_ in points)
+   if denominator<=0:
+    continue
+   slope=sum((x-mean_x)*(y-mean_y) for x,y in points)/denominator
+   predicted=mean_y+slope*(float(current)+horizon_seconds-mean_x)
+   latest=sorted(points)[-1][1]
+   threshold=2.0 if name=="cpu_load_per_cpu" else 0.15
+   projected_pressure=("critical" if predicted>=2.0 else "high" if predicted>=1.5 else "medium" if predicted>=1.0 else "normal") if name=="cpu_load_per_cpu" else ("critical" if predicted<=0.05 else "high" if predicted<=0.15 else "medium" if predicted<=0.25 else "normal")
+   forecasts[name]={"sample_count":len(points),"latest":round(latest,6),
+                    "predicted":round(predicted,6),"slope_per_hour":round(slope*3600,9),
+                    "projected_pressure":projected_pressure}
+  return {"subject":subject,"status":"AVAILABLE" if forecasts else "INSUFFICIENT_DATA",
+          "horizon_seconds":horizon_seconds,"lookback_seconds":lookback_seconds,
+          "forecasts":forecasts,"evidence_ids":sorted(set(evidence_ids)),
+          "method":"ordinary_least_squares_linear_trend","authority":"ADVISORY_ONLY"}
+
  def assess(self,subject):
   evidence=self.list_for_subject(subject)
   if not evidence: raise IntelligenceError("cannot assess a subject without evidence")

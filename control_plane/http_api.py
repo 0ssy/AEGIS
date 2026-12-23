@@ -434,6 +434,7 @@ class AegisHTTPAPI:
                         path in {"/v1/deployments", "/v1/intelligence/evidence",
                                  "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
                                  "/v1/intelligence/slo/evaluate",
+                                 "/v1/intelligence/capacity/forecast",
                                  "/v1/intelligence/dependencies/impact", "/v1/secrets"}
                         or path.startswith("/v1/nodes/")
                         or path.startswith("/v1/ingress/")
@@ -798,6 +799,20 @@ class AegisHTTPAPI:
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
                         self._send(200, {"impact": impact})
+                        return
+                    if path == "/v1/intelligence/capacity/forecast" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"subject", "horizon_seconds", "lookback_seconds"} or not {"subject", "horizon_seconds"}.issubset(payload):
+                            raise APIError(400, "capacity forecast requires subject and horizon_seconds")
+                        try:
+                            result = api.operational_evidence_store.forecast_capacity(
+                                payload["subject"], payload["horizon_seconds"],
+                                lookback_seconds=payload.get("lookback_seconds", 86400))
+                        except (TypeError, ValueError, IntelligenceError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"forecast": result})
                         return
                     if path == "/v1/intelligence/slo/evaluate" and method == "POST":
                         if api.operational_evidence_store is None:

@@ -38,6 +38,23 @@ class SLOEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(IntelligenceError, "invalid"):
             self.store.evaluate_slo("project-a", 0.99, 3600, now=self.now)
 
+    def test_capacity_forecast_projects_declining_free_memory(self):
+        for offset, free in ((-300, 800), (-200, 600), (-100, 400)):
+            self.store.record("node/n1", "capacity", {
+                "resource_usage": {"memory_total_mb": 1000, "memory_available_mb": free}
+            }, observed_at=self.now + offset)
+        result = self.store.forecast_capacity("node/n1", 300, lookback_seconds=3600, now=self.now)
+        self.assertEqual(result["status"], "AVAILABLE")
+        self.assertLess(result["forecasts"]["memory_free_ratio"]["predicted"], 0.4)
+        self.assertEqual(result["authority"], "ADVISORY_ONLY")
+
+    def test_capacity_forecast_requires_minimum_telemetry(self):
+        self.store.record("node/n1", "capacity", {
+            "resource_usage": {"memory_total_mb": 1000, "memory_available_mb": 900}
+        }, observed_at=self.now - 10)
+        result = self.store.forecast_capacity("node/n1", 300, now=self.now)
+        self.assertEqual(result["status"], "INSUFFICIENT_DATA")
+
     def test_filters_slo_by_service_id(self):
         self.store.record("project-a", "sli", {"service_id":"checkout","good_events":90,"total_events":100}, observed_at=self.now - 10)
         self.store.record("project-a", "sli", {"service_id":"payments","good_events":100,"total_events":100}, observed_at=self.now - 10)

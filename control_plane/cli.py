@@ -284,6 +284,12 @@ class AegisAPIClient:
             query["scope"] = scope
         return self.request("GET", "/v1/providers/operations?" + urlencode(query))
 
+    def forecast_capacity(self, subject, horizon_seconds, lookback_seconds=86400):
+        return self.request("POST", "/v1/intelligence/capacity/forecast", {
+            "subject": subject, "horizon_seconds": horizon_seconds,
+            "lookback_seconds": lookback_seconds,
+        })
+
     def evaluate_slo(self, subject, target, window_seconds, service_id=None):
         payload = {"subject": subject, "target": target, "window_seconds": window_seconds}
         if service_id:
@@ -456,6 +462,10 @@ def build_parser() -> argparse.ArgumentParser:
     provider_reconcile.add_argument("provider_id")
     provider_reconcile.add_argument("operation_id")
     provider_reconcile.add_argument("--scope", required=True)
+    forecast = sub.add_parser("capacity-forecast", help="Project capacity trends from integrity-checked telemetry")
+    forecast.add_argument("subject")
+    forecast.add_argument("horizon_seconds", type=int)
+    forecast.add_argument("--lookback-seconds", type=int, default=86400)
     slo = sub.add_parser("slo-evaluate", help="Evaluate request-based SLO evidence over a time window")
     slo.add_argument("subject")
     slo.add_argument("target", type=float)
@@ -575,6 +585,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.provider_operations(args.limit, args.state, args.scope)
         elif args.command == "provider-reconcile":
             status, result = client.reconcile_provider_operation(args.provider_id, args.operation_id, args.scope)
+        elif args.command == "capacity-forecast":
+            status, result = client.forecast_capacity(args.subject, args.horizon_seconds, args.lookback_seconds)
         elif args.command == "slo-evaluate":
             status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds, args.service_id)
         elif args.command == "evidence-add":
