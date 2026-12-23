@@ -61,7 +61,19 @@ def make_certs(directory):
     def run(args):
         subprocess.run(["openssl",*args],check=True,capture_output=True,text=True)
     run(["req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(path/"ca.key"),
-         "-out",str(path/"ca.crt"),"-subj","/CN=AEGIS-Test-CA","-days","2"])
+         "-out",str(path/"ca.crt"),"-subj","/CN=AEGIS-Test-CA","-days","2",
+         "-addext","basicConstraints=critical,CA:TRUE,pathlen:0",
+         "-addext","keyUsage=critical,keyCertSign,cRLSign",
+         "-addext","subjectKeyIdentifier=hash",
+         "-addext","authorityKeyIdentifier=keyid:always"])
+    ca_certificate = x509.load_pem_x509_certificate((path/"ca.crt").read_bytes())
+    ca_key_usage = ca_certificate.extensions.get_extension_for_class(
+        x509.KeyUsage
+    ).value
+    if not (ca_key_usage.key_cert_sign and ca_key_usage.crl_sign):
+        raise AssertionError("test CA must be authorized for certificate and CRL signing")
+    ca_certificate.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    ca_certificate.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
     run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"server.key"),
          "-out",str(path/"server.csr"),"-subj","/CN=localhost"])
     (path/"server.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
