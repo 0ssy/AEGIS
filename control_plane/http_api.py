@@ -22,6 +22,9 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
+from .authorization import AuthorizationStore
+from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor
+from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
 from .backup_crypto import BackupEncryptionError
 from .backup_transfer import BackupTransferError
@@ -144,6 +147,10 @@ class AegisHTTPAPI:
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
         developer_source_provider: Any = None,
         artifact_registry: Any = None,
+        authorization_store: Optional[AuthorizationStore] = None,
+        api_principal_id: str = "local-api",
+        provider_catalog: Optional[ProviderCatalog] = None,
+        operational_evidence_store: Optional[OperationalEvidenceStore] = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -176,6 +183,12 @@ class AegisHTTPAPI:
         self.developer_platform_store = developer_platform_store
         self.developer_source_provider = developer_source_provider
         self.artifact_registry = artifact_registry
+        self.authorization_store = authorization_store
+        if not isinstance(api_principal_id, str) or not api_principal_id.strip():
+            raise ValueError("api_principal_id must be a non-empty string")
+        self.api_principal_id = api_principal_id
+        self.provider_catalog = provider_catalog
+        self.operational_evidence_store = operational_evidence_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -253,6 +266,37 @@ class AegisHTTPAPI:
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
                     return
+                if api.authorization_store is not None:
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    scope_values = query.get("scope", [])
+                    scope = scope_values[0] if len(scope_values) == 1 else None
+                    parts = [part for part in path.split("/") if part]
+                    if scope is None and len(parts) >= 2 and parts[0] == "v1":
+                        reserved = {"projects", "deployments", "builds", "providers", "intelligence",
+                                    "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
+                        scope = unquote(parts[1]) if parts[1] not in reserved else None
+                    resource = "project/" + scope + "/api" if scope else "org/default/api"
+                    if path.startswith("/v1/providers"):
+                        permission = "providers.read" if method == "GET" else "providers.manage"
+                    elif path.startswith("/v1/audit"):
+                        permission = "audit.read"
+                    elif path.startswith("/v1/intelligence/assessments"):
+                        permission = "incidents.read" if method == "GET" else "telemetry.write"
+                    elif path.startswith("/v1/intelligence/evidence"):
+                        permission = "telemetry.write"
+                    elif path.startswith("/v1/projects"):
+                        permission = "telemetry.read" if method == "GET" else "projects.write"
+                    elif path.startswith("/v1/deployments"):
+                        permission = "deployments.read" if method == "GET" else "deployments.write"
+                    elif path.startswith("/v1/secrets"):
+                        permission = "telemetry.read" if method == "GET" else "secrets.manage"
+                    else:
+                        permission = "telemetry.read" if method == "GET" else "deployments.write"
+                    decision = api.authorization_store.authorize(api.api_principal_id, permission, resource)
+                    if not decision.allowed:
+                        self._send(403, {"error": "forbidden", "permission": permission,
+                                         "resource": resource, "decision_id": decision.decision_id})
+                        return
                 if method == "GET" and path == "/openapi.json":
                     contract = Path(__file__).resolve().parent.parent / "api" / "openapi.json"
                     try:
@@ -324,6 +368,74 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/audit" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization and audit store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit must be an integer") from exc
+                        if not 1 <= limit <= 10000:
+                            raise APIError(400, "limit must be between 1 and 10000")
+                        self._send(200, {"events": api.authorization_store.audit_events(limit=limit),
+                                         "chain_valid": api.authorization_store.verify_audit_chain()})
+                        return
+                    if path == "/v1/providers" and method == "GET":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        self._send(200, {"providers": _json_value(api.provider_catalog.list())})
+                        return
+                    if path == "/v1/providers" and method == "POST":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        payload = self._body()
+                        required = {"provider_id", "display_name", "provider_type", "endpoint", "capabilities"}
+                        if set(payload) - (required | {"enabled"}) or not required.issubset(payload):
+                            raise APIError(400, "provider registration requires identity, endpoint, and capabilities")
+                        try:
+                            descriptor = ProviderDescriptor(
+                                provider_id=payload["provider_id"], display_name=payload["display_name"],
+                                provider_type=payload["provider_type"], endpoint=payload["endpoint"],
+                                capabilities=ProviderCapabilities(**payload["capabilities"]),
+                                enabled=payload.get("enabled", True))
+                            api.provider_catalog.register(descriptor)
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, "invalid provider descriptor: " + str(exc)) from exc
+                        self._send(201, {"provider": _json_value(descriptor)})
+                        return
+                    if path == "/v1/intelligence/evidence" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"subject", "evidence_type", "payload"}:
+                            raise APIError(400, "evidence requires subject, evidence_type, and payload")
+                        try:
+                            evidence_id = api.operational_evidence_store.record(
+                                payload["subject"], payload["evidence_type"], payload["payload"])
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, "invalid evidence: " + str(exc)) from exc
+                        self._send(201, {"evidence_id": evidence_id, "recorded": True})
+                        return
+                    if path == "/v1/intelligence/assessments" and method in {"GET", "POST"}:
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        if method == "GET":
+                            query = parse_qs(urlsplit(self.path).query)
+                            subject = query.get("subject", [None])[0]
+                        else:
+                            payload = self._body()
+                            if set(payload) != {"subject"}:
+                                raise APIError(400, "assessment request requires subject")
+                            subject = payload["subject"]
+                        if not isinstance(subject, str) or not subject.strip():
+                            raise APIError(400, "subject is required")
+                        try:
+                            assessment = api.operational_evidence_store.assess(subject)
+                        except IntelligenceError as exc:
+                            raise APIError(404, str(exc)) from exc
+                        self._send(200, {"assessment": _json_value(assessment)})
+                        return
                     if path == "/v1/artifacts" and method == "GET":
                         if api.artifact_registry is None:
                             raise APIError(503, "local artifact registry is not configured")
