@@ -268,6 +268,15 @@ class AegisAPIClient:
     def register_provider(self, descriptor):
         return self.request("POST", "/v1/providers", descriptor)
 
+    def provider_operation(self, provider_id, operation):
+        return self.request("POST", "/v1/providers/" + quote(provider_id, safe="") + "/operations", operation)
+
+    def provider_operations(self, limit=100, state=None):
+        query = {"limit": str(limit)}
+        if state:
+            query["state"] = state
+        return self.request("GET", "/v1/providers/operations?" + urlencode(query))
+
     def record_evidence(self, subject, evidence_type, payload):
         return self.request("POST", "/v1/intelligence/evidence", {
             "subject": subject, "evidence_type": evidence_type, "payload": payload,
@@ -423,6 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
     provider_health.add_argument("provider_id")
     provider_add = sub.add_parser("provider-register", help="Register a provider descriptor from JSON")
     provider_add.add_argument("descriptor_file")
+    provider_op = sub.add_parser("provider-operation", help="Execute an idempotent provider lifecycle operation from JSON")
+    provider_op.add_argument("provider_id")
+    provider_op.add_argument("operation_file")
+    provider_ops = sub.add_parser("provider-operations", help="List durable provider lifecycle operations")
+    provider_ops.add_argument("--limit", type=int, default=100)
+    provider_ops.add_argument("--state", choices=("RUNNING", "SUCCEEDED", "FAILED"))
     evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
     evidence.add_argument("subject")
     evidence.add_argument("evidence_type")
@@ -525,6 +540,16 @@ def main(argv: Optional[list[str]] = None) -> int:
             if not isinstance(descriptor, dict):
                 raise CLIError("provider descriptor file must contain a JSON object")
             status, result = client.register_provider(descriptor)
+        elif args.command == "provider-operation":
+            try:
+                operation = json.loads(Path(args.operation_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read provider operation JSON: {exc}") from exc
+            if not isinstance(operation, dict):
+                raise CLIError("provider operation file must contain a JSON object")
+            status, result = client.provider_operation(args.provider_id, operation)
+        elif args.command == "provider-operations":
+            status, result = client.provider_operations(args.limit, args.state)
         elif args.command == "evidence-add":
             try:
                 payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))

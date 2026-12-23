@@ -166,3 +166,35 @@ the status text.
 F, G and H remain **IN PROGRESS**. This guide makes the first acceptance
 environment reproducible and separates local software evidence from external
 operational evidence. It does not claim that the external gates have been run.
+
+
+## Provider lifecycle acceptance
+
+The local provider lifecycle is driven through the authenticated control-plane API.
+Create a JSON request file, for example:
+
+```json
+{
+  "operation": "provision_volume",
+  "idempotency_key": "project-a-volume-web-001",
+  "scope": "project-a",
+  "resource_id": "web-data",
+  "capacity_bytes": 1073741824
+}
+```
+
+Execute and inspect the durable ledger:
+
+```powershell
+python -m control_plane.cli provider-operation local-NODE_ID provision-volume.json
+python -m control_plane.cli provider-operations --state RUNNING
+python -m control_plane.cli provider-operations --state SUCCEEDED
+```
+
+Replace `local-NODE_ID` with the registered local provider ID returned by
+`provider-list`. Use a new idempotency key for each distinct operation; reusing
+a key with a different request is rejected. Supported lifecycle operations are
+`provision_volume`, `delete_volume`, `create_snapshot`, `delete_snapshot`,
+`create_backup`, `delete_backup`, and `restore_backup`. A crash that leaves
+an operation RUNNING is deliberately not replayed automatically; inspect the
+provider and reconcile it manually before issuing a new operation key.
