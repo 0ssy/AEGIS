@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
 from .authorization import AuthorizationStore
+from .oidc import OIDCError
 from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
@@ -152,6 +153,7 @@ class AegisHTTPAPI:
         provider_catalog: Optional[ProviderCatalog] = None,
         provider_adapters: Optional[Mapping[str, Any]] = None,
         operational_evidence_store: Optional[OperationalEvidenceStore] = None,
+        oidc_verifier: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -185,6 +187,12 @@ class AegisHTTPAPI:
         self.developer_source_provider = developer_source_provider
         self.artifact_registry = artifact_registry
         self.authorization_store = authorization_store
+        if oidc_verifier is not None:
+            if authorization_store is None:
+                raise ValueError("OIDC authentication requires the scoped authorization store")
+            if not callable(getattr(oidc_verifier, "verify", None)):
+                raise ValueError("oidc_verifier must expose verify(token)")
+        self.oidc_verifier = oidc_verifier
         if not isinstance(api_principal_id, str) or not api_principal_id.strip():
             raise ValueError("api_principal_id must be a non-empty string")
         self.api_principal_id = api_principal_id
@@ -232,7 +240,13 @@ class AegisHTTPAPI:
                 supplied = header[len(prefix):]
                 if api.authorization_store is not None:
                     principal_id = api.authorization_store.authenticate_token(supplied)
-                    if principal_id is None:
+                    if principal_id is None and api.oidc_verifier is not None:
+                        try:
+                            identity = api.oidc_verifier.verify(supplied)
+                            principal_id = identity.get("principal_id")
+                        except OIDCError:
+                            return False
+                    if not isinstance(principal_id, str) or not principal_id.strip():
                         return False
                     self._principal_id = principal_id
                     return True
