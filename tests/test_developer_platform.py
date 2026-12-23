@@ -51,7 +51,7 @@ class TestDeveloperPlatformStore(unittest.TestCase):
         self.store.close()
         self.store = DeveloperPlatformStore(self.path)
         loaded = self.store.get_service("sample", "staging", "web")
-        self.assertEqual(loaded.definition, definition)
+        self.assertEqual(loaded.definition, dict(definition, dockerfile="Dockerfile"))
         self.assertEqual(loaded.revision, 1)
         updated = dict(definition, generation=2)
         self.assertEqual(self.store.put_service("sample", "staging", "web", updated).revision, 2)
