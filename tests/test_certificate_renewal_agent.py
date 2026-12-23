@@ -60,6 +60,16 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.authority.close()
         self.temp.cleanup()
 
+    def _current_generation(self):
+        current = self.identity_dir / "current"
+        if current.is_symlink():
+            return current.resolve()
+        return self.identity_dir / "generations" / current.read_text(encoding="ascii").strip()
+
+    def _current_marker(self):
+        current = self.identity_dir / "current"
+        return current.readlink() if current.is_symlink() else current.read_text(encoding="ascii")
+
     def _agent(self, *, clock, client_factory, callback=None, valid_days=30):
         return NodeCertificateRenewalAgent(
             node_id="worker-a",
@@ -76,7 +86,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         )
 
     def test_not_due_certificate_is_left_untouched(self):
-        old_link = (self.identity_dir / "current").readlink()
+        old_link = self._current_marker()
         calls = []
         def factory(*args, **kwargs):
             calls.append(True)
@@ -90,7 +100,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.assertEqual((self.identity_dir / "current").readlink(), old_link)
 
     def test_due_certificate_renews_and_atomically_switches_matching_pair(self):
-        old_cert = agent_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        old_cert = agent_cert = (self._current_generation() / "cert.pem").read_bytes()
         calls = []
         enrollment = self.enrollment
         class FakeClient:
@@ -111,7 +121,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.assertEqual(calls, ["worker-a"])
         self.assertNotEqual((self.identity_dir / "current").readlink(), old_link)
         new_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
-        new_key = (self.identity_dir / "current" / "key.pem").read_bytes()
+        new_key = (self._current_generation() / "key.pem").read_bytes()
         self.assertNotEqual(new_cert, old_cert)
         self.assertIn(b"ENCRYPTED", new_key)
         self.assertTrue(self.authority.verify_identity(new_cert, "node", "worker-a"))
