@@ -43,6 +43,11 @@ class OIDCBrowserFlowTests(unittest.TestCase):
             token_exchange=exchange,
         )
 
+    def begin(self):
+        started = self.flow.begin()
+        self.verifier.nonce = parse_qs(urlsplit(started["authorization_url"]).query)["nonce"][0]
+        return started
+
     def test_begin_uses_s256_pkce_state_nonce_and_openid_scope(self):
         started = self.flow.begin()
         query = parse_qs(urlsplit(started["authorization_url"]).query)
