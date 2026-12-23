@@ -65,6 +65,9 @@ operational acceptance, and documentation evidence all pass.
   provisioning occurred.
 - Authenticated provider catalogue list/register endpoints and CLI workflows
   are integrated into the control plane.
+- Each local runtime registers an `aegis-local` provider adapter backed by the
+  existing deployment service and volume/snapshot/backup operations. Its
+  conformance check is refreshed after runtime startup.
 
 ### Remaining acceptance work
 - Production local/self-managed adapters for compute, storage, networking,
