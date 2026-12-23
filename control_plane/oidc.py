@@ -253,7 +253,7 @@ class OIDCVerifier:
             raise OIDCError("OIDC token is not yet valid")
 
         acr = claims.get("acr")
-        if self.mfa_acr_values and acr not in self.mfa_acr_values:
+        if self.mfa_acr_values and acr is not None and acr not in self.mfa_acr_values:
             raise OIDCError("OIDC token authentication context is not permitted")
         if self.require_mfa:
             amr = claims.get("amr", [])
