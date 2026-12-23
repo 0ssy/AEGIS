@@ -55,6 +55,26 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.runtime.close()
         self.temp.cleanup()
 
+    def test_oidc_verifier_is_wired_into_local_api(self):
+        verifier = SimpleNamespace(
+            verify=lambda token: {"principal_id": "oidc:test-principal"}
+        )
+        runtime = LocalControlPlaneRuntime(
+            data_dir=str(self.root / "oidc-state"),
+            node_id="node-oidc",
+            build_roots=(str(self.root),),
+            api_token="test-token-" + "o" * 40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+            oidc_verifier=verifier,
+        )
+        try:
+            self.assertIs(runtime.api.oidc_verifier, verifier)
+            self.assertIsNotNone(runtime.api.authorization_store)
+        finally:
+            runtime.close()
+
     def test_storage_encryption_keyring_is_wired_into_default_provider(self):
         runtime = LocalControlPlaneRuntime(
             data_dir=str(self.root / "encrypted-storage-state"),
