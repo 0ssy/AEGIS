@@ -594,6 +594,11 @@ class TestAegisHTTPAPI(unittest.TestCase):
             status, body = self.request("/v1/projects/project-b")
             self.assertEqual(status, 403)
             self.assertEqual(body["resource"], "project/project-b/api")
+            status, _ = self.request("/v1/scopes/project-a")
+            self.assertEqual(status, 200)
+            status, body = self.request("/v1/scopes/project-b")
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
 
     def test_deployment_write_uses_body_scope_for_tenant_authorization(self):
         from control_plane.authorization import AuthorizationStore
