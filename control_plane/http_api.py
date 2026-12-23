@@ -976,7 +976,7 @@ class AegisHTTPAPI:
                 self._dispatch("POST")
 
             def do_PUT(self):
-                self._send(405, {"error": "method not allowed"})
+                self._dispatch("PUT")
 
             def do_DELETE(self):
                 self._dispatch("DELETE")
