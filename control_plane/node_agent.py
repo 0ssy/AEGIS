@@ -677,9 +677,9 @@ class DockerCLIAdapter:
                 os.close(descriptor)
                 try:
                     secure_private_path(env_file)
-                    with open(env_file, "w", encoding="utf-8", newline="\\n") as handle:
+                    with open(env_file, "w", encoding="utf-8", newline="\n") as handle:
                         for key, value in sorted(environment.items()):
-                            handle.write(f"{key}={value}\\n")
+                            handle.write(f"{key}={value}\n")
                         handle.flush()
                         os.fsync(handle.fileno())
                 except Exception:
