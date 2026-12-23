@@ -10,6 +10,7 @@ from dataclasses import asdict, is_dataclass
 from contextlib import nullcontext
 from enum import Enum
 import hmac
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -59,6 +60,34 @@ def _ingress_route_value(route: IngressRoute) -> dict:
     value.pop("certificate_file", None)
     value.pop("private_key_file", None)
     return value
+
+def _build_provenance(
+    *, project_id: str, environment_id: str, service_id: str,
+    service_revision: int, build_id: str, definition: Mapping[str, Any],
+    status: str, artifact_id: Any,
+) -> tuple[dict[str, Any], str]:
+    source = definition.get("source")
+    manifest = {
+        "schema_version": 1,
+        "platform": "AEGIS",
+        "project_id": project_id,
+        "environment_id": environment_id,
+        "service_id": service_id,
+        "service_revision": service_revision,
+        "build_id": build_id,
+        "source": (
+            {"type": "git", "revision": source["revision"]}
+            if source is not None else {"type": "local-path", "pinned": False}
+        ),
+        "dockerfile": definition.get("dockerfile", "Dockerfile"),
+        "builder_policy": {"network": "none", "pull": False, "build_arguments": False},
+        "generation": definition["generation"],
+        "status": status,
+        "artifact_id": artifact_id,
+    }
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return manifest, hashlib.sha256(encoded).hexdigest()
+
 
 def _storage_value(value: Any) -> Any:
     """Serialize storage records without disclosing host filesystem paths."""
@@ -436,19 +465,33 @@ class AegisHTTPAPI:
                                         )
                                         result = api.deployment_service.deploy(request)
                                     build_record = getattr(result, "build", None)
+                                    deployment_status = getattr(getattr(result, "status", None), "value", "UNKNOWN")
+                                    artifact_id = getattr(build_record, "artifact_id", None)
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, definition=definition,
+                                        status=deployment_status, artifact_id=artifact_id,
+                                    )
                                     store.record_deployment(
                                         project_id=project_id, environment_id=environment_id,
                                         service_id=service_id, service_revision=service.revision,
-                                        build_id=build_id,
-                                        status=getattr(getattr(result, "status", None), "value", "UNKNOWN"),
+                                        build_id=build_id, status=deployment_status,
                                         generation=definition["generation"],
                                         target_node_id=getattr(result, "target_node_id", definition["node_id"]),
-                                        artifact_id=getattr(build_record, "artifact_id", None),
-                                        reason=getattr(result, "reason", None),
+                                        artifact_id=artifact_id, reason=getattr(result, "reason", None),
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
                                     )
                                 except APIError:
                                     raise
                                 except Exception as exc:
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, definition=definition,
+                                        status="FAILED", artifact_id=None,
+                                    )
                                     store.record_deployment(
                                         project_id=project_id, environment_id=environment_id,
                                         service_id=service_id, service_revision=service.revision,
@@ -456,6 +499,8 @@ class AegisHTTPAPI:
                                         generation=definition["generation"],
                                         target_node_id=definition["node_id"],
                                         reason=str(exc)[:1000],
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
                                     )
                                     raise APIError(422, str(exc)[:1000]) from exc
                                 self._send(202, {"project_id": project_id, "environment_id": environment_id,
