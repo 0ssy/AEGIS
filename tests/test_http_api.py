@@ -16,6 +16,7 @@ from control_plane.builds import BuildRecord, BuildStatus
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
+from control_plane.provider_lifecycle import ProviderOperationStore
 from control_plane.ingress import IngressController, IngressRouteStore
 from control_plane.rollouts import RolloutStore, RolloutPhase
 from control_plane.volume_replication import VolumeReplicationStore
@@ -106,6 +107,30 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 return response.status,json.loads(response.read())
         except HTTPError as exc:
             return exc.code,json.loads(exc.read())
+
+    def test_provider_lifecycle_api_executes_and_lists_scoped_operations(self):
+        class Adapter:
+            def provision_volume(self, scope, volume_id, capacity_bytes):
+                return {"scope": scope, "volume_id": volume_id, "capacity_bytes": capacity_bytes}
+        with tempfile.TemporaryDirectory() as directory:
+            self.api.provider_operation_store = ProviderOperationStore(
+                str(Path(directory) / "provider-ops.sqlite"), {"test-provider": Adapter()}
+            )
+            status, created = self.request(
+                "/v1/providers/test-provider/operations",
+                method="POST",
+                body={"operation":"provision_volume","idempotency_key":"http-key-1",
+                      "scope":"project-a","resource_id":"data","capacity_bytes":4096},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(created["operation"]["state"], "SUCCEEDED")
+            status, listed = self.request("/v1/providers/operations?scope=project-a")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(listed["operations"]), 1)
+            self.assertEqual(listed["operations"][0]["idempotency_key"], "http-key-1")
+            status, other_scope = self.request("/v1/providers/operations?scope=project-b")
+            self.assertEqual(status, 200)
+            self.assertEqual(other_scope["operations"], [])
 
     def test_rollout_history_endpoints_list_details_and_events(self):
         record = self.rollout_store.create(
