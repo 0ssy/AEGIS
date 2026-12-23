@@ -29,6 +29,7 @@ from .backup_crypto import (
     is_encrypted_backup, validate_keyring,
 )
 from .volume_encryption import VolumeEncryptionError
+from .file_security import secure_private_path
 
 
 class StorageError(RuntimeError):
@@ -141,10 +142,7 @@ class LocalFilesystemVolumeProvider:
         if requested_root.exists() and requested_root.is_symlink():
             raise ValueError("storage root must not be a symlink")
         requested_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(requested_root, 0o700)
-        except OSError:
-            pass
+        secure_private_path(requested_root, directory=True)
         self.root = requested_root.resolve(strict=True)
         if not isinstance(require_encrypted_storage, bool):
             raise ValueError("require_encrypted_storage must be a boolean")
@@ -188,10 +186,7 @@ class LocalFilesystemVolumeProvider:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             if directory.is_symlink():
                 raise ValueError("storage directories must not be symlinks")
-            try:
-                os.chmod(directory, 0o700)
-            except OSError:
-                pass
+            secure_private_path(directory, directory=True)
         if encryption_verifier is not None:
             volume_root_encrypted = bool(
                 encryption_verifier.verify(str(self.volumes_dir))
@@ -459,6 +454,7 @@ class LocalFilesystemVolumeProvider:
                 if path.parent.is_symlink() or path.exists() or path.is_symlink():
                     raise VolumeConflictError("volume path already exists or is unsafe")
                 path.mkdir(mode=0o700)
+                secure_private_path(path, directory=True)
                 self._fsync_directory(path.parent)
                 if self.quota_backend is not None:
                     if inode_limit is None:
