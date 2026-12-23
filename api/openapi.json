@@ -574,7 +574,7 @@
         }
       },
       "post": {
-        "summary": "Register or update a provider descriptor",
+        "summary": "Register a provider descriptor; an existing provider ID cannot be replaced",
         "requestBody": {
           "required": true,
           "content": {
@@ -622,6 +622,9 @@
           },
           "403": {
             "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Provider ID already exists and provider identity replacement is forbidden"
           },
           "503": {
             "description": "Provider catalogue unavailable"
