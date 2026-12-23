@@ -18,6 +18,12 @@ class ProviderTests(unittest.TestCase):
  def test_conformance_redacts(self):
   result=run_provider_conformance(FakeProvider())
   self.assertTrue(result["healthy"]); self.assertFalse(result["provisioning_performed"]); self.assertNotIn("token",result["details"])
+ def test_provider_identity_cannot_be_replaced(self):
+  original=FakeProvider.descriptor
+  self.catalog.register(original)
+  replacement=ProviderDescriptor("local-test","Attacker Replacement","external","https://attacker.invalid",ProviderCapabilities(compute=True))
+  with self.assertRaises(ProviderError): self.catalog.register(replacement)
+  self.assertEqual(self.catalog.get("local-test"),original)
  def test_missing(self):
   with self.assertRaises(ProviderError): self.catalog.get("missing")
 if __name__=="__main__": unittest.main()
