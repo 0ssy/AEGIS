@@ -90,6 +90,31 @@ class AegisClient:
         )
         return self.request("GET", path)
 
+    def deployment_events(
+        self, project_id: str, environment_id: str, service_id: str,
+        *, after_id: int = 0, timeout: int = 15,
+    ) -> str:
+        if not isinstance(after_id, int) or isinstance(after_id, bool) or after_id < 0:
+            raise ValueError("after_id must be a non-negative integer")
+        if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= 60:
+            raise ValueError("timeout must be between 1 and 60 seconds")
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(environment_id, safe='')}"
+            f"/services/{quote(service_id, safe='')}/events?{urlencode({'after_id': after_id, 'timeout': timeout})}"
+        )
+        request = Request(
+            self.base_url + path,
+            headers={"Accept": "text/event-stream", "Authorization": "Bearer " + self.token},
+            method="GET",
+        )
+        try:
+            with urlopen(request, timeout=timeout + 5) as response:
+                return response.read().decode("utf-8")
+        except HTTPError as exc:
+            raise AegisSDKError("deployment event stream was rejected", status=exc.code) from exc
+        except (URLError, TimeoutError, OSError, UnicodeDecodeError) as exc:
+            raise AegisSDKError("cannot read deployment event stream") from exc
+
     def promote_service(self, project_id: str, source_environment: str, service_id: str, target_environment: str):
         path = (
             f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(source_environment, safe='')}"
