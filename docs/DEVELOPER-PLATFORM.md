@@ -280,10 +280,11 @@ New authenticated endpoints:
 - `POST /v1/intelligence/assessments`: create an assessment from recorded
   evidence. Assessments are advisory and cannot execute remediation.
 
-The local node heartbeat path now records workload health evidence per node
-and deployment-state evidence per project scope. It records the observation
-time, source, workload count and observed status summary. This is not yet
-host-level capacity telemetry or fleet-wide causal intelligence.
+The local node heartbeat path records workload health evidence per node,
+deployment-state evidence per project scope, and capacity evidence derived
+from CPU load, available memory and disk ratios. Capacity pressure thresholds
+are explicit in each evidence record. This is not yet remote fleet-wide
+telemetry or causal intelligence.
 
 These endpoints and stores are an integration increment, not completion of
 F, G or H. Human/service identity federation, tenant isolation, remote audit
