@@ -42,8 +42,9 @@ operational acceptance, and documentation evidence all pass.
 - Findings and next steps trace back to stored evidence IDs.
 - Assessment authority is ADVISORY_ONLY: it cannot approve or execute remediation,
   issue commands, or bypass authorization.
-- The local runtime now records node health and project deployment evidence from
-  authenticated local-node heartbeats.
+- The local runtime now records node health, project deployment and resource
+  capacity evidence from authenticated local-node heartbeats, with explicit
+  CPU-load and free-capacity thresholds.
 - Authenticated HTTP endpoints accept typed evidence and return assessments;
   CLI commands expose evidence ingestion and assessment retrieval.
 
