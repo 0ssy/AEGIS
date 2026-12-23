@@ -39,7 +39,16 @@ def _environment_config():
         "audience": os.environ.get("AEGIS_OIDC_AUDIENCE", "").strip(),
         "jwks_uri": os.environ.get("AEGIS_OIDC_JWKS_URI", "").strip(),
     }
+    browser_names = {
+        "authorization_endpoint": os.environ.get("AEGIS_OIDC_AUTHORIZATION_ENDPOINT", "").strip(),
+        "token_endpoint": os.environ.get("AEGIS_OIDC_TOKEN_ENDPOINT", "").strip(),
+        "redirect_uri": os.environ.get("AEGIS_OIDC_REDIRECT_URI", "").strip(),
+        "public_origin": os.environ.get("AEGIS_OIDC_PUBLIC_ORIGIN", "").strip(),
+    }
+    browser_configured = any(browser_names.values())
     oidc_configured = any(oidc_values.values())
+    if browser_configured and not oidc_configured:
+        raise ValueError("browser OIDC configuration requires the issuer, audience and JWKS settings")
     verifier = None
     browser_flow = None
     browser_store = None
@@ -57,13 +66,6 @@ def _environment_config():
             jwks_uri=oidc_values["jwks_uri"],
             require_mfa=require_mfa_value == "true", mfa_acr_values=acr_values,
         )
-        browser_names = {
-            "authorization_endpoint": os.environ.get("AEGIS_OIDC_AUTHORIZATION_ENDPOINT", "").strip(),
-            "token_endpoint": os.environ.get("AEGIS_OIDC_TOKEN_ENDPOINT", "").strip(),
-            "redirect_uri": os.environ.get("AEGIS_OIDC_REDIRECT_URI", "").strip(),
-            "public_origin": os.environ.get("AEGIS_OIDC_PUBLIC_ORIGIN", "").strip(),
-        }
-        browser_configured = any(browser_names.values())
         if browser_configured:
             missing = [key for key, value in browser_names.items() if not value]
             if missing:
