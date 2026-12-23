@@ -555,6 +555,29 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertTrue(store.verify_audit_chain())
             self.assertEqual(store.audit_events()[-1]["outcome"], "DENY")
 
+    def test_audit_api_supports_cursor_pagination(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, first = self.request("/v1/audit?limit=1&after_sequence=0")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(first["events"]), 1)
+            self.assertEqual(first["events"][0]["sequence"], 1)
+            self.assertEqual(first["next_after_sequence"], 1)
+            self.assertTrue(first["chain_valid"])
+            status, second = self.request(
+                "/v1/audit?limit=1&after_sequence=" + str(first["next_after_sequence"])
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(second["events"]), 1)
+            self.assertEqual(second["events"][0]["sequence"], 2)
+            self.assertEqual(second["next_after_sequence"], 2)
+            status, invalid = self.request("/v1/audit?after_sequence=-1")
+            self.assertEqual(status, 400)
+
     def test_iam_api_grants_lists_and_revokes_scoped_roles(self):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
