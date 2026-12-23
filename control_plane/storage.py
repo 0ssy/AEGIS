@@ -757,7 +757,8 @@ class LocalFilesystemVolumeProvider:
                             if "\\" in relative_name or ":" in relative_name:
                                 raise StorageError("snapshot refuses platform-ambiguous path names")
                             archive.add(item, arcname=relative_name, recursive=False)
-                with plaintext_path.open("rb") as handle:
+                with plaintext_path.open("r+b") as handle:
+                    handle.flush()
                     os.fsync(handle.fileno())
                 source_path = plaintext_path
                 if encryption_key_id is not None:
@@ -1156,7 +1157,8 @@ class LocalFilesystemVolumeProvider:
                         )
                     else:
                         shutil.copyfile(source, temporary)
-                        with open(temporary, "rb") as handle:
+                        with open(temporary, "r+b") as handle:
+                            handle.flush()
                             os.fsync(handle.fileno())
                     size, digest = self._digest_file(Path(temporary))
                     os.replace(temporary, final_path)
@@ -1300,7 +1302,8 @@ class LocalFilesystemVolumeProvider:
                 os.close(fd)
                 try:
                     shutil.copyfile(source, temporary)
-                    with open(temporary, "rb") as handle:
+                    with open(temporary, "r+b") as handle:
+                        handle.flush()
                         os.fsync(handle.fileno())
                     copied_size, copied_digest = self._digest_file(Path(temporary))
                     if copied_size != size or copied_digest != digest:
