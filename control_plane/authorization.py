@@ -1,6 +1,7 @@
 """Persistent scoped RBAC and tamper-evident audit for AEGIS."""
 from __future__ import annotations
 from dataclasses import dataclass
+from contextlib import contextmanager
 import hashlib, hmac, json, sqlite3, threading, time, uuid
 
 class AuthorizationError(RuntimeError): pass
@@ -34,8 +35,19 @@ class AuthorizationStore:
    CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_events BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END;
    CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_events BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END;
    """)
+ @contextmanager
  def _connect(self):
-  db=sqlite3.connect(self.database,timeout=10); db.row_factory=sqlite3.Row; db.execute("PRAGMA foreign_keys=ON"); return db
+  db=sqlite3.connect(self.database,timeout=10)
+  db.row_factory=sqlite3.Row
+  db.execute("PRAGMA foreign_keys=ON")
+  try:
+   yield db
+   db.commit()
+  except Exception:
+   db.rollback()
+   raise
+  finally:
+   db.close()
  @staticmethod
  def _canonical(value): return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False)
  def _append(self,db,actor,action,resource,outcome,details=None):
