@@ -132,6 +132,13 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         with urlopen(request,timeout=3) as response:
             self.assertEqual(response.status,200)
             self.assertIn(b'"status":"ok"',response.read())
+        provider_request = Request(
+            "http://%s:%s/v1/providers/local-node-local/health" % self.runtime.address,
+            headers={"Authorization": "Bearer " + "test-token-" + "x" * 40},
+        )
+        with urlopen(provider_request,timeout=3) as response:
+            self.assertEqual(response.status,200)
+            self.assertIn(b'"healthy":true',response.read())
 
     def test_two_local_runtimes_cannot_share_one_controller_identity(self):
         self.runtime.start()
