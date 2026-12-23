@@ -2,6 +2,7 @@
 
 from .authorization import AuthorizationDecision, AuthorizationError, AuthorizationStore, AuditIntegrityError, ROLE_PERMISSIONS
 from .providers import InfrastructureProvider, ProviderCapabilities, ProviderCatalog, ProviderDescriptor, ProviderError, run_provider_conformance
+from intelligence.operations_intelligence import IntelligenceError, OperationalAssessment, OperationalEvidenceStore
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
 from .deployment import (
     DeploymentConflictError, DeploymentError, DeploymentRequest,
@@ -106,6 +107,7 @@ from .durable_scheduler import (
 )
 
 __all__ = [
+    "IntelligenceError", "OperationalAssessment", "OperationalEvidenceStore",
     "AuthorizationDecision", "AuthorizationError", "AuthorizationStore", "AuditIntegrityError", "ROLE_PERMISSIONS",
     "InfrastructureProvider", "ProviderCapabilities", "ProviderCatalog", "ProviderDescriptor", "ProviderError", "run_provider_conformance",
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
