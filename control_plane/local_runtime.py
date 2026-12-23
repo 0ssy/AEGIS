@@ -18,6 +18,9 @@ import uuid
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
+from .authorization import AuthorizationStore
+from .providers import ProviderCatalog
+from intelligence.operations_intelligence import OperationalEvidenceStore
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
 from .contracts import Ownership
 from .deployment import DeploymentError, DeploymentRequest, DeploymentService
@@ -123,6 +126,16 @@ class LocalControlPlaneRuntime:
             pass
 
         self.repository = SQLiteStateRepository(str(self.data_dir / "state.sqlite"))
+        self.authorization_store = AuthorizationStore(str(self.data_dir / "iam.sqlite"))
+        # The existing single local bearer token is the bootstrap administrator
+        # credential. Multi-user identity is not inferred from that token.
+        self.authorization_store.bind_role(
+            "bootstrap", "local-api", "organization_admin", "*"
+        )
+        self.provider_catalog = ProviderCatalog(str(self.data_dir / "providers.sqlite"))
+        self.operational_evidence_store = OperationalEvidenceStore(
+            str(self.data_dir / "operational-evidence.sqlite")
+        )
         self.developer_platform_store = DeveloperPlatformStore(str(self.data_dir / "developer-platform.sqlite"), clock=clock)
         self.artifact_registry = LocalArtifactRegistry(str(self.data_dir / "artifacts"), clock=clock)
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
@@ -294,6 +307,10 @@ class LocalControlPlaneRuntime:
             developer_platform_store=self.developer_platform_store,
             developer_source_provider=self.developer_source_provider,
             artifact_registry=self.artifact_registry,
+            authorization_store=self.authorization_store,
+            api_principal_id="local-api",
+            provider_catalog=self.provider_catalog,
+            operational_evidence_store=self.operational_evidence_store,
             host="127.0.0.1",
             port=api_port,
         )
@@ -562,11 +579,40 @@ class LocalControlPlaneRuntime:
         grouped = {state.scope: state.resources for state in heartbeat.actual_states}
         scopes = set(self.repository.list_scopes()) | set(grouped)
         for scope in sorted(scopes):
+            resources = grouped.get(scope, ())
             self.repository.merge_actual_for_node(
                 scope,
                 self.node_id,
-                grouped.get(scope, ()),
+                resources,
                 observed_at=heartbeat.sent_at,
+            )
+            statuses = [
+                str(item.spec.get("_aegis_status", item.spec.get("status", "unknown"))).lower()
+                for item in resources
+            ]
+            unhealthy = any(status not in {"running", "ready", "healthy"} for status in statuses)
+            self.operational_evidence_store.record(
+                "node/" + self.node_id,
+                "health",
+                {
+                    "status": "degraded" if unhealthy else "healthy",
+                    "scope": scope,
+                    "observed_at": heartbeat.sent_at,
+                    "workload_count": len(resources),
+                    "workload_statuses": statuses,
+                    "source": "authenticated-local-node-heartbeat",
+                },
+            )
+            self.operational_evidence_store.record(
+                "project/" + scope,
+                "deployment",
+                {
+                    "status": "degraded" if unhealthy else "healthy",
+                    "node_id": self.node_id,
+                    "observed_at": heartbeat.sent_at,
+                    "workload_count": len(resources),
+                    "source": "authenticated-local-node-heartbeat",
+                },
             )
 
     def _cleanup_stale_secret_env_files(self) -> None:
