@@ -1,4 +1,7 @@
 import json
+import time
+import http.client
+from http.cookies import SimpleCookie
 from pathlib import Path
 import shutil
 import tempfile
@@ -16,6 +19,8 @@ from control_plane.builds import BuildRecord, BuildStatus
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
+from control_plane.provider_lifecycle import ProviderOperationStore
+from control_plane.oidc_browser import SQLiteOIDCBrowserStore
 from control_plane.ingress import IngressController, IngressRouteStore
 from control_plane.rollouts import RolloutStore, RolloutPhase
 from control_plane.volume_replication import VolumeReplicationStore
@@ -106,6 +111,101 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 return response.status,json.loads(response.read())
         except HTTPError as exc:
             return exc.code,json.loads(exc.read())
+
+    def test_oidc_browser_routes_issue_csrf_bound_revocable_session(self):
+        class FakeFlow:
+            def __init__(self, store):
+                self.transaction_store = store
+                self.redirect_uri = "https://aegis.example.test/auth/oidc/callback"
+                self.state_ttl_seconds = 300
+                self.state = "s" * 48
+            def begin(self):
+                return {"state": self.state, "authorization_url": "https://idp.example.test/authorize?state=" + self.state}
+            def complete(self, *, code, state, browser_state):
+                if code != "test-code" or state != self.state or browser_state != self.state:
+                    from control_plane.oidc_browser import OIDCAuthorizationError
+                    raise OIDCAuthorizationError("invalid test callback")
+                return {"principal_id":"oidc:principal-a","claims":{"exp":time.time()+3600}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteOIDCBrowserStore(str(Path(directory) / "browser.sqlite"))
+            flow = FakeFlow(store)
+            api = AegisHTTPAPI(
+                repository=self.repository, deployment_service=self.deployment,
+                bearer_token=TOKEN, port=0, oidc_browser_flow=flow,
+                oidc_browser_store=store, oidc_public_origin="https://aegis.example.test",
+            )
+            thread = threading.Thread(target=api.serve_forever, daemon=True)
+            thread.start()
+            connection = http.client.HTTPConnection(*api.address, timeout=3)
+            try:
+                connection.request("GET", "/auth/oidc/start")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Location").split("?",1)[0], "https://idp.example.test/authorize")
+                cookies = SimpleCookie()
+                for value in response.headers.get_all("Set-Cookie") or []:
+                    cookies.load(value)
+                state = cookies["aegis_oidc_state"].value
+                self.assertTrue(cookies["aegis_oidc_state"]["httponly"])
+                response.read()
+
+                connection.request("GET", "/auth/oidc/callback?code=test-code&state=" + state,
+                                   headers={"Cookie":"aegis_oidc_state=" + state})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Location"), "https://aegis.example.test/dashboard")
+                session_cookies = SimpleCookie()
+                for value in response.headers.get_all("Set-Cookie") or []:
+                    session_cookies.load(value)
+                session = session_cookies["aegis_session"].value
+                csrf = session_cookies["aegis_csrf"].value
+                self.assertTrue(session_cookies["aegis_session"]["httponly"])
+                self.assertTrue(session_cookies["aegis_session"]["secure"])
+                self.assertEqual(store.authenticate_session(session), "oidc:principal-a")
+                response.read()
+
+                cookie_header = "aegis_session=" + session + "; aegis_csrf=" + csrf
+                connection.request("POST", "/auth/oidc/logout", headers={"Cookie":cookie_header})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+
+                connection.request("POST", "/auth/oidc/logout",
+                                   headers={"Cookie":cookie_header,"X-AEGIS-CSRF":csrf})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                response.read()
+                self.assertIsNone(store.authenticate_session(session))
+            finally:
+                connection.close()
+                api.shutdown()
+                api.server_close()
+                thread.join(timeout=2)
+
+    def test_provider_lifecycle_api_executes_and_lists_scoped_operations(self):
+        class Adapter:
+            def provision_volume(self, scope, volume_id, capacity_bytes):
+                return {"scope": scope, "volume_id": volume_id, "capacity_bytes": capacity_bytes}
+        with tempfile.TemporaryDirectory() as directory:
+            self.api.provider_operation_store = ProviderOperationStore(
+                str(Path(directory) / "provider-ops.sqlite"), {"test-provider": Adapter()}
+            )
+            status, created = self.request(
+                "/v1/providers/test-provider/operations",
+                method="POST",
+                body={"operation":"provision_volume","idempotency_key":"http-key-1",
+                      "scope":"project-a","resource_id":"data","capacity_bytes":4096},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(created["operation"]["state"], "SUCCEEDED")
+            status, listed = self.request("/v1/providers/operations?scope=project-a")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(listed["operations"]), 1)
+            self.assertEqual(listed["operations"][0]["idempotency_key"], "http-key-1")
+            status, other_scope = self.request("/v1/providers/operations?scope=project-b")
+            self.assertEqual(status, 200)
+            self.assertEqual(other_scope["operations"], [])
 
     def test_rollout_history_endpoints_list_details_and_events(self):
         record = self.rollout_store.create(
@@ -536,6 +636,316 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertIn("changed concurrently", body["error"])
         finally:
             store.close()
+
+
+    def test_rbac_enforces_least_privilege_at_http_boundary(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "viewer", "*")
+            self.api.authorization_store = store
+            status, body = self.request("/v1/scopes")
+            self.assertEqual(status, 200)
+            status, body = self.request(
+                "/v1/deployments", method="POST", body={"scope": "project-a"}
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(body["permission"], "deployments.write")
+            self.assertTrue(store.verify_audit_chain())
+            self.assertEqual(store.audit_events()[-1]["outcome"], "DENY")
+
+    def test_audit_api_supports_cursor_pagination(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, first = self.request("/v1/audit?limit=1&after_sequence=0")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(first["events"]), 1)
+            self.assertEqual(first["events"][0]["sequence"], 1)
+            self.assertEqual(first["next_after_sequence"], 1)
+            self.assertTrue(first["chain_valid"])
+            status, second = self.request(
+                "/v1/audit?limit=1&after_sequence=" + str(first["next_after_sequence"])
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(second["events"]), 1)
+            self.assertEqual(second["events"][0]["sequence"], 2)
+            self.assertEqual(second["next_after_sequence"], 2)
+            status, invalid = self.request("/v1/audit?after_sequence=-1")
+            self.assertEqual(status, 400)
+
+    def test_oidc_bearer_authentication_is_still_gated_by_scoped_rbac(self):
+        from control_plane.authorization import AuthorizationStore
+        from control_plane.oidc import OIDCError
+
+        class FakeOIDCVerifier:
+            def verify(self, token):
+                if token == "malformed-oidc-result":
+                    return None
+                if token != "valid-oidc-token":
+                    raise OIDCError("invalid token")
+                return {"principal_id": "oidc:subject-123"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role(
+                "bootstrap", "oidc:subject-123", "viewer", "project/project-a/*"
+            )
+            self.api.authorization_store = store
+            self.api.oidc_verifier = FakeOIDCVerifier()
+
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="valid-oidc-token"
+            )
+            self.assertEqual(status, 200)
+            status, denied = self.request(
+                "/v1/scopes/project-b", token="valid-oidc-token"
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(denied["resource"], "project/project-b/api")
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="invalid-oidc-token"
+            )
+            self.assertEqual(status, 401)
+            status, _ = self.request(
+                "/v1/scopes/project-a", token="malformed-oidc-result"
+            )
+            self.assertEqual(status, 401)
+
+    def test_iam_api_grants_lists_and_revokes_scoped_roles(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, bound = self.request("/v1/iam/roles", method="POST", body={
+                "principal_id": "alice", "role": "viewer", "scope": "project/project-a/*",
+            })
+            self.assertEqual(status, 201)
+            status, listing = self.request("/v1/iam/roles?principal_id=alice")
+            self.assertEqual(status, 200)
+            self.assertEqual(listing["bindings"][0]["role"], "viewer")
+            self.assertTrue(store.authorize(
+                "alice", "telemetry.read", "project/project-a/api"
+            ).allowed)
+            status, revoked = self.request("/v1/iam/roles/revoke", method="POST", body={
+                "principal_id": "alice", "role": "viewer", "scope": "project/project-a/*",
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(revoked["revoked"])
+            self.assertFalse(store.authorize(
+                "alice", "telemetry.read", "project/project-a/api"
+            ).allowed)
+            self.assertTrue(store.verify_audit_chain())
+
+    def test_rbac_resource_scope_isolated_between_projects(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "viewer", "project/project-a/*")
+            self.api.authorization_store = store
+            status, _ = self.request("/v1/projects/project-a")
+            self.assertEqual(status, 503)  # Authorized; catalogue intentionally not injected.
+            status, body = self.request("/v1/projects/project-b")
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
+            status, _ = self.request("/v1/scopes/project-a")
+            self.assertEqual(status, 200)
+            status, body = self.request("/v1/scopes/project-b")
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
+            status, _ = self.request("/v1/secrets?scope=project-a")
+            self.assertEqual(status, 200)
+            status, body = self.request("/v1/secrets?scope=project-b")
+            self.assertEqual(status, 403)
+            status, body = self.request("/v1/rollouts")
+            self.assertEqual(status, 400)
+            status, _ = self.request("/v1/rollouts?scope=project-a")
+            self.assertEqual(status, 200)
+
+    def test_deployment_write_uses_body_scope_for_tenant_authorization(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "developer", "project/project-a/*")
+            self.api.authorization_store = store
+            payload = {
+                "scope": "project-a", "context_path": "/srv/build/app",
+                "dockerfile": "Dockerfile", "build_id": "scoped-build",
+                "workload_id": "web", "node_id": "node-a", "generation": 2,
+                "config": {"cpu_millis": 500, "memory_mb": 256},
+                "readiness_probe": "oci_healthcheck",
+            }
+            status, _ = self.request("/v1/deployments", method="POST", body=payload)
+            self.assertEqual(status, 202)
+            other = dict(payload)
+            other["scope"] = "project-b"
+            status, body = self.request("/v1/deployments", method="POST", body=other)
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
+
+    def test_iam_api_issues_principal_tokens_and_revokes_them(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, _ = self.request("/v1/iam/roles", method="POST", body={
+                "principal_id": "build-agent", "role": "viewer", "scope": "*",
+            })
+            self.assertEqual(status, 201)
+            status, issued = self.request("/v1/iam/tokens", method="POST", body={
+                "principal_id": "build-agent", "label": "CI build agent",
+                "expires_in_seconds": 3600,
+            })
+            self.assertEqual(status, 201)
+            token_value = issued["token"]["token"]
+            token_id = issued["token"]["token_id"]
+            self.assertEqual(
+                store.authenticate_token(token_value), "build-agent"
+            )
+            status, _ = self.request("/v1/scopes", token=token_value)
+            self.assertEqual(status, 200)
+            status, denied = self.request(
+                "/v1/deployments", method="POST",
+                body={"scope": "project-a"}, token=token_value,
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(denied["permission"], "deployments.write")
+            status, metadata = self.request("/v1/iam/tokens?principal_id=build-agent")
+            self.assertEqual(status, 200)
+            self.assertNotIn(token_value, json.dumps(metadata))
+            status, revoked = self.request(
+                "/v1/iam/tokens/revoke", method="POST",
+                body={"token_id": token_id},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(revoked["revoked"])
+            status, unauthorized = self.request("/v1/scopes", token=token_value)
+            self.assertEqual(status, 401)
+            self.assertTrue(store.verify_audit_chain())
+
+
+    def test_provider_and_intelligence_routes_use_persistent_services(self):
+        from control_plane.authorization import AuthorizationStore
+        from control_plane.providers import ProviderCatalog
+        from intelligence.operations_intelligence import OperationalEvidenceStore
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            auth = AuthorizationStore(str(root / "iam.sqlite"))
+            auth.register_token("bootstrap", "local-api", TOKEN)
+            auth.bind_role("bootstrap", "local-api", "operator", "*")
+            self.api.authorization_store = auth
+            self.api.provider_catalog = ProviderCatalog(str(root / "providers.sqlite"))
+            self.api.operational_evidence_store = OperationalEvidenceStore(
+                str(root / "evidence.sqlite")
+            )
+            status, provider = self.request("/v1/providers", method="POST", body={
+                "provider_id": "local-dev", "display_name": "Local Dev",
+                "provider_type": "local", "endpoint": "https://localhost",
+                "capabilities": {"compute": True, "persistent_storage": True},
+            })
+            self.assertEqual(status, 201)
+            status, listing = self.request("/v1/providers")
+            self.assertEqual(status, 200)
+            self.assertEqual(listing["providers"][0]["provider_id"], "local-dev")
+            status, duplicate = self.request("/v1/providers", method="POST", body={
+                "provider_id": "local-dev", "display_name": "Replacement",
+                "provider_type": "local", "endpoint": "https://attacker.invalid",
+                "capabilities": {"compute": True},
+            })
+            self.assertEqual(status, 409)
+            status, evidence = self.request(
+                "/v1/intelligence/evidence", method="POST",
+                body={"subject": "node/n1", "evidence_type": "health",
+                      "payload": {"status": "offline"}},
+            )
+            self.assertEqual(status, 201)
+            status, assessment = self.request(
+                "/v1/intelligence/assessments", method="POST",
+                body={"subject": "node/n1"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(assessment["assessment"]["severity"], "HIGH")
+            self.assertEqual(assessment["assessment"]["authority"], "ADVISORY_ONLY")
+            status, history = self.request("/v1/intelligence/assessments?subject=node%2Fn1")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(history["assessments"]), 1)
+            self.assertEqual(
+                history["assessments"][0]["assessment_id"],
+                assessment["assessment"]["assessment_id"],
+            )
+            dependency_ids = {}
+            for dependent, dependency in (("api", "database"), ("database", "storage")):
+                status, evidence = self.request(
+                    "/v1/intelligence/evidence", method="POST",
+                    body={
+                        "subject": "project/acme",
+                        "evidence_type": "dependency",
+                        "payload": {"dependent": dependent, "dependency": dependency},
+                    },
+                )
+                self.assertEqual(status, 201)
+                dependency_ids[(dependent, dependency)] = evidence["evidence_id"]
+                status, created = self.request(
+                    "/v1/intelligence/dependencies", method="POST",
+                    body={
+                        "subject": "project/acme",
+                        "dependent": dependent,
+                        "dependency": dependency,
+                        "evidence_id": evidence["evidence_id"],
+                    },
+                )
+                self.assertEqual(status, 201)
+                self.assertTrue(created["created"])
+
+            status, graph = self.request(
+                "/v1/intelligence/dependencies?subject=project%2Facme"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(graph["graph"]["edges"]), 2)
+
+            status, impact = self.request(
+                "/v1/intelligence/dependencies/impact", method="POST",
+                body={"subject": "project/acme", "failed_nodes": ["storage"]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                [item["service"] for item in impact["impact"]["impacted_services"]],
+                ["database", "api"],
+            )
+            self.assertEqual(impact["impact"]["authority"], "ADVISORY_ONLY")
+
+            status, cycle_evidence = self.request(
+                "/v1/intelligence/evidence", method="POST",
+                body={
+                    "subject": "project/acme",
+                    "evidence_type": "dependency",
+                    "payload": {"dependent": "storage", "dependency": "api"},
+                },
+            )
+            self.assertEqual(status, 201)
+            status, cycle = self.request(
+                "/v1/intelligence/dependencies", method="POST",
+                body={
+                    "subject": "project/acme",
+                    "dependent": "storage",
+                    "dependency": "api",
+                    "evidence_id": cycle_evidence["evidence_id"],
+                },
+            )
+            self.assertEqual(status, 409)
+
+            self.assertTrue(auth.verify_audit_chain())
 
 
 if __name__ == "__main__":

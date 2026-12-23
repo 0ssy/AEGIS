@@ -61,16 +61,41 @@ def make_certs(directory):
     def run(args):
         subprocess.run(["openssl",*args],check=True,capture_output=True,text=True)
     run(["req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(path/"ca.key"),
-         "-out",str(path/"ca.crt"),"-subj","/CN=AEGIS-Test-CA","-days","2"])
+         "-out",str(path/"ca.crt"),"-subj","/CN=AEGIS-Test-CA","-days","2",
+         "-addext","basicConstraints=critical,CA:TRUE,pathlen:0",
+         "-addext","keyUsage=critical,keyCertSign,cRLSign",
+         "-addext","subjectKeyIdentifier=hash",
+         "-addext","authorityKeyIdentifier=keyid:always"])
+    ca_certificate = x509.load_pem_x509_certificate((path/"ca.crt").read_bytes())
+    ca_key_usage = ca_certificate.extensions.get_extension_for_class(
+        x509.KeyUsage
+    ).value
+    if not (ca_key_usage.key_cert_sign and ca_key_usage.crl_sign):
+        raise AssertionError("test CA must be authorized for certificate and CRL signing")
+    ca_certificate.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    ca_certificate.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
     run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"server.key"),
          "-out",str(path/"server.csr"),"-subj","/CN=localhost"])
-    (path/"server.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+    (path/"server.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
+    )
     run(["x509","-req","-in",str(path/"server.csr"),"-CA",str(path/"ca.crt"),
          "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"server.crt"),
          "-days","2","-extfile",str(path/"server.ext")])
     run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"client.key"),
          "-out",str(path/"client.csr"),"-subj","/CN=AEGIS-Test-Controller"])
-    (path/"client.ext").write_text("extendedKeyUsage=clientAuth\n")
+    (path/"client.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=clientAuth\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
+    )
     run(["x509","-req","-in",str(path/"client.csr"),"-CA",str(path/"ca.crt"),
          "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"client.crt"),
          "-days","2","-extfile",str(path/"client.ext")])
@@ -459,8 +484,10 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
                 clock=lambda:NOW,
             )
+            observed_heartbeats=[]
             server=ControlPlaneHeartbeatHTTPServer(
                 receiver,host="127.0.0.1",port=0,
+                on_heartbeat=lambda heartbeat, receipt: observed_heartbeats.append((heartbeat, receipt)),
                 server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
                 client_ca=str(certs/"ca.crt"),
                 controller_lease_provider=lambda node_id: SimpleNamespace(
@@ -507,6 +534,8 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 self.assertEqual(second.sequence,2)
                 self.assertEqual(repository.load_snapshot("project-a").actual.resources,())
                 self.assertEqual(repository.node_heartbeats()[0]["sequence"],2)
+                self.assertEqual([item[0].node_id for item in observed_heartbeats], ["node-a", "node-a"])
+                self.assertEqual([item[1].sequence for item in observed_heartbeats], [1, 2])
             finally:
                 server.shutdown()
                 thread.join(timeout=3)

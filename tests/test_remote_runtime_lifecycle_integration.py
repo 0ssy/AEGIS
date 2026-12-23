@@ -505,6 +505,10 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
             "durable controller acknowledgement",
         )
         self.assertEqual(self.node_runtime.inbox.get(command.command_id)["status"], "SUCCEEDED")
+        self._wait_for(
+            lambda: not self.node_runtime.inbox.unreported_acknowledgements(),
+            "node acknowledgement delivery confirmation",
+        )
         self.assertEqual(self.node_runtime.inbox.unreported_acknowledgements(), ())
         acknowledgement = self.repository.agent_acknowledgements(scope)[0]
         self.assertEqual(acknowledgement["node_id"], "node-a")

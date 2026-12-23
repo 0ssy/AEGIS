@@ -3,7 +3,7 @@
   "info": {
     "title": "AEGIS Developer API",
     "version": "1.0.0",
-    "description": "Authenticated local-first API for projects, environments, services, source-pinned builds, deployment history and environment promotion."
+    "description": "Authenticated local-first API for projects, environments, services, source-pinned builds, deployment history and environment promotion. Includes scoped RBAC audit, provider catalogue, and evidence-linked operational intelligence endpoints when configured."
   },
   "servers": [
     {
@@ -525,6 +525,919 @@
           },
           "503": {
             "description": "Managed progressive rollouts are not configured"
+          }
+        }
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "summary": "Read authorization audit and verify hash chain",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 100
+            }
+          },
+          {
+            "name": "after_sequence",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit events and chain verification"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "IAM store unavailable"
+          }
+        }
+      }
+    },
+    "/v1/providers": {
+      "get": {
+        "summary": "List enabled infrastructure providers",
+        "responses": {
+          "200": {
+            "description": "Provider descriptors and capabilities"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "Provider catalogue unavailable"
+          }
+        }
+      },
+      "post": {
+        "summary": "Register a provider descriptor; an existing provider ID cannot be replaced",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider_id",
+                  "display_name",
+                  "provider_type",
+                  "endpoint",
+                  "capabilities"
+                ],
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "provider_type": {
+                    "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Provider registered"
+          },
+          "400": {
+            "description": "Invalid provider descriptor"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Provider ID already exists and provider identity replacement is forbidden"
+          },
+          "503": {
+            "description": "Provider catalogue unavailable"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/evidence": {
+      "post": {
+        "summary": "Append operational evidence",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "evidence_type",
+                  "payload"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "evidence_type": {
+                    "type": "string"
+                  },
+                  "payload": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Evidence recorded"
+          },
+          "400": {
+            "description": "Invalid evidence"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "Evidence store unavailable"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/assessments": {
+      "get": {
+        "summary": "List persisted evidence-linked assessments for a subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Persisted advisory operational assessments; does not create a new assessment"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "No evidence for subject"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create and persist an evidence-linked assessment for a subject",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory operational assessment"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "No evidence for subject"
+          }
+        }
+      }
+    },
+    "/v1/iam/roles": {
+      "get": {
+        "summary": "List scoped role bindings",
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Role bindings"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      },
+      "post": {
+        "summary": "Grant a scoped role to a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "role",
+                  "scope"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "viewer",
+                      "developer",
+                      "operator",
+                      "security_admin",
+                      "organization_admin"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Role binding created"
+          },
+          "400": {
+            "description": "Invalid role binding"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      }
+    },
+    "/v1/iam/roles/revoke": {
+      "post": {
+        "summary": "Revoke a scoped role from a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id",
+                  "role",
+                  "scope"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Role binding revoked"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          },
+          "404": {
+            "description": "Role binding not found"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}/health": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Run a non-destructive conformance check for an in-process provider adapter",
+        "responses": {
+          "200": {
+            "description": "Provider healthy and conformant"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "Adapter not available in this runtime"
+          },
+          "503": {
+            "description": "Provider unhealthy or catalog unavailable"
+          }
+        }
+      }
+    },
+    "/v1/iam/tokens": {
+      "get": {
+        "summary": "List API token metadata without revealing token values",
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Token metadata"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      },
+      "post": {
+        "summary": "Issue a one-time API token for a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "expires_in_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 31536000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Issued token value is returned once"
+          },
+          "400": {
+            "description": "Invalid token request"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      }
+    },
+    "/v1/iam/tokens/revoke": {
+      "post": {
+        "summary": "Revoke an API token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token_id"
+                ],
+                "properties": {
+                  "token_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token revoked"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          },
+          "404": {
+            "description": "Token not found or already revoked"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/dependencies": {
+      "get": {
+        "summary": "Read the evidence-backed service dependency graph",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Dependency graph with evidence references"
+          },
+          "400": {
+            "description": "Invalid subject"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Register an evidence-backed service dependency",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "dependent",
+                  "dependency",
+                  "evidence_id"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "dependent": {
+                    "type": "string"
+                  },
+                  "dependency": {
+                    "type": "string"
+                  },
+                  "evidence_id": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing identical edge"
+          },
+          "201": {
+            "description": "Dependency edge created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "409": {
+            "description": "Cycle, conflicting edge or invalid evidence"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/intelligence/dependencies/impact": {
+      "post": {
+        "summary": "Trace advisory potential impact from failed dependencies",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "failed_nodes"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "failed_nodes": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory dependency impact paths; no remediation is executed"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/intelligence/slo/evaluate": {
+      "post": {
+        "summary": "Evaluate request-based SLO and error budget from integrity-checked SLI evidence",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "target",
+                  "window_seconds"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1
+                  },
+                  "window_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 2678400
+                  },
+                  "service_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory SLO evaluation: MET, BREACHED or NO_DATA"
+          },
+          "400": {
+            "description": "Invalid SLO request or SLI evidence"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          }
+        }
+      }
+    },
+    "/v1/providers/operations": {
+      "get": {
+        "summary": "List durable provider lifecycle operations filtered by project scope and state",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "RUNNING",
+                "SUCCEEDED",
+                "FAILED"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider lifecycle operation history"
+          },
+          "400": {
+            "description": "Scope or filter is invalid"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}/operations": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Execute a durable idempotent provider lifecycle operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "operation",
+                  "idempotency_key",
+                  "scope"
+                ],
+                "properties": {
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "provision_volume",
+                      "delete_volume",
+                      "create_snapshot",
+                      "delete_snapshot",
+                      "create_backup",
+                      "delete_backup",
+                      "restore_backup"
+                    ]
+                  },
+                  "idempotency_key": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "resource_id": {
+                    "type": "string"
+                  },
+                  "capacity_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "snapshot_id": {
+                    "type": "string"
+                  },
+                  "backup_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Provider lifecycle operation result"
+          },
+          "400": {
+            "description": "Invalid operation request"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Idempotency, quota, adapter or lifecycle conflict"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}/operations/{operation_id}/reconcile": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "operation_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "scope",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Reconcile a RUNNING operation using provider-observed state; UNKNOWN is never guessed",
+        "responses": {
+          "200": {
+            "description": "Verified operation state"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Provider cannot verify or operation is outside the requested scope"
+          }
+        }
+      }
+    },
+    "/auth/oidc/start": {
+      "get": {
+        "summary": "Begin OIDC authorization-code flow with PKCE and browser-bound state",
+        "responses": {
+          "303": {
+            "description": "Redirect to configured identity provider"
+          },
+          "404": {
+            "description": "Browser OIDC is not configured"
+          }
+        }
+      }
+    },
+    "/auth/oidc/callback": {
+      "get": {
+        "summary": "Complete OIDC callback, verify ID token and issue opaque session cookies",
+        "responses": {
+          "303": {
+            "description": "Redirect to dashboard with Secure session cookies"
+          },
+          "400": {
+            "description": "Invalid callback"
+          },
+          "401": {
+            "description": "OIDC authentication failed"
+          }
+        }
+      }
+    },
+    "/auth/oidc/logout": {
+      "post": {
+        "summary": "Revoke the current browser session (requires CSRF header)",
+        "responses": {
+          "303": {
+            "description": "Redirect after session revocation"
+          },
+          "401": {
+            "description": "Browser session required"
+          },
+          "403": {
+            "description": "CSRF validation failed"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/capacity/forecast": {
+      "post": {
+        "summary": "Project capacity trends using an advisory linear regression over integrity-checked telemetry",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "horizon_seconds"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "horizon_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 2678400
+                  },
+                  "lookback_seconds": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 2678400
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory forecast with AVAILABLE or INSUFFICIENT_DATA status"
+          },
+          "400": {
+            "description": "Invalid forecast request"
+          },
+          "403": {
+            "description": "RBAC permission denied"
           }
         }
       }

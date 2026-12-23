@@ -18,10 +18,17 @@ import secrets
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
+from .authorization import AuthorizationStore
+from .oidc import OIDCError
+from .oidc_browser import OIDCAuthorizationError
+from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
+from .provider_lifecycle import ProviderOperationStore, ProviderLifecycleError
+from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
 from .backup_crypto import BackupEncryptionError
 from .backup_transfer import BackupTransferError
@@ -144,6 +151,16 @@ class AegisHTTPAPI:
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
         developer_source_provider: Any = None,
         artifact_registry: Any = None,
+        authorization_store: Optional[AuthorizationStore] = None,
+        api_principal_id: str = "local-api",
+        provider_catalog: Optional[ProviderCatalog] = None,
+        provider_adapters: Optional[Mapping[str, Any]] = None,
+        provider_operation_store: Optional[ProviderOperationStore] = None,
+        operational_evidence_store: Optional[OperationalEvidenceStore] = None,
+        oidc_verifier: Any = None,
+        oidc_browser_flow: Any = None,
+        oidc_browser_store: Any = None,
+        oidc_public_origin: Optional[str] = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -176,6 +193,37 @@ class AegisHTTPAPI:
         self.developer_platform_store = developer_platform_store
         self.developer_source_provider = developer_source_provider
         self.artifact_registry = artifact_registry
+        self.authorization_store = authorization_store
+        if oidc_verifier is not None:
+            if authorization_store is None:
+                raise ValueError("OIDC authentication requires the scoped authorization store")
+            if not callable(getattr(oidc_verifier, "verify", None)):
+                raise ValueError("oidc_verifier must expose verify(token)")
+        self.oidc_verifier = oidc_verifier
+        if oidc_browser_flow is not None:
+            if oidc_browser_store is None or not callable(getattr(oidc_browser_flow, "begin", None)) or not callable(getattr(oidc_browser_flow, "complete", None)):
+                raise ValueError("browser OIDC requires a flow and shared browser store")
+            flow_store = getattr(oidc_browser_flow, "transaction_store", None)
+            if flow_store is None or getattr(flow_store, "database", None) != getattr(oidc_browser_store, "database", None):
+                raise ValueError("OIDC flow and browser sessions must use the same shared SQLite store")
+            parsed_origin = urlsplit(oidc_public_origin) if isinstance(oidc_public_origin, str) else None
+            callback = urlsplit(getattr(oidc_browser_flow, "redirect_uri", ""))
+            if parsed_origin is None or parsed_origin.scheme != "https" or not parsed_origin.hostname or parsed_origin.username or parsed_origin.password or parsed_origin.path not in {"", "/"} or parsed_origin.query or parsed_origin.fragment:
+                raise ValueError("browser OIDC requires an HTTPS origin without path, credentials, query, or fragment")
+            if callback.scheme != "https" or callback.hostname != parsed_origin.hostname or callback.path != "/auth/oidc/callback":
+                raise ValueError("OIDC redirect URI must use the configured HTTPS origin and /auth/oidc/callback path")
+        elif oidc_browser_store is not None or oidc_public_origin is not None:
+            raise ValueError("browser OIDC flow, shared store, and HTTPS origin must be configured together")
+        self.oidc_browser_flow = oidc_browser_flow
+        self.oidc_browser_store = oidc_browser_store
+        self.oidc_public_origin = oidc_public_origin.rstrip("/") if oidc_public_origin else None
+        if not isinstance(api_principal_id, str) or not api_principal_id.strip():
+            raise ValueError("api_principal_id must be a non-empty string")
+        self.api_principal_id = api_principal_id
+        self.provider_catalog = provider_catalog
+        self.provider_adapters = dict(provider_adapters or {})
+        self.provider_operation_store = provider_operation_store
+        self.operational_evidence_store = operational_evidence_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -198,6 +246,16 @@ class AegisHTTPAPI:
                 self.end_headers()
                 self.wfile.write(encoded)
 
+            def _redirect(self, location: str, cookies: tuple[str, ...] = ()) -> None:
+                self.send_response(303)
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                for cookie in cookies:
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def _send_html(self, content: bytes) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -213,13 +271,48 @@ class AegisHTTPAPI:
                 header = self.headers.get("Authorization", "")
                 prefix = "Bearer "
                 if not header.startswith(prefix):
+                    if api.oidc_browser_store is not None:
+                        cookies = SimpleCookie()
+                        try:
+                            cookies.load(self.headers.get("Cookie", ""))
+                            item = cookies.get("aegis_session")
+                            session_token = item.value if item else ""
+                        except Exception:
+                            session_token = ""
+                        principal_id = api.oidc_browser_store.authenticate_session(session_token)
+                        if isinstance(principal_id, str) and principal_id.strip():
+                            self._principal_id = principal_id
+                            self._auth_method = "session"
+                            self._session_token = session_token
+                            return True
                     return False
+                self._auth_method = "bearer"
                 supplied = header[len(prefix):]
-                return hmac.compare_digest(
+                if api.authorization_store is not None:
+                    principal_id = api.authorization_store.authenticate_token(supplied)
+                    if principal_id is None and api.oidc_verifier is not None:
+                        try:
+                            identity = api.oidc_verifier.verify(supplied)
+                            if not isinstance(identity, Mapping):
+                                return False
+                            principal_id = identity.get("principal_id")
+                        except OIDCError:
+                            return False
+                    if not isinstance(principal_id, str) or not principal_id.strip():
+                        return False
+                    self._principal_id = principal_id
+                    return True
+                if hmac.compare_digest(
                     supplied.encode("utf-8"), api._token.encode("utf-8")
-                )
+                ):
+                    self._principal_id = api.api_principal_id
+                    return True
+                return False
 
             def _body(self) -> Mapping[str, Any]:
+                cached = getattr(self, "_cached_body", None)
+                if cached is not None:
+                    return cached
                 raw_length = self.headers.get("Content-Length")
                 if raw_length is None or not raw_length.isdigit():
                     raise APIError(411, "Content-Length is required")
@@ -234,12 +327,61 @@ class AegisHTTPAPI:
                     raise APIError(400, "request body must be valid JSON") from exc
                 if not isinstance(value, dict):
                     raise APIError(400, "request body must be a JSON object")
+                self._cached_body = value
                 return value
 
             def _dispatch(self, method: str) -> None:
                 path = urlsplit(self.path).path
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
+                    return
+                if method == "GET" and path == "/auth/oidc/start":
+                    if api.oidc_browser_flow is None:
+                        self._send(404, {"error": "browser OIDC is not configured"})
+                        return
+                    try:
+                        transaction = api.oidc_browser_flow.begin()
+                    except OIDCAuthorizationError:
+                        self._send(503, {"error": "OIDC authorization could not be started"})
+                        return
+                    cookie = "aegis_oidc_state=" + transaction["state"] + "; Secure; HttpOnly; SameSite=Lax; Path=/auth/oidc/callback; Max-Age=" + str(api.oidc_browser_flow.state_ttl_seconds)
+                    self._redirect(transaction["authorization_url"], (cookie,))
+                    return
+                if method == "GET" and path == "/auth/oidc/callback":
+                    if api.oidc_browser_flow is None or api.oidc_browser_store is None:
+                        self._send(404, {"error": "browser OIDC is not configured"})
+                        return
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    codes, states = query.get("code", []), query.get("state", [])
+                    cookies = SimpleCookie()
+                    try:
+                        cookies.load(self.headers.get("Cookie", ""))
+                        item = cookies.get("aegis_oidc_state")
+                        browser_state = item.value if item else ""
+                    except Exception:
+                        browser_state = ""
+                    if len(codes) != 1 or len(states) != 1:
+                        self._send(400, {"error": "OIDC callback parameters are invalid"})
+                        return
+                    try:
+                        identity = api.oidc_browser_flow.complete(code=codes[0], state=states[0], browser_state=browser_state)
+                        expiry = identity.get("claims", {}).get("exp")
+                        now = time.time()
+                        if not isinstance(expiry, (int, float)) or expiry <= now:
+                            raise OIDCAuthorizationError("verified identity token has no valid expiry")
+                        ttl = int(expiry - now)
+                        if ttl < 60:
+                            raise OIDCAuthorizationError("identity token expires too soon for a browser session")
+                        session = api.oidc_browser_store.create_session(identity["principal_id"], ttl_seconds=min(28800, ttl))
+                    except (OIDCAuthorizationError, KeyError, TypeError, ValueError):
+                        self._send(401, {"error": "OIDC authentication failed"})
+                        return
+                    max_age = str(session["expires_in"])
+                    self._redirect(api.oidc_public_origin + "/dashboard", (
+                        "aegis_session=" + session["session_token"] + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + max_age,
+                        "aegis_csrf=" + session["csrf_token"] + "; Secure; SameSite=Strict; Path=/; Max-Age=" + max_age,
+                        "aegis_oidc_state=; Secure; HttpOnly; SameSite=Lax; Path=/auth/oidc/callback; Max-Age=0",
+                    ))
                     return
                 if method == "GET" and path in {"/dashboard", "/dashboard/"}:
                     dashboard = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
@@ -253,6 +395,101 @@ class AegisHTTPAPI:
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
                     return
+                if getattr(self, "_auth_method", None) == "session" and method not in {"GET", "HEAD", "OPTIONS"}:
+                    cookies = SimpleCookie()
+                    try:
+                        cookies.load(self.headers.get("Cookie", ""))
+                        item = cookies.get("aegis_csrf")
+                        csrf_cookie = item.value if item else ""
+                    except Exception:
+                        csrf_cookie = ""
+                    csrf_header = self.headers.get("X-AEGIS-CSRF", "")
+                    if not hmac.compare_digest(csrf_cookie, csrf_header) or not api.oidc_browser_store.verify_csrf(self._session_token, csrf_header):
+                        self._send(403, {"error": "CSRF validation failed"})
+                        return
+                if path == "/auth/oidc/logout" and method == "POST":
+                    if getattr(self, "_auth_method", None) != "session":
+                        self._send(401, {"error": "browser session required"})
+                        return
+                    api.oidc_browser_store.revoke_session(self._session_token)
+                    self._redirect(api.oidc_public_origin + "/login", (
+                        "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                        "aegis_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0",
+                    ))
+                    return
+                if api.authorization_store is not None:
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    scope_values = query.get("scope", [])
+                    scope = scope_values[0] if len(scope_values) == 1 else None
+                    parts = [part for part in path.split("/") if part]
+                    if scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "projects"]:
+                        scope = unquote(parts[2])
+                    elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "scopes"]:
+                        scope = unquote(parts[2])
+                    elif scope is None and len(parts) >= 4 and parts[0:3] == ["v1", "ingress", "routes"]:
+                        scope = unquote(parts[3])
+                    elif scope is None and method == "POST" and path.startswith("/v1/providers/") and path.endswith("/reconcile"):
+                        scope = query.get("scope", [None])[0]
+                    elif scope is None and method in {"POST", "PUT"} and (
+                        path in {"/v1/deployments", "/v1/intelligence/evidence",
+                                 "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
+                                 "/v1/intelligence/slo/evaluate",
+                                 "/v1/intelligence/capacity/forecast",
+                                 "/v1/intelligence/dependencies/impact", "/v1/secrets"}
+                        or path.startswith("/v1/nodes/")
+                        or path.startswith("/v1/ingress/")
+                        or (path.startswith("/v1/providers/") and path.endswith("/operations"))
+                    ):
+                        body_scope = self._body().get("scope")
+                        if isinstance(body_scope, str) and body_scope.strip():
+                            scope = body_scope
+                        elif path.startswith("/v1/intelligence/"):
+                            subject = self._body().get("subject")
+                            if isinstance(subject, str) and subject.startswith("project/"):
+                                scope = subject[len("project/"):]
+                    if scope is None and path == "/v1/intelligence/dependencies" and method == "GET":
+                        query = parse_qs(urlsplit(self.path).query)
+                        subject = query.get("subject", [None])[0]
+                        if isinstance(subject, str) and subject.startswith("project/"):
+                            scope = subject[len("project/"):]
+                    if scope is None and len(parts) >= 2 and parts[0] == "v1":
+                        reserved = {"projects", "deployments", "builds", "providers", "intelligence",
+                                    "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
+                        scope = unquote(parts[1]) if parts[1] not in reserved else None
+                    if api.authorization_store is not None and scope is None and (
+                        path.startswith("/v1/rollouts")
+                        or path.startswith("/v1/volume-replications")
+                        or path.startswith("/v1/ingress/routes")
+                        or path.startswith("/v1/nodes/")
+                    ):
+                        self._send(400, {"error": "scope is required for this resource operation"})
+                        return
+                    resource = "project/" + scope + "/api" if scope else "org/default/api"
+                    if path.startswith("/v1/iam"):
+                        permission = "iam.manage"
+                    elif path.startswith("/v1/providers"):
+                        permission = "providers.read" if method == "GET" else "providers.manage"
+                    elif path.startswith("/v1/audit"):
+                        permission = "audit.read"
+                    elif path.startswith("/v1/intelligence/dependencies"):
+                        permission = "telemetry.read" if method == "GET" else "telemetry.write"
+                    elif path.startswith("/v1/intelligence/assessments"):
+                        permission = "incidents.read" if method == "GET" else "telemetry.write"
+                    elif path.startswith("/v1/intelligence/evidence"):
+                        permission = "telemetry.write"
+                    elif path.startswith("/v1/projects"):
+                        permission = "telemetry.read" if method == "GET" else "projects.write"
+                    elif path.startswith("/v1/deployments"):
+                        permission = "deployments.read" if method == "GET" else "deployments.write"
+                    elif path.startswith("/v1/secrets"):
+                        permission = "telemetry.read" if method == "GET" else "secrets.manage"
+                    else:
+                        permission = "telemetry.read" if method == "GET" else "deployments.write"
+                    decision = api.authorization_store.authorize(self._principal_id, permission, resource)
+                    if not decision.allowed:
+                        self._send(403, {"error": "forbidden", "permission": permission,
+                                         "resource": resource, "decision_id": decision.decision_id})
+                        return
                 if method == "GET" and path == "/openapi.json":
                     contract = Path(__file__).resolve().parent.parent / "api" / "openapi.json"
                     try:
@@ -324,6 +561,313 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/iam/roles" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        principal_id = query.get("principal_id", [None])[0]
+                        scope_filter = query.get("scope", [None])[0]
+                        try:
+                            bindings = api.authorization_store.list_bindings(principal_id, scope_filter)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"bindings": bindings})
+                        return
+                    if path == "/v1/iam/roles" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"principal_id", "role", "scope"}:
+                            raise APIError(400, "role binding requires principal_id, role, and scope")
+                        try:
+                            api.authorization_store.bind_role(
+                                self._principal_id, payload["principal_id"],
+                                payload["role"], payload["scope"])
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201, {"bound": True, "principal_id": payload["principal_id"],
+                                         "role": payload["role"], "scope": payload["scope"]})
+                        return
+                    if path == "/v1/iam/roles/revoke" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"principal_id", "role", "scope"}:
+                            raise APIError(400, "role revocation requires principal_id, role, and scope")
+                        revoked = api.authorization_store.revoke_role(
+                            api.api_principal_id, payload["principal_id"],
+                            payload["role"], payload["scope"])
+                        self._send(200 if revoked else 404, {"revoked": revoked})
+                        return
+                    if path == "/v1/iam/tokens" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        principal_id = query.get("principal_id", [None])[0]
+                        try:
+                            tokens = api.authorization_store.list_tokens(principal_id)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"tokens": tokens})
+                        return
+                    if path == "/v1/iam/tokens" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"principal_id", "label", "expires_in_seconds"} or "principal_id" not in payload:
+                            raise APIError(400, "token issuance requires principal_id and optional label/expiry")
+                        try:
+                            issued = api.authorization_store.issue_token(
+                                self._principal_id, payload["principal_id"],
+                                payload.get("label", "API token"),
+                                payload.get("expires_in_seconds"),
+                            )
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201, {"token": issued})
+                        return
+                    if path == "/v1/iam/tokens/revoke" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"token_id"}:
+                            raise APIError(400, "token revocation requires token_id")
+                        revoked = api.authorization_store.revoke_token(
+                            self._principal_id, payload["token_id"]
+                        )
+                        self._send(200 if revoked else 404, {"revoked": revoked})
+                        return
+                    if path == "/v1/audit" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization and audit store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                            after_sequence = int(query.get("after_sequence", ["0"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit and after_sequence must be integers") from exc
+                        if not 1 <= limit <= 10000:
+                            raise APIError(400, "limit must be between 1 and 10000")
+                        if after_sequence < 0:
+                            raise APIError(400, "after_sequence must be non-negative")
+                        events = api.authorization_store.audit_events(
+                            limit=limit, after_sequence=after_sequence
+                        )
+                        self._send(200, {
+                            "events": events,
+                            "next_after_sequence": (
+                                events[-1]["sequence"] if events else after_sequence
+                            ),
+                            "chain_valid": api.authorization_store.verify_audit_chain(),
+                        })
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/reconcile") and method == "POST":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        parts = [unquote(part) for part in path.split("/") if part]
+                        if len(parts) != 6 or parts[0:2] != ["v1", "providers"] or parts[3] != "operations" or parts[5] != "reconcile":
+                            raise APIError(400, "provider operation reconciliation path is invalid")
+                        query = parse_qs(urlsplit(self.path).query)
+                        scope = query.get("scope", [None])[0]
+                        if not isinstance(scope, str) or not scope.strip():
+                            raise APIError(400, "scope is required for provider operation reconciliation")
+                        try:
+                            result = api.provider_operation_store.reconcile(provider_id=parts[2], operation_id=parts[4], scope=scope)
+                        except ProviderLifecycleError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        self._send(200, {"operation": result})
+                        return
+                    if path == "/v1/providers/operations" and method == "GET":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit must be an integer") from exc
+                        state = query.get("state", [None])[0]
+                        scope = query.get("scope", [None])[0]
+                        if api.authorization_store is not None and (not isinstance(scope, str) or not scope.strip()):
+                            raise APIError(400, "scope is required for provider operation history")
+                        try:
+                            operations = api.provider_operation_store.list_operations(limit=limit, state=state, scope=scope)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"operations": operations})
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/operations") and method == "POST":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        provider_id = unquote(path[len("/v1/providers/"):-len("/operations")])
+                        if not provider_id or "/" in provider_id:
+                            raise APIError(400, "provider ID is invalid")
+                        payload = self._body()
+                        allowed = {"operation", "idempotency_key", "scope", "resource_id", "capacity_bytes", "snapshot_id", "backup_id"}
+                        if set(payload) - allowed or not {"operation", "idempotency_key", "scope"}.issubset(payload):
+                            raise APIError(400, "provider operation requires operation, idempotency_key, and scope")
+                        try:
+                            result = api.provider_operation_store.execute(provider_id=provider_id, **payload)
+                        except ProviderLifecycleError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"operation": result})
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/health") and method == "GET":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        provider_id = unquote(path[len("/v1/providers/"):-len("/health")])
+                        if not provider_id or "/" in provider_id:
+                            raise APIError(400, "provider ID is invalid")
+                        adapter = api.provider_adapters.get(provider_id)
+                        if adapter is None:
+                            raise APIError(404, "provider adapter is not available in this runtime")
+                        result = run_provider_conformance(adapter)
+                        self._send(200 if result["healthy"] else 503, {"conformance": result})
+                        return
+                    if path == "/v1/providers" and method == "GET":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        self._send(200, {"providers": _json_value(api.provider_catalog.list())})
+                        return
+                    if path == "/v1/providers" and method == "POST":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        payload = self._body()
+                        required = {"provider_id", "display_name", "provider_type", "endpoint", "capabilities"}
+                        if set(payload) - (required | {"enabled"}) or not required.issubset(payload):
+                            raise APIError(400, "provider registration requires identity, endpoint, and capabilities")
+                        try:
+                            descriptor = ProviderDescriptor(
+                                provider_id=payload["provider_id"], display_name=payload["display_name"],
+                                provider_type=payload["provider_type"], endpoint=payload["endpoint"],
+                                capabilities=ProviderCapabilities(**payload["capabilities"]),
+                                enabled=payload.get("enabled", True))
+                            try:
+                                api.provider_catalog.get(descriptor.provider_id)
+                            except ProviderError:
+                                pass
+                            else:
+                                raise APIError(409, "provider ID is already registered; provider replacement is not supported")
+                            api.provider_catalog.register(descriptor)
+                        except ProviderError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, "invalid provider descriptor: " + str(exc)) from exc
+                        self._send(201, {"provider": _json_value(descriptor)})
+                        return
+                    if path == "/v1/intelligence/dependencies" and method in {"GET", "POST"}:
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        if method == "GET":
+                            query = parse_qs(urlsplit(self.path).query)
+                            subject = query.get("subject", [None])[0]
+                            if not isinstance(subject, str) or not subject.strip():
+                                raise APIError(400, "subject is required")
+                            try:
+                                graph = api.operational_evidence_store.dependency_graph(subject)
+                            except (IntelligenceError, ValueError) as exc:
+                                raise APIError(409, str(exc)) from exc
+                            self._send(200, {"graph": graph})
+                            return
+                        payload = self._body()
+                        if set(payload) != {"subject", "dependent", "dependency", "evidence_id"}:
+                            raise APIError(400, "dependency requires subject, dependent, dependency and evidence_id")
+                        try:
+                            created = api.operational_evidence_store.add_dependency(
+                                payload["subject"], payload["dependent"],
+                                payload["dependency"], payload["evidence_id"],
+                            )
+                        except IntelligenceError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201 if created else 200, {"created": created})
+                        return
+                    if path == "/v1/intelligence/dependencies/impact" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"subject", "failed_nodes"}:
+                            raise APIError(400, "impact request requires subject and failed_nodes")
+                        try:
+                            impact = api.operational_evidence_store.trace_impacted(
+                                payload["subject"], payload["failed_nodes"]
+                            )
+                        except IntelligenceError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"impact": impact})
+                        return
+                    if path == "/v1/intelligence/capacity/forecast" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"subject", "horizon_seconds", "lookback_seconds"} or not {"subject", "horizon_seconds"}.issubset(payload):
+                            raise APIError(400, "capacity forecast requires subject and horizon_seconds")
+                        try:
+                            result = api.operational_evidence_store.forecast_capacity(
+                                payload["subject"], payload["horizon_seconds"],
+                                lookback_seconds=payload.get("lookback_seconds", 86400))
+                        except (TypeError, ValueError, IntelligenceError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"forecast": result})
+                        return
+                    if path == "/v1/intelligence/slo/evaluate" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"subject", "target", "window_seconds", "service_id"} or not {"subject", "target", "window_seconds"}.issubset(payload):
+                            raise APIError(400, "SLO evaluation requires subject, target, and window_seconds; service_id is optional")
+                        try:
+                            result = api.operational_evidence_store.evaluate_slo(
+                                payload["subject"], payload["target"], payload["window_seconds"],
+                                service_id=payload.get("service_id"))
+                        except (TypeError, ValueError, IntelligenceError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"evaluation": result})
+                        return
+                    if path == "/v1/intelligence/evidence" and method == "POST":
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"subject", "evidence_type", "payload"}:
+                            raise APIError(400, "evidence requires subject, evidence_type, and payload")
+                        try:
+                            evidence_id = api.operational_evidence_store.record(
+                                payload["subject"], payload["evidence_type"], payload["payload"])
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, "invalid evidence: " + str(exc)) from exc
+                        self._send(201, {"evidence_id": evidence_id, "recorded": True})
+                        return
+                    if path == "/v1/intelligence/assessments" and method in {"GET", "POST"}:
+                        if api.operational_evidence_store is None:
+                            raise APIError(503, "operational evidence store is not configured")
+                        if method == "GET":
+                            query = parse_qs(urlsplit(self.path).query)
+                            subject = query.get("subject", [None])[0]
+                            if not isinstance(subject, str) or not subject.strip():
+                                raise APIError(400, "subject is required")
+                            try:
+                                limit = int(query.get("limit", ["100"])[0])
+                                assessments = api.operational_evidence_store.list_assessments(subject, limit)
+                            except ValueError as exc:
+                                raise APIError(400, str(exc)) from exc
+                            self._send(200, {"assessments": assessments})
+                            return
+                        payload = self._body()
+                        if set(payload) != {"subject"}:
+                            raise APIError(400, "assessment request requires subject")
+                        subject = payload["subject"]
+                        if not isinstance(subject, str) or not subject.strip():
+                            raise APIError(400, "subject is required")
+                        try:
+                            assessment = api.operational_evidence_store.assess(subject)
+                        except IntelligenceError as exc:
+                            raise APIError(404, str(exc)) from exc
+                        self._send(200, {"assessment": _json_value(assessment)})
+                        return
                     if path == "/v1/artifacts" and method == "GET":
                         if api.artifact_registry is None:
                             raise APIError(503, "local artifact registry is not configured")

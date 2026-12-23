@@ -230,8 +230,10 @@ additional infrastructure or trust boundaries:
 - Git sources are local repositories under allowed build roots; remote Git
   provider OAuth/webhook ingestion and credential brokering are not enabled.
 - The dashboard is a local operator/developer console, not a multi-user hosted
-  SaaS UI. The API uses the existing single bearer token, not organization
-  identity or RBAC.
+  SaaS UI. The local runtime now maps its single bootstrap bearer credential
+  to a scoped organization-administrator principal and enforces RBAC at the
+  API boundary. This is a single-principal bootstrap mode, not OIDC, MFA,
+  multi-user federation, or hosted organization identity.
 - Environment promotion copies a service definition and advances its target
   generation. Progressive traffic shifting/rollback still depends on the
   separately configured rollout and ingress adapters, and stateful cross-node
@@ -244,3 +246,81 @@ additional infrastructure or trust boundaries:
 These boundaries are deliberate: AEGIS fails closed rather than claiming a
 registry, remote builder, multi-tenant identity system, or safe cross-node
 rollout that has not been operationally accepted.
+
+
+## F/G/H control-plane integration increment
+
+The local runtime now creates durable IAM, provider-catalogue, and operational
+evidence databases under its protected data directory:
+- `iam.sqlite`: role bindings and hash-chained authorization audit events.
+- `providers.sqlite`: provider descriptors and declared capabilities.
+- `operational-evidence.sqlite`: heartbeat-derived health/deployment evidence
+  and evidence-linked assessments.
+
+When an AuthorizationStore is supplied to the HTTP API, every authenticated
+control-plane request is checked against a permission and resource scope.
+Denied requests return HTTP 403 and the denial is written to the audit chain.
+The local runtime's existing single bearer token maps to the bootstrap
+`local-api` organization-administrator principal. This is intentionally a
+single-user local bootstrap arrangement; it must not be presented as OIDC or
+multi-tenant identity.
+
+New authenticated endpoints:
+- `GET|POST /v1/iam/roles`: list and grant scoped roles; `POST /v1/iam/roles/revoke`
+  revokes a binding.
+- `GET|POST /v1/iam/tokens`: list token metadata and issue a one-time API token;
+  `POST /v1/iam/tokens/revoke` revokes it. Token values are never stored in
+  plaintext and are returned only at issuance. These operations require
+  `iam.manage`.
+- `GET /v1/audit?limit=100`: audit events and hash-chain verification status.
+- `GET|POST /v1/providers`: list and register provider descriptors.
+- `POST /v1/intelligence/evidence`: append a typed evidence record.
+- `GET /v1/intelligence/assessments?subject=...`: list persisted assessments
+  without creating a new one.
+- `POST /v1/intelligence/assessments`: create an assessment from recorded
+  evidence. Assessments are advisory and cannot execute remediation.
+
+The local node heartbeat path records workload health evidence per node,
+deployment-state evidence per project scope, and capacity evidence derived
+from CPU load, available memory and disk ratios. Capacity pressure thresholds
+are explicit in each evidence record. This is not yet remote fleet-wide
+telemetry or causal intelligence.
+
+These endpoints and stores are an integration increment, not completion of
+F, G or H. Human/service identity federation, tenant isolation, remote audit
+retention, telemetry from every remote node and subsystem, graph-based
+correlation, forecasting, policy-approved remediation, real provider
+provisioning adapters, quotas, billing and production hosting operations
+remain release gates in `docs/WORKSTREAMS-F-G-H.md`.
+
+
+The CLI exposes the same initial workflows: `role-list`, `role-bind`,
+`role-revoke`, `token-issue`, `token-list`, `token-revoke`, `audit`, `provider-list`, `provider-health`,
+`provider-register`, `evidence-add`, `assess`, and `assessment-history`. Role-management commands are restricted by
+the API to principals holding `iam.manage`. The bootstrap local token is
+admin-scoped and must be treated as a privileged credential.
+
+
+### Local provider adapter
+
+After acquiring its controller lease, the local runtime registers an `aegis-local`
+provider descriptor for its own node and exposes an in-process adapter over the
+already-configured deployment service and local volume provider. The adapter can submit deployment requests,
+provision volumes, create snapshots/backups, and restore backups through those
+existing services. Its conformance health check reports healthy only after the
+runtime has started. This is local-node integration, not a remote cloud
+provider, external provisioning API, or multi-region hosting service.
+
+
+The authenticated `GET /v1/providers/{provider_id}/health` endpoint and
+`aegis provider-health {provider_id}` CLI command run a non-destructive
+conformance check against adapters explicitly registered in the current
+runtime. Catalogue-only descriptors cannot trigger arbitrary remote calls.
+
+
+API credentials are stored as SHA-256 token digests, support optional bounded
+expiry (60 seconds to one year), and can be revoked. The existing local
+bootstrap bearer is registered as a credential for `local-api`. Issued
+principal tokens authenticate as their assigned principal, after which RBAC
+is evaluated for each request. This is an API-token identity layer, not a
+replacement for OIDC, MFA, browser SSO, or hardware-backed service identity.

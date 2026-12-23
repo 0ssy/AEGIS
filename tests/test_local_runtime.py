@@ -15,6 +15,7 @@ from control_plane.agent_commands import AgentOperation
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.nodes import NodeHealth, NodeTrustState
 from control_plane.local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
+from control_plane.remote_agent_transport import NodeHeartbeat
 from control_plane.state import DesiredState, ResourceState
 
 
@@ -54,6 +55,45 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
     def tearDown(self):
         self.runtime.close()
         self.temp.cleanup()
+
+    def test_authenticated_remote_heartbeat_records_service_sli_evidence(self):
+        heartbeat = NodeHeartbeat(
+            node_id="node-remote",
+            sent_at="2026-12-23T00:00:00+00:00",
+            capabilities=("oci",),
+            health={"sli": {"checkout": {"good_events": 990, "total_events": 1000}}},
+        )
+        receipt = SimpleNamespace(node_id="node-remote", accepted=True, duplicate=False)
+        self.runtime._accept_remote_heartbeat(heartbeat, receipt)
+        evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        self.assertEqual(len(evidence), 0)
+        self.runtime.repository.replace_desired(DesiredState(scope="project-a", observed_at="2026-12-23T00:00:00+00:00"))
+        self.runtime._accept_remote_heartbeat(heartbeat, receipt)
+        evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        sli = [item for item in evidence if item["evidence_type"] == "sli"]
+        self.assertEqual(len(sli), 1)
+        self.assertEqual(sli[0]["payload"]["service_id"], "checkout")
+        self.assertEqual(sli[0]["payload"]["total_events"], 1000)
+
+    def test_oidc_verifier_is_wired_into_local_api(self):
+        verifier = SimpleNamespace(
+            verify=lambda token: {"principal_id": "oidc:test-principal"}
+        )
+        runtime = LocalControlPlaneRuntime(
+            data_dir=str(self.root / "oidc-state"),
+            node_id="node-oidc",
+            build_roots=(str(self.root),),
+            api_token="test-token-" + "o" * 40,
+            api_port=0,
+            builder=FakeBuilder(),
+            workload_runtime=FakeRuntime(),
+            oidc_verifier=verifier,
+        )
+        try:
+            self.assertIs(runtime.api.oidc_verifier, verifier)
+            self.assertIsNotNone(runtime.api.authorization_store)
+        finally:
+            runtime.close()
 
     def test_storage_encryption_keyring_is_wired_into_default_provider(self):
         runtime = LocalControlPlaneRuntime(
@@ -123,13 +163,28 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.assertEqual(self.runtime.address[0],"127.0.0.1")
         lease=self.runtime.reconciliation_service.current_lease()
         self.assertEqual(lease[0],self.runtime.controller_id)
+        self.assertTrue(self.runtime.provider_conformance["healthy"])
+        self.assertEqual(
+            self.runtime.provider_catalog.get("local-node-local").provider_type,
+            "aegis-local",
+        )
         request=Request("http://%s:%s/healthz"%self.runtime.address)
         with urlopen(request,timeout=3) as response:
             self.assertEqual(response.status,200)
             self.assertIn(b'"status":"ok"',response.read())
+        provider_request = Request(
+            "http://%s:%s/v1/providers/local-node-local/health" % self.runtime.address,
+            headers={"Authorization": "Bearer " + "test-token-" + "x" * 40},
+        )
+        with urlopen(provider_request,timeout=3) as response:
+            self.assertEqual(response.status,200)
+            self.assertIn(b'"healthy":true',response.read())
 
     def test_two_local_runtimes_cannot_share_one_controller_identity(self):
         self.runtime.start()
+        registered_endpoint = self.runtime.provider_catalog.get(
+            "local-node-local"
+        ).endpoint
         second=LocalControlPlaneRuntime(
             data_dir=str(self.root/"state"),
             node_id="node-local",
@@ -141,8 +196,16 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         )
         try:
             self.assertNotEqual(self.runtime.controller_id,second.controller_id)
+            self.assertEqual(
+                self.runtime.provider_catalog.get("local-node-local").endpoint,
+                registered_endpoint,
+            )
             with self.assertRaises(Exception):
                 second.start()
+            self.assertEqual(
+                self.runtime.provider_catalog.get("local-node-local").endpoint,
+                registered_endpoint,
+            )
         finally:
             second.close()
         self.assertEqual(
@@ -327,6 +390,42 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         )
         with self.assertRaises(LocalRuntimeError):
             self.runtime.attach_remote_gateway(gateway)
+
+
+    def test_local_heartbeat_persists_evidence_for_operational_intelligence(self):
+        from control_plane.state import ActualState
+        resource = ResourceRef(
+            "web", "workload", "local", Ownership.AEGIS, {"node_id": "node-local"}
+        )
+        heartbeat = type("Heartbeat", (), {
+            "node_id": "node-local",
+            "sent_at": "2026-12-23T10:00:00+00:00",
+            "health": {"resource_usage": {
+                "cpu_count": 4, "cpu_load_1m": 9.0,
+                "memory_total_mb": 8192, "memory_available_mb": 256,
+                "disk_total_gb": 100.0, "disk_available_gb": 50.0,
+                "observed_at": "2026-12-23T10:00:00+00:00",
+            }},
+            "actual_states": (ActualState(
+                resources=(ResourceState(resource, {"generation": 1, "status": "running"}),),
+                scope="project-a",
+                observed_at="2026-12-23T10:00:00+00:00",
+            ),),
+        })()
+        self.runtime._accept_local_heartbeat(heartbeat)
+        node_evidence = self.runtime.operational_evidence_store.list_for_subject("node/node-local")
+        project_evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        node_health = next(item for item in node_evidence if item["evidence_type"] == "health")
+        self.assertEqual(node_health["payload"]["source"], "authenticated-local-node-heartbeat")
+        self.assertEqual(node_health["payload"]["status"], "healthy")
+        self.assertEqual(project_evidence[-1]["evidence_type"], "deployment")
+        capacity_evidence = self.runtime.operational_evidence_store.list_for_subject("node/node-local")
+        capacity = next(item for item in capacity_evidence if item["evidence_type"] == "capacity")
+        self.assertEqual(capacity["payload"]["pressure"], "critical")
+        self.assertEqual(capacity["payload"]["source"], "authenticated-local-node-heartbeat")
+        self.assertEqual(self.runtime.api.authorization_store.authorize(
+            "local-api", "deployments.write", "project/project-a/api"
+        ).allowed, True)
 
 
 if __name__ == "__main__":

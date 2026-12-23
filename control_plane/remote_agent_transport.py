@@ -1022,6 +1022,20 @@ class NodeHeartbeatReceiver:
             for workload_sample in resource_usage.get("workloads") or ():
                 if workload_sample["node_id"] != heartbeat.node_id:
                     raise ValueError("workload resource node_id does not match heartbeat identity")
+        sli_metrics = (heartbeat.health or {}).get("sli")
+        if sli_metrics is not None:
+            if not isinstance(sli_metrics, Mapping) or len(sli_metrics) > 256:
+                raise ValueError("heartbeat SLI metrics must be an object with at most 256 services")
+            for service_id, counters in sli_metrics.items():
+                if not isinstance(service_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", service_id):
+                    raise ValueError("heartbeat SLI service identity is invalid")
+                if not isinstance(counters, Mapping) or set(counters) != {"good_events", "total_events"}:
+                    raise ValueError("heartbeat SLI counters must contain good_events and total_events")
+                good, total = counters["good_events"], counters["total_events"]
+                if (not isinstance(good, int) or isinstance(good, bool)
+                    or not isinstance(total, int) or isinstance(total, bool)
+                    or total < 1 or good < 0 or good > total):
+                    raise ValueError("heartbeat SLI counters are invalid")
         if not isinstance(heartbeat.actual_states, tuple):
             raise ValueError("heartbeat actual_states must be a tuple")
         if not self.signer.verify(envelope, credential):
@@ -1143,6 +1157,7 @@ class ControlPlaneHeartbeatHTTPServer:
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
         controller_lease_provider: Optional[Callable[[str], Any]] = None,
+        on_heartbeat: Optional[Callable[[NodeHeartbeat, HeartbeatReceipt], None]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -1161,6 +1176,9 @@ class ControlPlaneHeartbeatHTTPServer:
             context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         self.peer_identity_verifier = peer_identity_verifier
         self.controller_lease_provider = controller_lease_provider
+        if on_heartbeat is not None and not callable(on_heartbeat):
+            raise ValueError("on_heartbeat must be callable")
+        self.on_heartbeat = on_heartbeat
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1190,6 +1208,8 @@ class ControlPlaneHeartbeatHTTPServer:
                         self, "node", envelope.heartbeat.node_id
                     )
                     receipt = outer.receiver.receive(envelope)
+                    if receipt.accepted and not receipt.duplicate and outer.on_heartbeat is not None:
+                        outer.on_heartbeat(envelope.heartbeat, receipt)
                     response = {
                         "node_id": receipt.node_id, "sequence": receipt.sequence,
                         "accepted": receipt.accepted, "duplicate": receipt.duplicate,
@@ -1221,7 +1241,10 @@ class ControlPlaneHeartbeatHTTPServer:
             def log_message(self, format, *args):
                 return
 
+        if on_heartbeat is not None and not callable(on_heartbeat):
+            raise ValueError("on_heartbeat must be callable")
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
+        self.on_heartbeat = on_heartbeat
         self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
         

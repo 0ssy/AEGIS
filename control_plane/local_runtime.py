@@ -18,6 +18,9 @@ import uuid
 from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
+from .authorization import AuthorizationStore
+from .providers import ProviderCatalog, LocalNodeProvider, run_provider_conformance
+from intelligence.operations_intelligence import OperationalEvidenceStore
 from .builds import BuildRepository, BuildService, LocalOCIBuilder
 from .contracts import Ownership
 from .deployment import DeploymentError, DeploymentRequest, DeploymentService
@@ -78,6 +81,10 @@ class LocalControlPlaneRuntime:
         heartbeat_interval_seconds: float = 15.0,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         on_error: Optional[Callable[[str, Exception], None]] = None,
+        oidc_verifier: Any = None,
+        oidc_browser_flow: Any = None,
+        oidc_browser_store: Any = None,
+        oidc_public_origin: Optional[str] = None,
     ):
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
@@ -123,6 +130,21 @@ class LocalControlPlaneRuntime:
             pass
 
         self.repository = SQLiteStateRepository(str(self.data_dir / "state.sqlite"))
+        self.authorization_store = AuthorizationStore(str(self.data_dir / "iam.sqlite"))
+        # The existing single local bearer token is the bootstrap administrator
+        # credential. Multi-user identity is not inferred from that token.
+        self.authorization_store.bind_role(
+            "bootstrap", "local-api", "organization_admin", "*"
+        )
+        self.authorization_store.register_token(
+            "bootstrap", "local-api", api_token, label="local bootstrap bearer"
+        )
+        self.provider_catalog = ProviderCatalog(str(self.data_dir / "providers.sqlite"))
+        from .provider_lifecycle import ProviderOperationStore
+        self.provider_operation_store = ProviderOperationStore(str(self.data_dir / "provider-operations.sqlite"), adapters={})
+        self.operational_evidence_store = OperationalEvidenceStore(
+            str(self.data_dir / "operational-evidence.sqlite")
+        )
         self.developer_platform_store = DeveloperPlatformStore(str(self.data_dir / "developer-platform.sqlite"), clock=clock)
         self.artifact_registry = LocalArtifactRegistry(str(self.data_dir / "artifacts"), clock=clock)
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
@@ -294,9 +316,22 @@ class LocalControlPlaneRuntime:
             developer_platform_store=self.developer_platform_store,
             developer_source_provider=self.developer_source_provider,
             artifact_registry=self.artifact_registry,
+            authorization_store=self.authorization_store,
+            api_principal_id="local-api",
+            provider_catalog=self.provider_catalog,
+            provider_operation_store=self.provider_operation_store,
+            operational_evidence_store=self.operational_evidence_store,
+            oidc_verifier=oidc_verifier,
+            oidc_browser_flow=oidc_browser_flow,
+            oidc_browser_store=oidc_browser_store,
+            oidc_public_origin=oidc_public_origin,
             host="127.0.0.1",
             port=api_port,
         )
+        self.local_provider_adapter = LocalNodeProvider(self)
+        self.api.provider_adapters[self.local_provider_adapter.descriptor.provider_id] = self.local_provider_adapter
+        self.provider_operation_store.adapters = self.api.provider_adapters
+        self.provider_conformance = None
         self.image_garbage_collector = None
         if all(callable(getattr(self.workload_runtime, name, None)) for name in (
             "list_managed_images", "list_container_image_ids", "remove_managed_image_tag"
@@ -536,6 +571,7 @@ class LocalControlPlaneRuntime:
             lease_provider = lambda _node_id: self.scheduler.current_controller_lease()
             gateway.controller_lease_provider = lease_provider
             gateway.heartbeat_server.controller_lease_provider = lease_provider
+            gateway.heartbeat_server.on_heartbeat = self._accept_remote_heartbeat
 
     def _inbox_for_node(self, node_id: str):
         if node_id == self.node_id:
@@ -559,14 +595,127 @@ class LocalControlPlaneRuntime:
     def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:
         if heartbeat.node_id != self.node_id:
             raise PermissionError("local heartbeat node identity mismatch")
+        self._record_node_heartbeat_evidence(heartbeat, source="authenticated-local-node-heartbeat")
+
+    def _accept_remote_heartbeat(self, heartbeat: NodeHeartbeat, receipt: Any = None) -> None:
+        if not isinstance(heartbeat.node_id, str) or not heartbeat.node_id.strip() or heartbeat.node_id == self.node_id:
+            raise PermissionError("remote heartbeat node identity is invalid")
+        if receipt is not None and (receipt.node_id != heartbeat.node_id or not receipt.accepted or receipt.duplicate):
+            raise PermissionError("remote heartbeat receipt does not authorize evidence ingestion")
+        self._record_node_heartbeat_evidence(heartbeat, source="authenticated-mtls-remote-node-heartbeat")
+
+    def _record_node_heartbeat_evidence(self, heartbeat: NodeHeartbeat, *, source: str) -> None:
+        node_id = heartbeat.node_id
+        try:
+            heartbeat_time = datetime.fromisoformat(heartbeat.sent_at)
+        except (TypeError, ValueError) as exc:
+            raise PermissionError("heartbeat timestamp is invalid") from exc
+        if heartbeat_time.tzinfo is None:
+            raise PermissionError("heartbeat timestamp must include a timezone")
+        observed_at = heartbeat_time.timestamp()
         grouped = {state.scope: state.resources for state in heartbeat.actual_states}
         scopes = set(self.repository.list_scopes()) | set(grouped)
         for scope in sorted(scopes):
+            resources = grouped.get(scope, ())
             self.repository.merge_actual_for_node(
                 scope,
-                self.node_id,
-                grouped.get(scope, ()),
+                node_id,
+                resources,
                 observed_at=heartbeat.sent_at,
+            )
+            statuses = [
+                str(item.spec.get("_aegis_status", item.spec.get("status", "unknown"))).lower()
+                for item in resources
+            ]
+            unhealthy = any(status not in {"running", "ready", "healthy"} for status in statuses)
+            self.operational_evidence_store.record(
+                "node/" + node_id,
+                "health",
+                {
+                    "status": "degraded" if unhealthy else "healthy",
+                    "scope": scope,
+                    "observed_at": heartbeat.sent_at,
+                    "workload_count": len(resources),
+                    "workload_statuses": statuses,
+                    "source": source,
+                },
+                observed_at=observed_at,
+            )
+            self.operational_evidence_store.record(
+                "project/" + scope,
+                "deployment",
+                {
+                    "status": "degraded" if unhealthy else "healthy",
+                    "node_id": node_id,
+                    "observed_at": heartbeat.sent_at,
+                    "workload_count": len(resources),
+                    "source": source,
+                },
+                observed_at=observed_at,
+            )
+        health = getattr(heartbeat, "health", {})
+        sli_metrics = health.get("sli") if isinstance(health, Mapping) else None
+        if isinstance(sli_metrics, Mapping):
+            for scope in sorted(scopes):
+                for service_id, counters in sorted(sli_metrics.items()):
+                    self.operational_evidence_store.record(
+                        "project/" + scope,
+                        "sli",
+                        {
+                            "service_id": service_id,
+                            "good_events": counters["good_events"],
+                            "total_events": counters["total_events"],
+                            "node_id": node_id,
+                            "observed_at": heartbeat.sent_at,
+                            "source": source,
+                        },
+                        observed_at=observed_at,
+                    )
+        usage = health.get("resource_usage") if isinstance(health, Mapping) else None
+        if isinstance(usage, Mapping):
+            pressure = "normal"
+            ratios = []
+            memory_total = usage.get("memory_total_mb")
+            memory_available = usage.get("memory_available_mb")
+            if isinstance(memory_total, (int, float)) and memory_total > 0 and isinstance(memory_available, (int, float)):
+                ratios.append(float(memory_available) / float(memory_total))
+            disk_total = usage.get("disk_total_gb")
+            disk_available = usage.get("disk_available_gb")
+            if isinstance(disk_total, (int, float)) and disk_total > 0 and isinstance(disk_available, (int, float)):
+                ratios.append(float(disk_available) / float(disk_total))
+            cpu_count = usage.get("cpu_count")
+            cpu_load = usage.get("cpu_load_1m")
+            load_per_cpu = (
+                float(cpu_load) / float(cpu_count)
+                if isinstance(cpu_load, (int, float)) and isinstance(cpu_count, int) and cpu_count > 0
+                else None
+            )
+            if any(ratio <= 0.05 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 2.0):
+                pressure = "critical"
+            elif any(ratio <= 0.15 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 1.5):
+                pressure = "high"
+            elif any(ratio <= 0.25 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 1.0):
+                pressure = "medium"
+            self.operational_evidence_store.record(
+                "node/" + node_id,
+                "capacity",
+                {
+                    "pressure": pressure,
+                    "resource_usage": dict(usage),
+                    "observed_at": usage.get("observed_at", heartbeat.sent_at),
+                    "source": source,
+                    "thresholds": {
+                        "critical_free_ratio": 0.05,
+                        "high_free_ratio": 0.15,
+                        "medium_free_ratio": 0.25,
+                        "critical_load_per_cpu": 2.0,
+                        "high_load_per_cpu": 1.5,
+                        "medium_load_per_cpu": 1.0,
+                    },
+                },
+                observed_at=datetime.fromisoformat(
+                    usage.get("observed_at", heartbeat.sent_at)
+                ).timestamp(),
             )
 
     def _cleanup_stale_secret_env_files(self) -> None:
@@ -757,6 +906,8 @@ class LocalControlPlaneRuntime:
             for thread in self._threads:
                 thread.start()
             self._started = True
+            self.provider_catalog.register(self.local_provider_adapter.descriptor)
+            self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
 
     def wait(self, stop_event: Optional[threading.Event] = None) -> None:
         self.start()

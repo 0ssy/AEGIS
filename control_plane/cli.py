@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -222,6 +222,94 @@ class AegisAPIClient:
     def list_artifacts(self):
         return self.request("GET", "/v1/artifacts")
 
+    def list_roles(self, principal_id=None, scope=None):
+        from urllib.parse import urlencode
+        params = {}
+        if principal_id is not None:
+            params["principal_id"] = principal_id
+        if scope is not None:
+            params["scope"] = scope
+        suffix = "?" + urlencode(params) if params else ""
+        return self.request("GET", "/v1/iam/roles" + suffix)
+
+    def bind_role(self, principal_id, role, scope):
+        return self.request("POST", "/v1/iam/roles", {
+            "principal_id": principal_id, "role": role, "scope": scope,
+        })
+
+    def revoke_role(self, principal_id, role, scope):
+        return self.request("POST", "/v1/iam/roles/revoke", {
+            "principal_id": principal_id, "role": role, "scope": scope,
+        })
+
+    def audit(self, limit=100):
+        return self.request("GET", "/v1/audit?limit=" + str(limit))
+
+    def issue_token(self, principal_id, label="API token", expires_in_seconds=None):
+        body = {"principal_id": principal_id, "label": label}
+        if expires_in_seconds is not None:
+            body["expires_in_seconds"] = expires_in_seconds
+        return self.request("POST", "/v1/iam/tokens", body)
+
+    def list_tokens(self, principal_id=None):
+        from urllib.parse import urlencode
+        suffix = "?" + urlencode({"principal_id": principal_id}) if principal_id else ""
+        return self.request("GET", "/v1/iam/tokens" + suffix)
+
+    def revoke_token(self, token_id):
+        return self.request("POST", "/v1/iam/tokens/revoke", {"token_id": token_id})
+
+    def providers(self):
+        return self.request("GET", "/v1/providers")
+
+    def provider_health(self, provider_id):
+        return self.request("GET", "/v1/providers/" + quote(provider_id, safe="") + "/health")
+
+    def register_provider(self, descriptor):
+        return self.request("POST", "/v1/providers", descriptor)
+
+    def provider_operation(self, provider_id, operation):
+        return self.request("POST", "/v1/providers/" + quote(provider_id, safe="") + "/operations", operation)
+
+    def reconcile_provider_operation(self, provider_id, operation_id, scope):
+        query = urlencode({"scope": scope})
+        return self.request("POST", "/v1/providers/" + quote(provider_id, safe="") +
+                            "/operations/" + quote(operation_id, safe="") + "/reconcile?" + query)
+
+    def provider_operations(self, limit=100, state=None, scope=None):
+        query = {"limit": str(limit)}
+        if state:
+            query["state"] = state
+        if scope:
+            query["scope"] = scope
+        return self.request("GET", "/v1/providers/operations?" + urlencode(query))
+
+    def forecast_capacity(self, subject, horizon_seconds, lookback_seconds=86400):
+        return self.request("POST", "/v1/intelligence/capacity/forecast", {
+            "subject": subject, "horizon_seconds": horizon_seconds,
+            "lookback_seconds": lookback_seconds,
+        })
+
+    def evaluate_slo(self, subject, target, window_seconds, service_id=None):
+        payload = {"subject": subject, "target": target, "window_seconds": window_seconds}
+        if service_id:
+            payload["service_id"] = service_id
+        return self.request("POST", "/v1/intelligence/slo/evaluate", payload)
+
+    def record_evidence(self, subject, evidence_type, payload):
+        return self.request("POST", "/v1/intelligence/evidence", {
+            "subject": subject, "evidence_type": evidence_type, "payload": payload,
+        })
+
+    def assess(self, subject):
+        return self.request("POST", "/v1/intelligence/assessments", {"subject": subject})
+
+    def assessment_history(self, subject, limit=100):
+        from urllib.parse import urlencode
+        return self.request("GET", "/v1/intelligence/assessments?" + urlencode({
+            "subject": subject, "limit": limit,
+        }))
+
     def service_events(
         self, project_id: str, environment_id: str, service_id: str,
         *, after_id: int = 0, timeout_seconds: int = 15,
@@ -337,6 +425,61 @@ def build_parser() -> argparse.ArgumentParser:
     service_events.add_argument("service_id")
     service_events.add_argument("--after-id", type=int, default=0)
     service_events.add_argument("--timeout", type=int, default=15)
+    roles = sub.add_parser("role-list", help="List scoped IAM role bindings")
+    roles.add_argument("--principal-id")
+    roles.add_argument("--scope")
+    role_bind = sub.add_parser("role-bind", help="Grant a scoped role to a principal")
+    role_bind.add_argument("principal_id")
+    role_bind.add_argument("role")
+    role_bind.add_argument("scope")
+    role_revoke = sub.add_parser("role-revoke", help="Revoke a scoped role from a principal")
+    role_revoke.add_argument("principal_id")
+    role_revoke.add_argument("role")
+    role_revoke.add_argument("scope")
+    audit = sub.add_parser("audit", help="Read the tamper-evident authorization audit chain")
+    audit.add_argument("--limit", type=int, default=100)
+    token_issue = sub.add_parser("token-issue", help="Issue a scoped principal API token")
+    token_issue.add_argument("principal_id")
+    token_issue.add_argument("--label", default="API token")
+    token_issue.add_argument("--expires-in", type=int)
+    token_list = sub.add_parser("token-list", help="List API token metadata without secret values")
+    token_list.add_argument("--principal-id")
+    token_revoke = sub.add_parser("token-revoke", help="Revoke an API token by ID")
+    token_revoke.add_argument("token_id")
+    sub.add_parser("provider-list", help="List registered infrastructure providers")
+    provider_health = sub.add_parser("provider-health", help="Run a non-destructive provider conformance check")
+    provider_health.add_argument("provider_id")
+    provider_add = sub.add_parser("provider-register", help="Register a provider descriptor from JSON")
+    provider_add.add_argument("descriptor_file")
+    provider_op = sub.add_parser("provider-operation", help="Execute an idempotent provider lifecycle operation from JSON")
+    provider_op.add_argument("provider_id")
+    provider_op.add_argument("operation_file")
+    provider_ops = sub.add_parser("provider-operations", help="List durable provider lifecycle operations")
+    provider_ops.add_argument("--limit", type=int, default=100)
+    provider_ops.add_argument("--state", choices=("RUNNING", "SUCCEEDED", "FAILED"))
+    provider_ops.add_argument("--scope", help="Filter operation history to a project scope")
+    provider_reconcile = sub.add_parser("provider-reconcile", help="Reconcile a RUNNING operation against provider-observed state")
+    provider_reconcile.add_argument("provider_id")
+    provider_reconcile.add_argument("operation_id")
+    provider_reconcile.add_argument("--scope", required=True)
+    forecast = sub.add_parser("capacity-forecast", help="Project capacity trends from integrity-checked telemetry")
+    forecast.add_argument("subject")
+    forecast.add_argument("horizon_seconds", type=int)
+    forecast.add_argument("--lookback-seconds", type=int, default=86400)
+    slo = sub.add_parser("slo-evaluate", help="Evaluate request-based SLO evidence over a time window")
+    slo.add_argument("subject")
+    slo.add_argument("target", type=float)
+    slo.add_argument("window_seconds", type=int)
+    slo.add_argument("--service-id", help="Evaluate only this service's SLI samples")
+    evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
+    evidence.add_argument("subject")
+    evidence.add_argument("evidence_type")
+    evidence.add_argument("payload_file")
+    assessment = sub.add_parser("assess", help="Create an evidence-linked advisory assessment")
+    assessment.add_argument("subject")
+    assessment_history = sub.add_parser("assessment-history", help="List persisted assessments without creating a new one")
+    assessment_history.add_argument("subject")
+    assessment_history.add_argument("--limit", type=int, default=100)
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -404,6 +547,60 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.project_id, args.environment_id, args.service_id,
                 after_id=args.after_id, timeout_seconds=args.timeout,
             )
+        elif args.command == "role-list":
+            status, result = client.list_roles(args.principal_id, args.scope)
+        elif args.command == "role-bind":
+            status, result = client.bind_role(args.principal_id, args.role, args.scope)
+        elif args.command == "role-revoke":
+            status, result = client.revoke_role(args.principal_id, args.role, args.scope)
+        elif args.command == "audit":
+            status, result = client.audit(args.limit)
+        elif args.command == "token-issue":
+            status, result = client.issue_token(args.principal_id, args.label, args.expires_in)
+        elif args.command == "token-list":
+            status, result = client.list_tokens(args.principal_id)
+        elif args.command == "token-revoke":
+            status, result = client.revoke_token(args.token_id)
+        elif args.command == "provider-list":
+            status, result = client.providers()
+        elif args.command == "provider-health":
+            status, result = client.provider_health(args.provider_id)
+        elif args.command == "provider-register":
+            try:
+                descriptor = json.loads(Path(args.descriptor_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read provider descriptor JSON: {exc}") from exc
+            if not isinstance(descriptor, dict):
+                raise CLIError("provider descriptor file must contain a JSON object")
+            status, result = client.register_provider(descriptor)
+        elif args.command == "provider-operation":
+            try:
+                operation = json.loads(Path(args.operation_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read provider operation JSON: {exc}") from exc
+            if not isinstance(operation, dict):
+                raise CLIError("provider operation file must contain a JSON object")
+            status, result = client.provider_operation(args.provider_id, operation)
+        elif args.command == "provider-operations":
+            status, result = client.provider_operations(args.limit, args.state, args.scope)
+        elif args.command == "provider-reconcile":
+            status, result = client.reconcile_provider_operation(args.provider_id, args.operation_id, args.scope)
+        elif args.command == "capacity-forecast":
+            status, result = client.forecast_capacity(args.subject, args.horizon_seconds, args.lookback_seconds)
+        elif args.command == "slo-evaluate":
+            status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds, args.service_id)
+        elif args.command == "evidence-add":
+            try:
+                payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read evidence payload JSON: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise CLIError("evidence payload file must contain a JSON object")
+            status, result = client.record_evidence(args.subject, args.evidence_type, payload)
+        elif args.command == "assess":
+            status, result = client.assess(args.subject)
+        elif args.command == "assessment-history":
+            status, result = client.assessment_history(args.subject, args.limit)
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
         elif args.command == "secret-put":

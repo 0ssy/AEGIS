@@ -305,5 +305,32 @@ class TestNodePKIEnrollment(unittest.TestCase):
         self.assertTrue(self.authority.is_revoked(old_serial))
 
 
+    def test_ca_and_leaf_certificates_include_strict_x509_key_identifiers(self):
+        ca = x509.load_pem_x509_certificate(self.authority.certificate_pem)
+        ca_ski = ca.extensions.get_extension_for_class(
+            x509.SubjectKeyIdentifier
+        ).value
+        ca_aki = ca.extensions.get_extension_for_class(
+            x509.AuthorityKeyIdentifier
+        ).value
+        self.assertEqual(ca_aki.key_identifier, ca_ski.digest)
+
+        token = self.enrollment.issue_bootstrap_token("worker-a")
+        _, csr = generate_identity_csr(
+            "node", "worker-a", passphrase=self.node_passphrase
+        )
+        leaf = x509.load_pem_x509_certificate(
+            self.enrollment.enroll("worker-a", token, csr)
+        )
+        leaf_aki = leaf.extensions.get_extension_for_class(
+            x509.AuthorityKeyIdentifier
+        ).value
+        leaf_ski = leaf.extensions.get_extension_for_class(
+            x509.SubjectKeyIdentifier
+        ).value
+        self.assertEqual(leaf_aki.key_identifier, ca_ski.digest)
+        self.assertIsNotNone(leaf_ski.digest)
+
+
 if __name__ == "__main__":
     unittest.main()
