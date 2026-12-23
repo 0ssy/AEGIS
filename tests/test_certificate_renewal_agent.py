@@ -97,7 +97,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         )
         self.assertEqual(agent.renew_if_due(), RenewalAgentStatus.NOT_DUE)
         self.assertEqual(calls, [])
-        self.assertEqual((self.identity_dir / "current").readlink(), old_link)
+        self.assertEqual(self._current_marker(), old_link)
 
     def test_due_certificate_renews_and_atomically_switches_matching_pair(self):
         old_cert = agent_cert = (self._current_generation() / "cert.pem").read_bytes()
@@ -120,7 +120,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.assertEqual(agent.renew_if_due(), RenewalAgentStatus.RENEWED)
         self.assertEqual(calls, ["worker-a"])
         self.assertNotEqual((self.identity_dir / "current").readlink(), old_link)
-        new_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        new_cert = (self._current_generation() / "cert.pem").read_bytes()
         new_key = (self._current_generation() / "key.pem").read_bytes()
         self.assertNotEqual(new_cert, old_cert)
         self.assertIn(b"ENCRYPTED", new_key)
@@ -141,7 +141,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             0o600,
         )
         self.assertEqual(
-            (self.identity_dir / "current" / "key.pem").stat().st_mode & 0o777,
+            (self._current_generation() / "key.pem").stat().st_mode & 0o777,
             0o600,
         )
 
