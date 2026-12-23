@@ -130,7 +130,7 @@ class OperationalEvidenceStore:
   impacted.sort(key=lambda item:(len(item["dependency_path"]),item["service"]))
   return {"subject":subject,"failed_nodes":sorted(set(failed_nodes)),"impacted_services":impacted,"authority":"ADVISORY_ONLY"}
 
- def evaluate_slo(self,subject,target,window_seconds,now=None):
+ def evaluate_slo(self,subject,target,window_seconds,now=None,service_id=None):
   """Evaluate request-based availability evidence; result is advisory only."""
   if not isinstance(subject,str) or not subject.strip():
    raise ValueError("subject is required")
@@ -142,8 +142,11 @@ class OperationalEvidenceStore:
   if not isinstance(current,(int,float)) or isinstance(current,bool) or not math.isfinite(float(current)):
    raise ValueError("now must be a finite Unix timestamp")
   cutoff=float(current)-window_seconds
+  if service_id is not None and (not isinstance(service_id,str) or not service_id.strip()):
+   raise ValueError("service_id must be a non-empty string when provided")
   samples=[item for item in self.list_for_subject(subject)
-           if item["evidence_type"]=="sli" and cutoff <= item["observed_at"] <= float(current)]
+           if item["evidence_type"]=="sli" and cutoff <= item["observed_at"] <= float(current)
+           and (service_id is None or item["payload"].get("service_id")==service_id)]
   good=total=0
   evidence_ids=[]
   for item in samples:

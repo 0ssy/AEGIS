@@ -38,6 +38,14 @@ class SLOEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(IntelligenceError, "invalid"):
             self.store.evaluate_slo("project-a", 0.99, 3600, now=self.now)
 
+    def test_filters_slo_by_service_id(self):
+        self.store.record("project-a", "sli", {"service_id":"checkout","good_events":90,"total_events":100}, observed_at=self.now - 10)
+        self.store.record("project-a", "sli", {"service_id":"payments","good_events":100,"total_events":100}, observed_at=self.now - 10)
+        result = self.store.evaluate_slo("project-a", 0.95, 3600, now=self.now, service_id="checkout")
+        self.assertEqual(result["total_events"], 100)
+        self.assertEqual(result["availability"], 0.9)
+        self.assertEqual(result["status"], "BREACHED")
+
     def test_rejects_invalid_target_and_window(self):
         for target, window in ((1.0, 3600), (0.99, 30), (float("nan"), 3600)):
             with self.subTest(target=target, window=window), self.assertRaises(ValueError):

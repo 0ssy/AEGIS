@@ -645,6 +645,22 @@ class LocalControlPlaneRuntime:
                 },
             )
         health = getattr(heartbeat, "health", {})
+        sli_metrics = health.get("sli") if isinstance(health, Mapping) else None
+        if isinstance(sli_metrics, Mapping):
+            for scope in sorted(scopes):
+                for service_id, counters in sorted(sli_metrics.items()):
+                    self.operational_evidence_store.record(
+                        "project/" + scope,
+                        "sli",
+                        {
+                            "service_id": service_id,
+                            "good_events": counters["good_events"],
+                            "total_events": counters["total_events"],
+                            "node_id": node_id,
+                            "observed_at": heartbeat.sent_at,
+                            "source": source,
+                        },
+                    )
         usage = health.get("resource_usage") if isinstance(health, Mapping) else None
         if isinstance(usage, Mapping):
             pressure = "normal"

@@ -803,11 +803,12 @@ class AegisHTTPAPI:
                         if api.operational_evidence_store is None:
                             raise APIError(503, "operational evidence store is not configured")
                         payload = self._body()
-                        if set(payload) != {"subject", "target", "window_seconds"}:
-                            raise APIError(400, "SLO evaluation requires subject, target, and window_seconds")
+                        if set(payload) - {"subject", "target", "window_seconds", "service_id"} or not {"subject", "target", "window_seconds"}.issubset(payload):
+                            raise APIError(400, "SLO evaluation requires subject, target, and window_seconds; service_id is optional")
                         try:
                             result = api.operational_evidence_store.evaluate_slo(
-                                payload["subject"], payload["target"], payload["window_seconds"])
+                                payload["subject"], payload["target"], payload["window_seconds"],
+                                service_id=payload.get("service_id"))
                         except (TypeError, ValueError, IntelligenceError) as exc:
                             raise APIError(400, str(exc)) from exc
                         self._send(200, {"evaluation": result})

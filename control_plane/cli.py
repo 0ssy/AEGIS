@@ -284,10 +284,11 @@ class AegisAPIClient:
             query["scope"] = scope
         return self.request("GET", "/v1/providers/operations?" + urlencode(query))
 
-    def evaluate_slo(self, subject, target, window_seconds):
-        return self.request("POST", "/v1/intelligence/slo/evaluate", {
-            "subject": subject, "target": target, "window_seconds": window_seconds,
-        })
+    def evaluate_slo(self, subject, target, window_seconds, service_id=None):
+        payload = {"subject": subject, "target": target, "window_seconds": window_seconds}
+        if service_id:
+            payload["service_id"] = service_id
+        return self.request("POST", "/v1/intelligence/slo/evaluate", payload)
 
     def record_evidence(self, subject, evidence_type, payload):
         return self.request("POST", "/v1/intelligence/evidence", {
@@ -459,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     slo.add_argument("subject")
     slo.add_argument("target", type=float)
     slo.add_argument("window_seconds", type=int)
+    slo.add_argument("--service-id", help="Evaluate only this service's SLI samples")
     evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
     evidence.add_argument("subject")
     evidence.add_argument("evidence_type")
@@ -574,7 +576,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         elif args.command == "provider-reconcile":
             status, result = client.reconcile_provider_operation(args.provider_id, args.operation_id, args.scope)
         elif args.command == "slo-evaluate":
-            status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds)
+            status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds, args.service_id)
         elif args.command == "evidence-add":
             try:
                 payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))

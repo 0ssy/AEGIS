@@ -1022,6 +1022,20 @@ class NodeHeartbeatReceiver:
             for workload_sample in resource_usage.get("workloads") or ():
                 if workload_sample["node_id"] != heartbeat.node_id:
                     raise ValueError("workload resource node_id does not match heartbeat identity")
+        sli_metrics = (heartbeat.health or {}).get("sli")
+        if sli_metrics is not None:
+            if not isinstance(sli_metrics, Mapping) or len(sli_metrics) > 256:
+                raise ValueError("heartbeat SLI metrics must be an object with at most 256 services")
+            for service_id, counters in sli_metrics.items():
+                if not isinstance(service_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", service_id):
+                    raise ValueError("heartbeat SLI service identity is invalid")
+                if not isinstance(counters, Mapping) or set(counters) != {"good_events", "total_events"}:
+                    raise ValueError("heartbeat SLI counters must contain good_events and total_events")
+                good, total = counters["good_events"], counters["total_events"]
+                if (not isinstance(good, int) or isinstance(good, bool)
+                    or not isinstance(total, int) or isinstance(total, bool)
+                    or total < 1 or good < 0 or good > total):
+                    raise ValueError("heartbeat SLI counters are invalid")
         if not isinstance(heartbeat.actual_states, tuple):
             raise ValueError("heartbeat actual_states must be a tuple")
         if not self.signer.verify(envelope, credential):

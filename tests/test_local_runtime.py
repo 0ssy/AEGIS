@@ -15,6 +15,7 @@ from control_plane.agent_commands import AgentOperation
 from control_plane.contracts import Ownership, ResourceRef
 from control_plane.nodes import NodeHealth, NodeTrustState
 from control_plane.local_runtime import LocalControlPlaneRuntime, LocalRuntimeError
+from control_plane.remote_agent_transport import NodeHeartbeat
 from control_plane.state import DesiredState, ResourceState
 
 
@@ -54,6 +55,25 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
     def tearDown(self):
         self.runtime.close()
         self.temp.cleanup()
+
+    def test_authenticated_remote_heartbeat_records_service_sli_evidence(self):
+        heartbeat = NodeHeartbeat(
+            node_id="node-remote",
+            sent_at="2026-12-23T00:00:00+00:00",
+            capabilities=("oci",),
+            health={"sli": {"checkout": {"good_events": 990, "total_events": 1000}}},
+        )
+        receipt = SimpleNamespace(node_id="node-remote", accepted=True, duplicate=False)
+        self.runtime._accept_remote_heartbeat(heartbeat, receipt)
+        evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        self.assertEqual(len(evidence), 0)
+        self.runtime.repository.replace_desired(DesiredState(scope="project-a", observed_at="2026-12-23T00:00:00+00:00"))
+        self.runtime._accept_remote_heartbeat(heartbeat, receipt)
+        evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        sli = [item for item in evidence if item["evidence_type"] == "sli"]
+        self.assertEqual(len(sli), 1)
+        self.assertEqual(sli[0]["payload"]["service_id"], "checkout")
+        self.assertEqual(sli[0]["payload"]["total_events"], 1000)
 
     def test_oidc_verifier_is_wired_into_local_api(self):
         verifier = SimpleNamespace(
