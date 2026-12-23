@@ -501,17 +501,13 @@ class AegisHTTPAPI:
                             raise APIError(400, "limit must be between 1 and 10000")
                         if after_sequence < 0:
                             raise APIError(400, "after_sequence must be non-negative")
+                        events = api.authorization_store.audit_events(
+                            limit=limit, after_sequence=after_sequence
+                        )
                         self._send(200, {
-                            "events": api.authorization_store.audit_events(
-                                limit=limit, after_sequence=after_sequence
-                            ),
+                            "events": events,
                             "next_after_sequence": (
-                                api.authorization_store.audit_events(
-                                    limit=limit, after_sequence=after_sequence
-                                )[-1]["sequence"]
-                                if api.authorization_store.audit_events(
-                                    limit=limit, after_sequence=after_sequence
-                                ) else after_sequence
+                                events[-1]["sequence"] if events else after_sequence
                             ),
                             "chain_valid": api.authorization_store.verify_audit_chain(),
                         })
