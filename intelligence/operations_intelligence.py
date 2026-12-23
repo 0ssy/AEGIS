@@ -1,6 +1,7 @@
 """Evidence-linked operational assessment; advisory only, never an executor."""
 from __future__ import annotations
 from dataclasses import dataclass
+from contextlib import contextmanager
 import hashlib,json,sqlite3,time,uuid
 
 class IntelligenceError(RuntimeError): pass
@@ -22,8 +23,18 @@ class OperationalEvidenceStore:
   with self._connect() as db:
    db.execute("CREATE TABLE IF NOT EXISTS operational_evidence(evidence_id TEXT PRIMARY KEY,subject TEXT NOT NULL,evidence_type TEXT NOT NULL,observed_at REAL NOT NULL,payload_json TEXT NOT NULL,payload_sha256 TEXT NOT NULL)")
    db.execute("CREATE TABLE IF NOT EXISTS operational_assessments(assessment_id TEXT PRIMARY KEY,subject TEXT NOT NULL,created_at REAL NOT NULL,assessment_json TEXT NOT NULL,evidence_digest TEXT NOT NULL)")
+ @contextmanager
  def _connect(self):
-  db=sqlite3.connect(self.database,timeout=10); db.row_factory=sqlite3.Row; return db
+  db=sqlite3.connect(self.database,timeout=10)
+  db.row_factory=sqlite3.Row
+  try:
+   yield db
+   db.commit()
+  except Exception:
+   db.rollback()
+   raise
+  finally:
+   db.close()
  @staticmethod
  def _canonical(value): return json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False)
  def record(self,subject,evidence_type,payload,observed_at=None):
