@@ -7,6 +7,7 @@ operators should use the separately authenticated mTLS agent transport.
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
+from contextlib import nullcontext
 from enum import Enum
 import hmac
 import ipaddress
@@ -110,6 +111,7 @@ class AegisHTTPAPI:
         ingress_controller: Any = None,
         volume_replication_store: Any = None,
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
+        developer_source_provider: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -140,6 +142,7 @@ class AegisHTTPAPI:
         self.ingress_controller = ingress_controller
         self.volume_replication_store = volume_replication_store
         self.developer_platform_store = developer_platform_store
+        self.developer_source_provider = developer_source_provider
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -324,6 +327,36 @@ class AegisHTTPAPI:
                         if len(parts) == 4 and parts[1] == "environments" and parts[3] == "services" and method == "GET":
                             self._send(200, {"services": _json_value(store.list_services(project_id, parts[2]))})
                             return
+                        if len(parts) == 6 and parts[1] == "environments" and parts[3] == "services":
+                            environment_id, service_id, action = parts[2], parts[4], parts[5]
+                            if action == "deployments" and method == "GET":
+                                query = parse_qs(urlsplit(self.path).query)
+                                try:
+                                    limit = int(query.get("limit", ["50"])[0])
+                                except ValueError as exc:
+                                    raise APIError(400, "limit must be an integer") from exc
+                                try:
+                                    records = store.list_deployments(project_id, environment_id, service_id, limit=limit)
+                                except ValueError as exc:
+                                    raise APIError(400, str(exc)) from exc
+                                self._send(200, {"deployments": _json_value(records)})
+                                return
+                            if action == "promote" and method == "POST":
+                                payload = self._body()
+                                if set(payload) - {"target_environment_id", "target_generation"} or "target_environment_id" not in payload:
+                                    raise APIError(400, "promotion requires target_environment_id and optional target_generation")
+                                try:
+                                    promoted = store.promote_service(
+                                        project_id, environment_id,
+                                        payload["target_environment_id"], service_id,
+                                        target_generation=payload.get("target_generation"),
+                                    )
+                                except KeyError as exc:
+                                    raise APIError(404, "source or target environment/service not found") from exc
+                                except (TypeError, ValueError, DeveloperPlatformError) as exc:
+                                    raise APIError(409, str(exc)) from exc
+                                self._send(201, {"service": _json_value(promoted), "promoted_from": environment_id})
+                                return
                         if len(parts) in {5, 6} and parts[1] == "environments" and parts[3] == "services":
                             environment_id, service_id = parts[2], parts[4]
                             if len(parts) == 5 and method == "GET":
@@ -351,21 +384,52 @@ class AegisHTTPAPI:
                                     raise APIError(404, "service definition not found") from exc
                                 definition = service.definition
                                 scope = project_id + "--" + environment_id
-                                build = BuildRequest(
-                                    scope=scope, context_path=definition["context_path"],
-                                    dockerfile=definition.get("dockerfile", "Dockerfile"),
-                                    build_id="dev-" + uuid.uuid4().hex[:24],
-                                )
-                                try:
-                                    request = DeploymentRequest(
-                                        build=build, workload_id=definition["workload_id"],
-                                        node_id=definition["node_id"], generation=definition["generation"],
-                                        config=definition["config"],
-                                        readiness_probe=definition.get("readiness_probe"),
+                                build_id = "dev-" + uuid.uuid4().hex[:24]
+                                source = definition.get("source")
+                                source_context = nullcontext(definition["context_path"])
+                                if source is not None:
+                                    if api.developer_source_provider is None:
+                                        raise APIError(503, "Git source integration is not configured")
+                                    source_context = api.developer_source_provider.prepare(
+                                        source["repository"], source["revision"]
                                     )
-                                    result = api.deployment_service.deploy(request)
-                                except (TypeError, ValueError, DeploymentError) as exc:
-                                    raise APIError(422, str(exc)) from exc
+                                try:
+                                    with source_context as context_path:
+                                        build = BuildRequest(
+                                            scope=scope, context_path=context_path,
+                                            dockerfile=definition.get("dockerfile", "Dockerfile"),
+                                            build_id=build_id,
+                                        )
+                                        request = DeploymentRequest(
+                                            build=build, workload_id=definition["workload_id"],
+                                            node_id=definition["node_id"], generation=definition["generation"],
+                                            config=definition["config"],
+                                            readiness_probe=definition.get("readiness_probe"),
+                                        )
+                                        result = api.deployment_service.deploy(request)
+                                    build_record = getattr(result, "build", None)
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id,
+                                        status=getattr(getattr(result, "status", None), "value", "UNKNOWN"),
+                                        generation=definition["generation"],
+                                        target_node_id=getattr(result, "target_node_id", definition["node_id"]),
+                                        artifact_id=getattr(build_record, "artifact_id", None),
+                                        reason=getattr(result, "reason", None),
+                                    )
+                                except APIError:
+                                    raise
+                                except Exception as exc:
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, status="FAILED",
+                                        generation=definition["generation"],
+                                        target_node_id=definition["node_id"],
+                                        reason=str(exc)[:1000],
+                                    )
+                                    raise APIError(422, str(exc)[:1000]) from exc
                                 self._send(202, {"project_id": project_id, "environment_id": environment_id,
                                     "service_id": service_id, "service_revision": service.revision,
                                     "deployment": _json_value(result)})
