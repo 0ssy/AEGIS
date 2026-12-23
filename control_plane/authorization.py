@@ -49,10 +49,12 @@ class AuthorizationStore:
   if not all(isinstance(v,str) and v.strip() for v in (actor,principal_id,role,scope)): raise ValueError("actor, principal, role, and scope are required")
   if role not in ROLE_PERMISSIONS: raise ValueError("unknown role")
   with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
    db.execute("INSERT OR IGNORE INTO role_bindings VALUES(?,?,?,?)",(principal_id,role,scope,time.time()))
    self._append(db,actor,"iam.role.bind",f"{principal_id}:{scope}","SUCCESS",{"role":role})
  def revoke_role(self,actor,principal_id,role,scope):
   with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
    cur=db.execute("DELETE FROM role_bindings WHERE principal_id=? AND role=? AND scope=?",(principal_id,role,scope))
    self._append(db,actor,"iam.role.revoke",f"{principal_id}:{scope}","SUCCESS" if cur.rowcount else "NOT_FOUND",{"role":role})
    return cur.rowcount==1
@@ -62,6 +64,7 @@ class AuthorizationStore:
  def authorize(self,principal_id,permission,resource):
   if not all(isinstance(v,str) and v.strip() for v in (principal_id,permission,resource)): raise ValueError("principal, permission, and resource are required")
   with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
    rows=db.execute("SELECT role,scope FROM role_bindings WHERE principal_id=?",(principal_id,)).fetchall()
    allowed=any(permission in ROLE_PERMISSIONS[r["role"]] and self._matches(r["scope"],resource) for r in rows)
    reason="matching scoped role binding" if allowed else "no matching scoped grant"
