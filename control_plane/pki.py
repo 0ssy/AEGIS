@@ -90,27 +90,31 @@ class NodeCertificateAuthority:
             str(self.storage_dir / "revocations.sqlite"),
             check_same_thread=False,
         )
-        self._db.execute(
-            """CREATE TABLE IF NOT EXISTS revoked_certificate (
-                serial_number TEXT PRIMARY KEY,
-                revoked_at TEXT NOT NULL,
-                reason TEXT NOT NULL
-            )"""
-        )
-        self._db.commit()
-        if self.key_path.exists() != self.cert_path.exists():
-            raise PKIError("CA key/certificate pair is incomplete")
-        if self.key_path.exists():
-            self._key = serialization.load_pem_private_key(
-                self.key_path.read_bytes(), password=passphrase
+        try:
+            self._db.execute(
+                """CREATE TABLE IF NOT EXISTS revoked_certificate (
+                    serial_number TEXT PRIMARY KEY,
+                    revoked_at TEXT NOT NULL,
+                    reason TEXT NOT NULL
+                )"""
             )
-            self._certificate = x509.load_pem_x509_certificate(
-                self.cert_path.read_bytes()
-            )
-            self._validate_ca()
-        else:
-            self._create_ca()
-        self.generate_crl()
+            self._db.commit()
+            if self.key_path.exists() != self.cert_path.exists():
+                raise PKIError("CA key/certificate pair is incomplete")
+            if self.key_path.exists():
+                self._key = serialization.load_pem_private_key(
+                    self.key_path.read_bytes(), password=passphrase
+                )
+                self._certificate = x509.load_pem_x509_certificate(
+                    self.cert_path.read_bytes()
+                )
+                self._validate_ca()
+            else:
+                self._create_ca()
+            self.generate_crl()
+        except BaseException:
+            self._db.close()
+            raise
 
     @property
     def crl_reload_errors(self) -> tuple[Exception, ...]:

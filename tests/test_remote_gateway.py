@@ -40,8 +40,11 @@ class TestRemoteTransportGateway(unittest.TestCase):
         self.endpoint = RemoteNodeEndpoint(
             "node-a", "https://worker-a.example:9443", "/certs/worker-a-ca.pem"
         )
+        self._gateways = []
 
     def tearDown(self):
+        for gateway in reversed(self._gateways):
+            gateway.close()
         self.temp.cleanup()
 
     @staticmethod
@@ -55,7 +58,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
         controller_lease_provider=None, remote_nodes=None,
         peer_identity_verifier=None,
     ):
-        return RemoteTransportGateway(
+        gateway = RemoteTransportGateway(
             repository=object(),
             fleet=self.fleet,
             credentials=self.credentials,
@@ -79,6 +82,8 @@ class TestRemoteTransportGateway(unittest.TestCase):
             controller_lease_provider=controller_lease_provider,
             peer_identity_verifier=peer_identity_verifier,
         )
+        self._gateways.append(gateway)
+        return gateway
 
     @patch("control_plane.remote_gateway.NodeBackupHTTPClient")
     @patch("control_plane.remote_gateway.NodeArtifactHTTPClient")

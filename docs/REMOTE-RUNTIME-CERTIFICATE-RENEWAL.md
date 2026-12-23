@@ -7,6 +7,15 @@ agent with the node identity, HTTPS renewal endpoint, pinned CA certificate,
 and key passphrase. Pass it to `RemoteNodeAgentRuntime` as
 `certificate_renewal_agent`.
 
+On POSIX hosts, the `current` entry is an atomic symlink to the active
+generation. On Windows, where creating symlinks may require elevated
+privileges, it is an atomically replaced, validated generation-name pointer
+file. In both cases the certificate and encrypted private key remain in an
+immutable generation directory. Windows directory handles do not support the
+same directory-`fsync` operation as POSIX; file contents are flushed before
+the pointer is published, and private directories/files receive restrictive
+current-user ACLs.
+
 The agent's active certificate and key must match both the configured
 `node_client_cert`/`node_client_key` and
 `node_server_cert`/`node_server_key` pair. The runtime rejects mismatched

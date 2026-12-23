@@ -5,6 +5,8 @@ from pathlib import Path
 from cryptography import x509
 
 from control_plane.pki import NodeCertificateAuthority
+from tests.windows_permissions import assert_private_path
+
 from control_plane.pki_backup import (
     PKIBackupError,
     create_ca_backup,
@@ -56,13 +58,8 @@ class TestPKIBackupRestore(unittest.TestCase):
             self.assertFalse(restored.verify_identity(
                 certificate, "controller", "controller-a"
             ))
-            self.assertEqual(
-                (restored_path / "ca-key.pem").stat().st_mode & 0o777, 0o600
-            )
-            self.assertEqual(
-                (restored_path / "revocations.sqlite").stat().st_mode & 0o777,
-                0o600,
-            )
+            assert_private_path(self, restored_path / "ca-key.pem")
+            assert_private_path(self, restored_path / "revocations.sqlite")
         finally:
             restored.close()
 
