@@ -435,6 +435,7 @@ class AegisHTTPAPI:
                                  "/v1/intelligence/dependencies/impact", "/v1/secrets"}
                         or path.startswith("/v1/nodes/")
                         or path.startswith("/v1/ingress/")
+                        or (path.startswith("/v1/providers/") and path.endswith("/operations"))
                     ):
                         body_scope = self._body().get("scope")
                         if isinstance(body_scope, str) and body_scope.strip():
@@ -666,8 +667,11 @@ class AegisHTTPAPI:
                         except ValueError as exc:
                             raise APIError(400, "limit must be an integer") from exc
                         state = query.get("state", [None])[0]
+                        scope = query.get("scope", [None])[0]
+                        if api.authorization_store is not None and (not isinstance(scope, str) or not scope.strip()):
+                            raise APIError(400, "scope is required for provider operation history")
                         try:
-                            operations = api.provider_operation_store.list_operations(limit=limit, state=state)
+                            operations = api.provider_operation_store.list_operations(limit=limit, state=state, scope=scope)
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
                         self._send(200, {"operations": operations})

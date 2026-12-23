@@ -71,6 +71,14 @@ class ProviderLifecycleTests(unittest.TestCase):
         self.assertEqual(item["state"], "FAILED")
         self.assertNotIn("secret", str(item))
 
+    def test_operation_history_is_filtered_by_scope(self):
+        self.execute("key-1", "provision_volume", "vol-a", 100)
+        other = dict(provider_id="local", operation="provision_volume", idempotency_key="key-2",
+                     scope="project-b", resource_id="vol-b", capacity_bytes=100)
+        self.store.execute(**other)
+        self.assertEqual([item["idempotency_key"] for item in self.store.list_operations(scope="project-a")], ["key-1"])
+        self.assertEqual([item["idempotency_key"] for item in self.store.list_operations(scope="project-b")], ["key-2"])
+
     def test_invalid_operation_rejected_before_side_effect(self):
         with self.assertRaisesRegex(ValueError, "unsupported"):
             self.execute("key-1", "launch_cloud", "vol-1")

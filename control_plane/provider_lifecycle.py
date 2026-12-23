@@ -236,16 +236,24 @@ class ProviderOperationStore:
             raise ProviderLifecycleError("provider operation not found")
         return self._operation(row)
 
-    def list_operations(self, *, limit: int = 100, state: str | None = None) -> list[dict]:
+    def list_operations(self, *, limit: int = 100, state: str | None = None, scope: str | None = None) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         if state is not None and state not in {"RUNNING", "SUCCEEDED", "FAILED"}:
             raise ValueError("invalid operation state")
+        if scope is not None and (not isinstance(scope, str) or not scope.strip()):
+            raise ValueError("scope must be a non-empty string")
+        clauses, params = [], []
+        if state is not None:
+            clauses.append("state=?")
+            params.append(state)
+        if scope is not None:
+            clauses.append("json_extract(request_json,'$.scope')=?")
+            params.append(scope)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
-            if state is None:
-                rows = db.execute("SELECT * FROM provider_operations ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
-            else:
-                rows = db.execute("SELECT * FROM provider_operations WHERE state=? ORDER BY created_at DESC LIMIT ?", (state, limit)).fetchall()
+            rows = db.execute("SELECT * FROM provider_operations" + where + " ORDER BY created_at DESC LIMIT ?",
+                              (*params, limit)).fetchall()
         return [self._operation(row) for row in rows]
 
 
