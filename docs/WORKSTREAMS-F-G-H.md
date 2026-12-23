@@ -77,10 +77,11 @@ operational acceptance, and documentation evidence all pass.
   storage/network health, and provider usage through versioned adapters.
 - Causal correlation across infrastructure resources, including telemetry
   from real remote nodes and external providers.
-- Capacity forecasting, deployment-risk scoring, anomaly feedback and model
-  evaluation. Request-based SLO/error-budget evaluation is now implemented
-  from integrity-checked SLI evidence; instrumentation coverage and live service
-  telemetry acceptance remain required.
+- Deployment-risk scoring, anomaly feedback and model evaluation. Request-based
+  SLO/error-budget evaluation and a deterministic linear capacity-trend
+  forecast are now implemented over integrity-checked SLI/capacity evidence;
+  instrumentation coverage, forecast calibration and live telemetry acceptance
+  remain required.
 - Policy-authorized remediation plans, independent approval, bounded execution,
   post-action verification, rollback, and operational memory.
 - Data-quality, drift, false-positive, adversarial-input, and outage acceptance.
@@ -223,3 +224,9 @@ until every listed release gate is evidenced and reviewed.
   persist per-service request SLI counters. SLO evaluation can now filter by
   service ID, with API/CLI and OpenAPI contracts updated. Invalid service IDs,
   counter shapes and counts are rejected before heartbeat acceptance.
+
+- 2026-12-23: Added deterministic ordinary-least-squares capacity trend
+  forecasting over recent memory, disk and CPU capacity evidence. It reports
+  INSUFFICIENT_DATA rather than inventing a forecast when sample coverage is
+  inadequate, and is exposed through authenticated API/CLI and OpenAPI. It is
+  explicitly advisory and is not a predictive model trained on production data.

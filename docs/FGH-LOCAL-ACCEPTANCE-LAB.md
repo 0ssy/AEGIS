@@ -236,3 +236,17 @@ python -m control_plane.cli slo-evaluate project/project-a 0.999 3600 --service-
 
 A result of `NO_DATA` is not considered healthy. SLO results are advisory and
 do not trigger remediation.
+
+
+## Capacity trend forecast acceptance
+
+The forecast uses at least three timestamped capacity samples in the lookback
+window and returns `INSUFFICIENT_DATA` when evidence coverage is inadequate.
+It is a simple linear trend projection, not a trained model:
+
+```powershell
+python -m control_plane.cli capacity-forecast node/node-local 3600 --lookback-seconds 86400
+```
+
+Forecasts remain `ADVISORY_ONLY`; they do not trigger placement changes or
+remediation.

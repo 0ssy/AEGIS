@@ -1396,6 +1396,51 @@
           }
         }
       }
+    },
+    "/v1/intelligence/capacity/forecast": {
+      "post": {
+        "summary": "Project capacity trends using an advisory linear regression over integrity-checked telemetry",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "horizon_seconds"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "horizon_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 2678400
+                  },
+                  "lookback_seconds": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 2678400
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory forecast with AVAILABLE or INSUFFICIENT_DATA status"
+          },
+          "400": {
+            "description": "Invalid forecast request"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          }
+        }
+      }
     }
   }
 }
