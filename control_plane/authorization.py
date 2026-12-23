@@ -94,6 +94,13 @@ class AuthorizationStore:
   token_id=str(uuid.uuid4()); digest=hashlib.sha256(token.encode("utf-8")).hexdigest(); now=time.time()
   with self._lock,self._connect() as db:
    db.execute("BEGIN IMMEDIATE")
+   existing=db.execute("SELECT token_id,principal_id,revoked_at FROM api_tokens WHERE token_sha256=?",(digest,)).fetchone()
+   if existing is not None:
+    if existing["principal_id"]!=principal_id:
+     raise ValueError("API token is already registered to a different principal")
+    if existing["revoked_at"] is not None:
+     raise ValueError("revoked API tokens cannot be re-registered")
+    return existing["token_id"]
    db.execute("INSERT INTO api_tokens VALUES(?,?,?,?,?,?,NULL)",(token_id,principal_id,digest,label,now,None))
    self._append(db,actor,"iam.token.register",principal_id,"SUCCESS",{"token_id":token_id,"label":label})
   return token_id
