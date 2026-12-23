@@ -17,8 +17,10 @@ operational acceptance, and documentation evidence all pass.
 - The HTTP API now enforces permission checks when an AuthorizationStore is
   configured, returning 403 for denied actions.
 - Authenticated IAM API and CLI endpoints list, grant, and revoke scoped roles.
-- The local runtime provisions a durable IAM store and maps its single local
-  bearer token to a bootstrap organization-administrator principal.
+- API tokens are stored as SHA-256 digests, support expiry and revocation, and
+  authenticate requests as the token's principal.
+- The local runtime provisions a durable IAM store and registers its single
+  bootstrap bearer token to an organization-administrator principal.
 - Project resource paths are mapped to project scopes; cross-project denial
   has an HTTP integration test.
 
