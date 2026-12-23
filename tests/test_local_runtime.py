@@ -360,6 +360,12 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         heartbeat = type("Heartbeat", (), {
             "node_id": "node-local",
             "sent_at": "2026-12-23T10:00:00+00:00",
+            "health": {"resource_usage": {
+                "cpu_count": 4, "cpu_load_1m": 9.0,
+                "memory_total_mb": 8192, "memory_available_mb": 256,
+                "disk_total_gb": 100.0, "disk_available_gb": 50.0,
+                "observed_at": "2026-12-23T10:00:00+00:00",
+            }},
             "actual_states": (ActualState(
                 resources=(ResourceState(resource, {"generation": 1, "status": "running"}),),
                 scope="project-a",
@@ -373,6 +379,10 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.assertEqual(node_evidence[-1]["payload"]["source"], "authenticated-local-node-heartbeat")
         self.assertEqual(node_evidence[-1]["payload"]["status"], "healthy")
         self.assertEqual(project_evidence[-1]["evidence_type"], "deployment")
+        capacity_evidence = self.runtime.operational_evidence_store.list_for_subject("node/node-local")
+        capacity = next(item for item in capacity_evidence if item["evidence_type"] == "capacity")
+        self.assertEqual(capacity["payload"]["pressure"], "critical")
+        self.assertEqual(capacity["payload"]["source"], "authenticated-local-node-heartbeat")
         self.assertEqual(self.runtime.api.authorization_store.authorize(
             "local-api", "deployments.write", "project/project-a/api"
         ).allowed, True)
