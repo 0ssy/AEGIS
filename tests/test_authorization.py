@@ -1,4 +1,5 @@
 import tempfile,unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from control_plane.authorization import AuthorizationStore,AuthorizationError
 class AuthorizationTests(unittest.TestCase):
@@ -27,4 +28,17 @@ class AuthorizationTests(unittest.TestCase):
   reopened=AuthorizationStore(self.store.database)
   self.assertTrue(reopened.authorize("alice","builds.run","project/p1/build").allowed)
   self.assertTrue(reopened.verify_audit_chain())
+    def test_concurrent_writers_preserve_a_single_audit_chain(self):
+        second = AuthorizationStore(self.store.database)
+        self.store.bind_role("root", "alice", "viewer", "*")
+        stores = [self.store, second] * 12
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            decisions = list(pool.map(
+                lambda item: item.authorize("alice", "telemetry.read", "org/acme"),
+                stores,
+            ))
+        self.assertTrue(all(item.allowed for item in decisions))
+        self.assertEqual(25, len(self.store.audit_events(limit=100)))
+        self.assertTrue(second.verify_audit_chain())
+
 if __name__=="__main__": unittest.main()
