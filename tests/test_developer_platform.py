@@ -245,7 +245,7 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         self.assertEqual(manifest["source"]["revision"], revision)
         self.assertEqual(manifest["builder_policy"]["network"], "none")
         request = Request(
-            self.base + "/v1/projects/sample/environments/staging/services/web/events?after_id=0&timeout=1",
+            self.base + "/v1/projects/gitapp/environments/dev/services/web/events?after_id=0&timeout=1",
             headers={"Authorization": "Bearer " + TOKEN},
         )
         with urlopen(request, timeout=3) as response:
