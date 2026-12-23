@@ -60,7 +60,7 @@ class OIDCBrowserFlowTests(unittest.TestCase):
         self.assertIn("openid", query["scope"][0])
 
     def test_complete_validates_browser_state_and_nonce(self):
-        started = self.flow.begin()
+        started = self.begin()
         result = self.flow.complete(
             code="authorization-code",
             state=started["state"],
@@ -73,7 +73,7 @@ class OIDCBrowserFlowTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.exchanges[0][1]), 43)
 
     def test_wrong_browser_state_does_not_consume_transaction(self):
-        started = self.flow.begin()
+        started = self.begin()
         with self.assertRaises(OIDCAuthorizationError):
             self.flow.complete(code="code", state=started["state"], browser_state="attacker")
         result = self.flow.complete(
@@ -82,14 +82,14 @@ class OIDCBrowserFlowTests(unittest.TestCase):
         self.assertEqual(result["principal_id"], "oidc:opaque")
 
     def test_state_is_one_time(self):
-        started = self.flow.begin()
+        started = self.begin()
         args = {"code": "code", "state": started["state"], "browser_state": started["state"]}
         self.flow.complete(**args)
         with self.assertRaisesRegex(OIDCAuthorizationError, "unknown, expired, or already used"):
             self.flow.complete(**args)
 
     def test_expired_state_is_rejected(self):
-        started = self.flow.begin()
+        started = self.begin()
         self.now[0] += 121
         with self.assertRaisesRegex(OIDCAuthorizationError, "unknown, expired, or already used"):
             self.flow.complete(code="code", state=started["state"], browser_state=started["state"])
@@ -103,7 +103,7 @@ class OIDCBrowserFlowTests(unittest.TestCase):
 
     def test_missing_id_token_is_rejected(self):
         self.flow.token_exchange = lambda **_kwargs: {"access_token": "opaque"}
-        started = self.flow.begin()
+        started = self.begin()
         with self.assertRaisesRegex(OIDCAuthorizationError, "missing id_token"):
             self.flow.complete(code="code", state=started["state"], browser_state=started["state"])
 
