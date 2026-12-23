@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from control_plane.fleet import NodeFleet
+from tests.windows_permissions import assert_private_path
 from control_plane.nodes import NodeCapabilities
 from control_plane.node_store import NodeStateStore
 from control_plane.pki import (
@@ -73,10 +74,7 @@ class ControllerSecurityStateBackupTests(unittest.TestCase):
             ca_passphrase=self.ca_passphrase,
         )
         self.assertTrue((restored_path / "enrollment.sqlite").is_file())
-        self.assertEqual(
-            (restored_path / "enrollment.sqlite").stat().st_mode & 0o777,
-            0o600,
-        )
+        assert_private_path(self, restored_path / "enrollment.sqlite")
         restored_authority = NodeCertificateAuthority(
             str(restored_path), passphrase=self.ca_passphrase
         )
