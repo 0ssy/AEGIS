@@ -130,6 +130,8 @@ until every listed release gate is evidenced and reviewed.
 - 2026-12-23: Added strict RS256 OIDC bearer-token verification and optional
   HTTP API authentication integration, including wiring through
   `LocalControlPlaneRuntime`. OIDC identities are mapped to opaque principals
-  and remain subject to scoped RBAC. MFA claim enforcement is configurable.
-  Browser SSO/authorization-code flow, provider provisioning, federation and
-  live IdP acceptance remain open gates.
+  and remain subject to scoped RBAC. The exported `oidc_principal_id(issuer,
+  subject)` helper lets administrators provision scoped roles for an external
+  subject without storing the raw subject as the principal ID. MFA claim
+  enforcement is configurable. Browser SSO/authorization-code flow, provider
+  provisioning, federation and live IdP acceptance remain open gates.
