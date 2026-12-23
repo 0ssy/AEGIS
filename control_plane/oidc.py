@@ -40,6 +40,14 @@ def _b64url_decode(value: str) -> bytes:
         raise OIDCError("invalid base64url JWT segment") from exc
 
 
+def _valid_timestamp(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, int):
+        return 0 <= value <= 253402300799
+    return math.isfinite(value) and 0 <= value <= 253402300799
+
+
 def _json_segment(value: str) -> dict[str, Any]:
     try:
         decoded = json.loads(
@@ -227,12 +235,10 @@ class OIDCVerifier:
         if not isinstance(subject, str) or not subject.strip():
             raise OIDCError("OIDC token subject is missing")
         exp, issued = claims.get("exp"), claims.get("iat")
-        if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        if not _valid_timestamp(exp):
             raise OIDCError("OIDC token expiry is missing or invalid")
-        if not isinstance(issued, (int, float)) or isinstance(issued, bool):
+        if not _valid_timestamp(issued):
             raise OIDCError("OIDC token issue time is missing or invalid")
-        if not math.isfinite(exp) or not math.isfinite(issued):
-            raise OIDCError("OIDC token issue/expiry times must be finite")
         if now > exp + skew:
             raise OIDCError("OIDC token has expired")
         if issued > now + skew or exp <= issued:
@@ -241,9 +247,7 @@ class OIDCVerifier:
             raise OIDCError("OIDC token lifetime exceeds configured maximum")
         not_before = claims.get("nbf")
         if not_before is not None and (
-            not isinstance(not_before, (int, float))
-            or isinstance(not_before, bool)
-            or not math.isfinite(not_before)
+            not _valid_timestamp(not_before)
             or now + skew < not_before
         ):
             raise OIDCError("OIDC token is not yet valid")
