@@ -633,6 +633,13 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(assessment["assessment"]["severity"], "HIGH")
             self.assertEqual(assessment["assessment"]["authority"], "ADVISORY_ONLY")
+            status, history = self.request("/v1/intelligence/assessments?subject=node%2Fn1")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(history["assessments"]), 1)
+            self.assertEqual(
+                history["assessments"][0]["assessment_id"],
+                assessment["assessment"]["assessment_id"],
+            )
             self.assertTrue(auth.verify_audit_chain())
 
 
