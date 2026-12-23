@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import hashlib
 import re
 import sqlite3
 import threading
@@ -402,6 +403,27 @@ class DeveloperPlatformStore:
             raise ValueError("generation must be positive")
         if not isinstance(build_id, str) or not build_id:
             raise ValueError("build_id is required")
+        if source_revision is not None and (
+            not isinstance(source_revision, str)
+            or not re.fullmatch(r"[0-9a-f]{40,64}", source_revision)
+        ):
+            raise ValueError("source_revision must be a full lowercase Git commit SHA")
+        if artifact_id is not None and (
+            not isinstance(artifact_id, str)
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id)
+        ):
+            raise ValueError("artifact_id must be an immutable sha256 image ID")
+        if manifest is not None:
+            if not isinstance(manifest, Mapping):
+                raise ValueError("manifest must be an object")
+            encoded_manifest = json.dumps(
+                dict(manifest), sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+            calculated_digest = hashlib.sha256(encoded_manifest).hexdigest()
+            if manifest_sha256 != calculated_digest:
+                raise ValueError("manifest_sha256 does not match canonical manifest")
+        elif manifest_sha256 is not None:
+            raise ValueError("manifest_sha256 requires a manifest")
         now = self._now()
         payload = {
             "project_id": project_id, "environment_id": environment_id,
