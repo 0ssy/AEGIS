@@ -248,6 +248,9 @@ class AegisAPIClient:
     def providers(self):
         return self.request("GET", "/v1/providers")
 
+    def provider_health(self, provider_id):
+        return self.request("GET", "/v1/providers/" + quote(provider_id, safe="") + "/health")
+
     def register_provider(self, descriptor):
         return self.request("POST", "/v1/providers", descriptor)
 
@@ -388,6 +391,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit = sub.add_parser("audit", help="Read the tamper-evident authorization audit chain")
     audit.add_argument("--limit", type=int, default=100)
     sub.add_parser("provider-list", help="List registered infrastructure providers")
+    provider_health = sub.add_parser("provider-health", help="Run a non-destructive provider conformance check")
+    provider_health.add_argument("provider_id")
     provider_add = sub.add_parser("provider-register", help="Register a provider descriptor from JSON")
     provider_add.add_argument("descriptor_file")
     evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
@@ -473,6 +478,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.audit(args.limit)
         elif args.command == "provider-list":
             status, result = client.providers()
+        elif args.command == "provider-health":
+            status, result = client.provider_health(args.provider_id)
         elif args.command == "provider-register":
             try:
                 descriptor = json.loads(Path(args.descriptor_file).read_text(encoding="utf-8"))
