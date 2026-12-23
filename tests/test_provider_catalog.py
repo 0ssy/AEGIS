@@ -32,6 +32,20 @@ class ProviderTests(unittest.TestCase):
  def test_conformance_redacts(self):
   result=run_provider_conformance(FakeProvider())
   self.assertTrue(result["healthy"]); self.assertFalse(result["provisioning_performed"]); self.assertNotIn("token",result["details"])
+ def test_conformance_recursively_redacts_nested_secrets(self):
+  class NestedProvider(FakeProvider):
+   def healthcheck(self):
+    return {"healthy":True,"details":{"credentials":{"access_token":"secret","clientSecret":"secret"},"region":"local"},"authorization":"Bearer secret"}
+  result=run_provider_conformance(NestedProvider())
+  self.assertEqual(result["details"]["details"]["credentials"]["access_token"],"<redacted>")
+  self.assertEqual(result["details"]["details"]["credentials"]["clientSecret"],"<redacted>")
+  self.assertEqual(result["details"]["authorization"],"<redacted>")
+  self.assertEqual(result["details"]["details"]["region"],"local")
+ def test_conformance_rejects_non_json_health_values(self):
+  class InvalidProvider(FakeProvider):
+   def healthcheck(self): return {"healthy":True,"opaque":object()}
+  with self.assertRaisesRegex(ProviderError,"non-JSON-compatible"):
+   run_provider_conformance(InvalidProvider())
  def test_provider_identity_cannot_be_replaced(self):
   original=FakeProvider.descriptor
   self.catalog.register(original)
