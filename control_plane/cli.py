@@ -211,6 +211,9 @@ class AegisAPIClient:
         )
         return self.request("POST", endpoint, {"target_environment_id": target_environment_id})
 
+    def list_artifacts(self):
+        return self.request("GET", "/v1/artifacts")
+
     def service_events(
         self, project_id: str, environment_id: str, service_id: str,
         *, after_id: int = 0, timeout_seconds: int = 15,
@@ -314,6 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     service_promote.add_argument("source_environment_id")
     service_promote.add_argument("service_id")
     service_promote.add_argument("target_environment_id")
+    sub.add_parser("artifact-list", help="List locally registered immutable OCI artifacts")
     service_events = sub.add_parser("service-events", help="Stream recent deployment status events")
     service_events.add_argument("project_id")
     service_events.add_argument("environment_id")
@@ -376,6 +380,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.project_id, args.source_environment_id, args.service_id,
                 args.target_environment_id,
             )
+        elif args.command == "artifact-list":
+            status, result = client.list_artifacts()
         elif args.command == "service-events":
             status, result = client.service_events(
                 args.project_id, args.environment_id, args.service_id,
