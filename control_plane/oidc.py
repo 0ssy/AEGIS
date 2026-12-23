@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
 import re
 import threading
 import time
@@ -41,8 +42,13 @@ def _b64url_decode(value: str) -> bytes:
 
 def _json_segment(value: str) -> dict[str, Any]:
     try:
-        decoded = json.loads(_b64url_decode(value))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        decoded = json.loads(
+            _b64url_decode(value),
+            parse_constant=lambda constant: (_ for _ in ()).throw(
+                ValueError("non-finite JSON number: " + constant)
+            ),
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
         raise OIDCError("JWT segment is not valid JSON") from exc
     if not isinstance(decoded, dict):
         raise OIDCError("JWT header and claims must be JSON objects")
@@ -73,6 +79,11 @@ class OIDCVerifier:
             raise ValueError("issuer, audience and jwks_uri are required")
         parsed_issuer = urlsplit(issuer)
         parsed_jwks = urlsplit(jwks_uri)
+        try:
+            parsed_issuer.port
+            parsed_jwks.port
+        except ValueError as exc:
+            raise ValueError("OIDC URLs contain an invalid port") from exc
         if parsed_issuer.scheme != "https" or not parsed_issuer.hostname:
             raise ValueError("OIDC issuer must be an absolute HTTPS URL")
         if parsed_jwks.scheme != "https" or not parsed_jwks.hostname:
@@ -91,7 +102,7 @@ class OIDCVerifier:
             raise ValueError("jwks_cache_seconds must be between 1 and 3600")
         if not all(isinstance(value, str) and value for value in mfa_acr_values):
             raise ValueError("mfa_acr_values must contain non-empty strings")
-        self.issuer = issuer.rstrip("/")
+        self.issuer = issuer
         self.audience = audience
         self.jwks_uri = jwks_uri
         self.require_mfa = require_mfa
@@ -176,16 +187,19 @@ class OIDCVerifier:
         if any(name in header for name in ("jku", "x5u", "crit")):
             raise OIDCError("OIDC token contains unsupported critical or remote key headers")
         kid = header["kid"]
-        signing_key = None
+        matching_keys = []
         for attempt in range(2):
-            for jwk in self._keys(force_refresh=bool(attempt)):
-                if isinstance(jwk, dict) and jwk.get("kid") == kid:
-                    signing_key = self._rsa_key(jwk)
-                    break
-            if signing_key is not None:
+            matching_keys = [
+                jwk for jwk in self._keys(force_refresh=bool(attempt))
+                if isinstance(jwk, dict) and jwk.get("kid") == kid
+            ]
+            if matching_keys:
                 break
-        if signing_key is None:
+        if not matching_keys:
             raise OIDCError("OIDC token signing key ID is unknown")
+        if len(matching_keys) != 1:
+            raise OIDCError("OIDC JWKS contains duplicate signing key IDs")
+        signing_key = self._rsa_key(matching_keys[0])
         try:
             signature = _b64url_decode(parts[2])
             signing_key.verify(
@@ -217,6 +231,8 @@ class OIDCVerifier:
             raise OIDCError("OIDC token expiry is missing or invalid")
         if not isinstance(issued, (int, float)) or isinstance(issued, bool):
             raise OIDCError("OIDC token issue time is missing or invalid")
+        if not math.isfinite(exp) or not math.isfinite(issued):
+            raise OIDCError("OIDC token issue/expiry times must be finite")
         if now > exp + skew:
             raise OIDCError("OIDC token has expired")
         if issued > now + skew or exp <= issued:
@@ -227,6 +243,7 @@ class OIDCVerifier:
         if not_before is not None and (
             not isinstance(not_before, (int, float))
             or isinstance(not_before, bool)
+            or not math.isfinite(not_before)
             or now + skew < not_before
         ):
             raise OIDCError("OIDC token is not yet valid")
