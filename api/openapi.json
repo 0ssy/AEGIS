@@ -3,7 +3,7 @@
   "info": {
     "title": "AEGIS Developer API",
     "version": "1.0.0",
-    "description": "Authenticated local-first API for projects, environments, services, source-pinned builds, deployment history and environment promotion."
+    "description": "Authenticated local-first API for projects, environments, services, source-pinned builds, deployment history and environment promotion. Includes scoped RBAC audit, provider catalogue, and evidence-linked operational intelligence endpoints when configured."
   },
   "servers": [
     {
@@ -525,6 +525,209 @@
           },
           "503": {
             "description": "Managed progressive rollouts are not configured"
+          }
+        }
+      }
+    },
+    "/v1/audit": {
+      "get": {
+        "summary": "Read authorization audit and verify hash chain",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit events and chain verification"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "IAM store unavailable"
+          }
+        }
+      }
+    },
+    "/v1/providers": {
+      "get": {
+        "summary": "List enabled infrastructure providers",
+        "responses": {
+          "200": {
+            "description": "Provider descriptors and capabilities"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "Provider catalogue unavailable"
+          }
+        }
+      },
+      "post": {
+        "summary": "Register or update a provider descriptor",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider_id",
+                  "display_name",
+                  "provider_type",
+                  "endpoint",
+                  "capabilities"
+                ],
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "provider_type": {
+                    "type": "string"
+                  },
+                  "endpoint": {
+                    "type": "string"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Provider registered"
+          },
+          "400": {
+            "description": "Invalid provider descriptor"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "Provider catalogue unavailable"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/evidence": {
+      "post": {
+        "summary": "Append operational evidence",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "evidence_type",
+                  "payload"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "evidence_type": {
+                    "type": "string"
+                  },
+                  "payload": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Evidence recorded"
+          },
+          "400": {
+            "description": "Invalid evidence"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "503": {
+            "description": "Evidence store unavailable"
+          }
+        }
+      }
+    },
+    "/v1/intelligence/assessments": {
+      "get": {
+        "summary": "Create an evidence-linked assessment for a subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Advisory operational assessment"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "No evidence for subject"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create an evidence-linked assessment for a subject",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory operational assessment"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "No evidence for subject"
           }
         }
       }
