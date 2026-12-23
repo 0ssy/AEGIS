@@ -237,6 +237,11 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         history = self.store.list_deployments("gitapp", "dev", "web")
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["status"], "UNKNOWN")
+        self.assertEqual(history[0]["source_revision"], revision)
+        self.assertEqual(len(history[0]["manifest_sha256"]), 64)
+        manifest = json.loads(history[0]["manifest_json"])
+        self.assertEqual(manifest["source"]["revision"], revision)
+        self.assertEqual(manifest["builder_policy"]["network"], "none")
 
     def test_dashboard_is_static_and_openapi_is_authenticated(self):
         with urlopen(self.base + "/dashboard", timeout=3) as response:
