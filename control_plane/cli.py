@@ -121,6 +121,52 @@ class AegisAPIClient:
             + "?scope=" + quote(scope, safe=""),
         )
 
+    def create_project(self, project_id: str, name: str, description: str = ""):
+        return self.request("POST", "/v1/projects", {
+            "project_id": project_id, "name": name, "description": description,
+        })
+
+    def list_projects(self):
+        return self.request("GET", "/v1/projects")
+
+    def create_environment(self, project_id: str, environment_id: str, name: str):
+        return self.request(
+            "POST", "/v1/projects/" + quote(project_id, safe="") + "/environments",
+            {"environment_id": environment_id, "name": name},
+        )
+
+    def list_environments(self, project_id: str):
+        return self.request(
+            "GET", "/v1/projects/" + quote(project_id, safe="") + "/environments"
+        )
+
+    def put_service_file(self, project_id: str, environment_id: str, service_id: str, filename: str):
+        path = Path(filename)
+        try:
+            if path.stat().st_size > MAX_DEPLOYMENT_FILE_BYTES:
+                raise CLIError("service definition file exceeds 64 KiB")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except CLIError:
+            raise
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CLIError(f"cannot read service definition JSON: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise CLIError("service definition file must contain a JSON object")
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="")
+        )
+        return self.request("PUT", endpoint, payload)
+
+    def deploy_service(self, project_id: str, environment_id: str, service_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="") + "/deploy"
+        )
+        return self.request("POST", endpoint, {})
+
     def deploy_file(self, filename: str):
         path = Path(filename)
         try:
@@ -151,6 +197,26 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("scopes", help="List project scopes")
     inspect = sub.add_parser("inspect", help="Inspect desired/actual state and drift")
     inspect.add_argument("scope")
+    project_list = sub.add_parser("project-list", help="List developer projects")
+    project_create = sub.add_parser("project-create", help="Create a developer project")
+    project_create.add_argument("project_id")
+    project_create.add_argument("name")
+    project_create.add_argument("--description", default="")
+    environment_list = sub.add_parser("environment-list", help="List environments in a project")
+    environment_list.add_argument("project_id")
+    environment_create = sub.add_parser("environment-create", help="Create a project environment")
+    environment_create.add_argument("project_id")
+    environment_create.add_argument("environment_id")
+    environment_create.add_argument("name")
+    service_put = sub.add_parser("service-put", help="Create or update a service definition from JSON")
+    service_put.add_argument("project_id")
+    service_put.add_argument("environment_id")
+    service_put.add_argument("service_id")
+    service_put.add_argument("definition_file")
+    service_deploy = sub.add_parser("service-deploy", help="Build and deploy a stored service definition")
+    service_deploy.add_argument("project_id")
+    service_deploy.add_argument("environment_id")
+    service_deploy.add_argument("service_id")
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -176,6 +242,20 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.scopes()
         elif args.command == "inspect":
             status, result = client.inspect(args.scope)
+        elif args.command == "project-list":
+            status, result = client.list_projects()
+        elif args.command == "project-create":
+            status, result = client.create_project(args.project_id, args.name, args.description)
+        elif args.command == "environment-list":
+            status, result = client.list_environments(args.project_id)
+        elif args.command == "environment-create":
+            status, result = client.create_environment(args.project_id, args.environment_id, args.name)
+        elif args.command == "service-put":
+            status, result = client.put_service_file(
+                args.project_id, args.environment_id, args.service_id, args.definition_file
+            )
+        elif args.command == "service-deploy":
+            status, result = client.deploy_service(args.project_id, args.environment_id, args.service_id)
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
         elif args.command == "secret-put":
