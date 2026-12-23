@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEGIS Developer Console</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui,sans-serif;background:#10151d;color:#e7edf5}
+body{margin:0}header{padding:24px 5vw;border-bottom:1px solid #293443;display:flex;align-items:center;justify-content:space-between}
+main{max-width:1100px;margin:32px auto;padding:0 20px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+section{background:#171f2a;border:1px solid #2a394b;border-radius:12px;padding:18px;margin-bottom:16px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 12px}label{display:block;color:#aebdce;margin:10px 0 4px}
+input,select,textarea{box-sizing:border-box;width:100%;padding:10px;border:1px solid #39495c;border-radius:7px;background:#0f151e;color:#edf4fb}
+textarea{min-height:190px;font:12px/1.5 ui-monospace,monospace}
+button{padding:9px 13px;border:1px solid #557da9;border-radius:7px;background:#203d5c;color:white;cursor:pointer;margin-top:12px}
+button.secondary{background:#202a36;border-color:#465568}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d1219;padding:12px;border-radius:8px;max-height:360px;overflow:auto}
+small,.muted{color:#aebdce}.status{padding:8px 0;color:#9fc7a8}#output{margin-top:16px}
+</style>
+</head>
+<body>
+<header><div><h1>AEGIS / Developer Console</h1><small>Local-first project and deployment control</small></div><button class="secondary" id="disconnect">Disconnect</button></header>
+<main>
+<section>
+<h2>Connect to your control plane</h2>
+<label>Control-plane URL</label><input id="api" value="http://127.0.0.1:8765">
+<label>Bearer token</label><input id="token" type="password" autocomplete="off" placeholder="Paste AEGIS_API_TOKEN">
+<button id="connect">Connect</button><span class="status" id="status">Not connected</span>
+</section>
+<div class="grid">
+<section><h2>Create project</h2><label>Project ID</label><input id="project-id" placeholder="storefront"><label>Name</label><input id="project-name" placeholder="Storefront"><label>Description</label><input id="project-description"><button id="create-project">Create project</button></section>
+<section><h2>Create environment</h2><label>Project</label><select id="env-project"></select><label>Environment ID</label><input id="env-id" placeholder="staging"><label>Name</label><input id="env-name" placeholder="Staging"><button id="create-env">Create environment</button></section>
+<section><h2>Publish service</h2><label>Project</label><select id="service-project"></select><label>Environment ID</label><input id="service-env" placeholder="staging"><label>Service ID</label><input id="service-id" placeholder="web"><label>Service definition JSON</label><textarea id="definition">{
+  "context_path": "/path/inside/AEGIS_BUILD_ROOTS",
+  "dockerfile": "Dockerfile",
+  "workload_id": "web",
+  "node_id": "node-local",
+  "generation": 1,
+  "config": {"cpu_millis": 500, "memory_mb": 512}
+}</textarea><button id="publish">Publish definition</button></section>
+<section><h2>Deploy and inspect</h2><label>Project</label><select id="deploy-project"></select><label>Environment ID</label><input id="deploy-env" placeholder="staging"><label>Service ID</label><input id="deploy-service" placeholder="web"><button id="deploy">Deploy service</button><button class="secondary" id="history">Load deployment history</button></section>
+</div>
+<section><h2>Projects</h2><button class="secondary" id="refresh">Refresh projects</button><pre id="projects">Connect to load projects.</pre></section>
+<section><h2>Activity and API responses</h2><pre id="output">Ready.</pre></section>
+<p class="muted">The console stores the bearer token only in memory for this page session. It does not persist credentials. The local API is loopback-only; do not expose it directly to the public Internet.</p>
+</main>
+<script>
+(() => {
+ let base="http://127.0.0.1:8765", token="";
+ const $=id=>document.getElementById(id);
+ const show=value=>{$("output").textContent=typeof value==="string"?value:JSON.stringify(value,null,2)};
+ async function api(method,path,body){
+  if(!token)throw new Error("Connect with a bearer token first.");
+  const response=await fetch(base+path,{method,headers:{"Authorization":"Bearer "+token,"Accept":"application/json",...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
+  const data=await response.json();if(!response.ok)throw new Error(data.error||("HTTP "+response.status));return data;
+ }
+ async function refresh(){
+  const data=await api("GET","/v1/projects");$("projects").textContent=JSON.stringify(data.projects,null,2);
+  for(const id of ["env-project","service-project","deploy-project"]){const select=$(id);select.replaceChildren();for(const p of data.projects){const o=document.createElement("option");o.value=p.project_id;o.textContent=p.project_id+" — "+p.name;select.append(o);}}
+ }
+ $("connect").onclick=async()=>{try{base=$("api").value.replace(/\/$/,"");token=$("token").value;const h=await fetch(base+"/healthz");if(!h.ok)throw new Error("Control plane health check failed");await refresh();$("status").textContent="Connected";show("Connected and loaded project catalogue.");}catch(e){$("status").textContent="Connection failed";show(e.message);}};
+ $("disconnect").onclick=()=>{token="";$("token").value="";$("status").textContent="Disconnected";show("Credentials cleared from page memory.");};
+ $("refresh").onclick=async()=>{try{await refresh();show("Project catalogue refreshed.");}catch(e){show(e.message);}};
+ $("create-project").onclick=async()=>{try{const r=await api("POST","/v1/projects",{project_id:$("project-id").value,name:$("project-name").value,description:$("project-description").value});await refresh();show(r);}catch(e){show(e.message);}};
+ $("create-env").onclick=async()=>{try{show(await api("POST","/v1/projects/"+encodeURIComponent($("env-project").value)+"/environments",{environment_id:$("env-id").value,name:$("env-name").value}));}catch(e){show(e.message);}};
+ $("publish").onclick=async()=>{try{const p=JSON.parse($("definition").value),path="/v1/projects/"+encodeURIComponent($("service-project").value)+"/environments/"+encodeURIComponent($("service-env").value)+"/services/"+encodeURIComponent($("service-id").value);show(await api("PUT",path,p));}catch(e){show(e.message);}};
+ $("deploy").onclick=async()=>{try{const path="/v1/projects/"+encodeURIComponent($("deploy-project").value)+"/environments/"+encodeURIComponent($("deploy-env").value)+"/services/"+encodeURIComponent($("deploy-service").value)+"/deploy";show(await api("POST",path,{}));}catch(e){show(e.message);}};
+ $("history").onclick=async()=>{try{const path="/v1/projects/"+encodeURIComponent($("deploy-project").value)+"/environments/"+encodeURIComponent($("deploy-env").value)+"/services/"+encodeURIComponent($("deploy-service").value)+"/deployments";show(await api("GET",path));}catch(e){show(e.message);}};
+})();
+</script>
+</body>
+</html>
