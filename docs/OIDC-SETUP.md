@@ -41,8 +41,11 @@ redirect URI in the identity provider. Put the local API behind a trusted TLS
 reverse proxy and expose only the proxy; never expose the loopback API directly.
 
 The server creates `AEGIS_DATA_DIR/oidc-browser.sqlite` and uses it for both
-atomic OIDC transaction state and server-side sessions. Every API worker must
-share this database on storage with appropriate filesystem permissions.
+atomic OIDC transaction state and server-side sessions. All API worker processes must run on the same host and share this database
+on a local filesystem with SQLite WAL/locking semantics and appropriate
+filesystem permissions. Do not put this SQLite database on NFS or a generic
+shared network filesystem. Multi-host browser-session storage is not implemented;
+a multi-host deployment needs a different shared transactional store.
 State/session tokens are not stored in plaintext; the short-lived PKCE verifier
 is stored in the protected transaction database until one-time callback
 consumption. Secure cookies are used; browser SSO will not work over plain HTTP.
