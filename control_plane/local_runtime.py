@@ -81,6 +81,7 @@ class LocalControlPlaneRuntime:
         heartbeat_interval_seconds: float = 15.0,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         on_error: Optional[Callable[[str, Exception], None]] = None,
+        oidc_verifier: Any = None,
     ):
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
@@ -314,6 +315,7 @@ class LocalControlPlaneRuntime:
             api_principal_id="local-api",
             provider_catalog=self.provider_catalog,
             operational_evidence_store=self.operational_evidence_store,
+            oidc_verifier=oidc_verifier,
             host="127.0.0.1",
             port=api_port,
         )
