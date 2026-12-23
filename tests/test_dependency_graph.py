@@ -116,12 +116,29 @@ class DependencyGraphTests(unittest.TestCase):
         evidence_id = self.evidence(subject, "api", "database")
         self.store.add_dependency(subject, "api", "database", evidence_id)
         with self.store._connect() as db:
+            db.execute("DROP TRIGGER operational_evidence_no_update")
             db.execute(
                 "UPDATE operational_evidence SET payload_json=? WHERE evidence_id=?",
                 ('{"dependent":"api","dependency":"cache"}', evidence_id),
             )
         with self.assertRaisesRegex(IntelligenceError, "integrity"):
             self.store.dependency_graph(subject)
+
+    def test_evidence_and_dependency_edges_are_append_only(self):
+        subject = "project/immutable"
+        evidence_id = self.evidence(subject, "api", "database")
+        self.store.add_dependency(subject, "api", "database", evidence_id)
+        with self.store._connect() as db:
+            with self.assertRaisesRegex(Exception, "append-only"):
+                db.execute(
+                    "UPDATE operational_evidence SET payload_json=? WHERE evidence_id=?",
+                    ("{}", evidence_id),
+                )
+            with self.assertRaisesRegex(Exception, "append-only"):
+                db.execute(
+                    "DELETE FROM service_dependencies WHERE subject=?",
+                    (subject,),
+                )
 
     def test_invalid_impact_request_is_rejected(self):
         with self.assertRaises(ValueError):
