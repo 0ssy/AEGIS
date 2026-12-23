@@ -554,6 +554,44 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertTrue(store.verify_audit_chain())
             self.assertEqual(store.audit_events()[-1]["outcome"], "DENY")
 
+    def test_iam_api_grants_lists_and_revokes_scoped_roles(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, bound = self.request("/v1/iam/roles", method="POST", body={
+                "principal_id": "alice", "role": "viewer", "scope": "project/project-a/*",
+            })
+            self.assertEqual(status, 201)
+            status, listing = self.request("/v1/iam/roles?principal_id=alice")
+            self.assertEqual(status, 200)
+            self.assertEqual(listing["bindings"][0]["role"], "viewer")
+            self.assertTrue(store.authorize(
+                "alice", "telemetry.read", "project/project-a/api"
+            ).allowed)
+            status, revoked = self.request("/v1/iam/roles/revoke", method="POST", body={
+                "principal_id": "alice", "role": "viewer", "scope": "project/project-a/*",
+            })
+            self.assertEqual(status, 200)
+            self.assertTrue(revoked["revoked"])
+            self.assertFalse(store.authorize(
+                "alice", "telemetry.read", "project/project-a/api"
+            ).allowed)
+            self.assertTrue(store.verify_audit_chain())
+
+    def test_rbac_resource_scope_isolated_between_projects(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.bind_role("bootstrap", "local-api", "viewer", "project/project-a/*")
+            self.api.authorization_store = store
+            status, _ = self.request("/v1/projects/project-a")
+            self.assertEqual(status, 503)  # Authorized; catalogue intentionally not injected.
+            status, body = self.request("/v1/projects/project-b")
+            self.assertEqual(status, 403)
+            self.assertEqual(body["resource"], "project/project-b/api")
+
     def test_provider_and_intelligence_routes_use_persistent_services(self):
         from control_plane.authorization import AuthorizationStore
         from control_plane.providers import ProviderCatalog
