@@ -122,6 +122,15 @@ class TestDeveloperPlatformStore(unittest.TestCase):
         self.assertEqual(promoted_again.definition["generation"], 5)
         self.assertEqual(promoted_again.revision, 3)
 
+    def test_deployment_history_rejects_mismatched_provenance_digest(self):
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.store.record_deployment(
+                project_id="sample", environment_id="dev", service_id="web",
+                service_revision=1, build_id="build-1", status="FAILED",
+                generation=1, target_node_id="node-a",
+                manifest={"schema_version": 1}, manifest_sha256="0" * 64,
+            )
+
     def test_deployment_history_is_append_only_and_scoped(self):
         self.store.create_project("sample", "Sample")
         self.store.create_environment("sample", "staging", "Staging")
