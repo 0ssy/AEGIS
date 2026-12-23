@@ -48,10 +48,13 @@ def create_audit_anchor(
         raise AuditAnchorError("invalid or encrypted signing key PEM") from exc
     if not isinstance(private_key, Ed25519PrivateKey):
         raise AuditAnchorError("audit anchors require an Ed25519 private key")
-    if not store.verify_audit_chain():
-        raise AuditAnchorError("audit chain failed integrity verification")
-
-    with store._connect() as db:
+    # Hold SQLite's reserved writer lock while verifying and reading the
+    # checkpoint. This prevents another process from appending between the
+    # verified chain head and the metadata captured in the signed anchor.
+    with store._lock, store._connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not store.verify_audit_chain():
+            raise AuditAnchorError("audit chain failed integrity verification")
         row = db.execute(
             "SELECT COUNT(*) AS event_count, "
             "COALESCE(MAX(sequence), 0) AS last_sequence "
