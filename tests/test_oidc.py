@@ -107,6 +107,10 @@ class OIDCVerifierTests(unittest.TestCase):
         with self.assertRaises(OIDCError):
             self.verifier.verify(self.token())
 
+    def test_rejects_unbounded_integer_timestamps(self):
+        with self.assertRaises(OIDCError):
+            self.verifier.verify(self.token({"exp": 10 ** 1000}))
+
     def test_rejects_missing_exp_or_iat(self):
         now = int(time.time())
         for claims in (
