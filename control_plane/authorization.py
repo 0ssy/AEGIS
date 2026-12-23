@@ -172,7 +172,10 @@ class AuthorizationStore:
    if not rows:
     return True
    for row in rows:
-    details=json.loads(row["details_json"])
+    try:
+     details=json.loads(row["details_json"])
+    except (TypeError, ValueError):
+     return False
     payload={"event_id":row["event_id"],"occurred_at":row["occurred_at"],"actor":row["actor"],"action":row["action"],"resource":row["resource"],"outcome":row["outcome"],"details":details,"previous_hash":previous}
     expected=hashlib.sha256(self._canonical(payload).encode()).hexdigest()
     if not hmac.compare_digest(row["previous_hash"],previous) or not hmac.compare_digest(row["event_hash"],expected):
