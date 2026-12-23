@@ -90,6 +90,56 @@ class ProviderCatalog:
    result.append(provider)
   return result
 
+class LocalNodeProvider:
+ """Provider adapter over an already-composed AEGIS local runtime.
+
+ The adapter exposes existing control-plane and volume-provider operations;
+ it does not invent remote capacity or silently provision cloud resources.
+ """
+ def __init__(self,runtime):
+  self.runtime=runtime
+  api=getattr(runtime,"api",None)
+  address=getattr(api,"address",("127.0.0.1",8765))
+  volume=getattr(runtime,"volume_provider",None)
+  caps=ProviderCapabilities(
+   compute=callable(getattr(getattr(runtime,"deployment_service",None),"deploy",None)),
+   persistent_storage=callable(getattr(volume,"provision",None)),
+   snapshots=callable(getattr(volume,"create_snapshot",None)),
+   encrypted_volumes=bool(getattr(volume,"require_encrypted_storage",False)),
+   regions=("local",),
+   architectures=("amd64",),
+  )
+  self.descriptor=ProviderDescriptor(
+   provider_id="local-"+str(runtime.node_id),
+   display_name="AEGIS local node "+str(runtime.node_id),
+   provider_type="aegis-local",
+   endpoint="http://"+str(address[0])+":"+str(address[1]),
+   capabilities=caps,
+  )
+ def healthcheck(self):
+  started=bool(getattr(self.runtime,"_started",False))
+  closed=bool(getattr(self.runtime,"_closed",False))
+  return {"healthy":started and not closed,"node_id":self.runtime.node_id,
+          "runtime_started":started,"runtime_closed":closed}
+ def deploy(self,request):
+  if not self.descriptor.capabilities.compute: raise ProviderError("local compute is unavailable")
+  return self.runtime.deployment_service.deploy(request)
+ def provision_volume(self,scope,volume_id,capacity_bytes):
+  if not self.descriptor.capabilities.persistent_storage: raise ProviderError("local storage is unavailable")
+  return self.runtime.volume_provider.provision(scope,volume_id,capacity_bytes)
+ def create_snapshot(self,scope,volume_id):
+  if not self.descriptor.capabilities.snapshots: raise ProviderError("local snapshots are unavailable")
+  return self.runtime.volume_provider.create_snapshot(scope,volume_id)
+ def create_backup(self,snapshot_id,backup_id):
+  method=getattr(self.runtime.volume_provider,"create_backup",None)
+  if not callable(method): raise ProviderError("local backups are unavailable")
+  return method(snapshot_id,backup_id)
+ def restore_backup(self,backup_id,volume_id):
+  method=getattr(self.runtime.volume_provider,"restore_backup",None)
+  if not callable(method): raise ProviderError("local backup restore is unavailable")
+  return method(backup_id,volume_id)
+
+
 def run_provider_conformance(provider):
  descriptor=getattr(provider,"descriptor",None)
  healthcheck=getattr(provider,"healthcheck",None)
