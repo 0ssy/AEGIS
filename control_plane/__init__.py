@@ -6,6 +6,8 @@ from .deployment import (
     DeploymentResult, DeploymentService, DeploymentStatus,
 )
 from .http_api import APIError, AegisHTTPAPI
+from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore, Project, Environment, ServiceDefinition
+from .developer_sources import GitSourceError, GitSourceProvider
 from .enrollment_transport import (
     NodeEnrollmentError, NodeEnrollmentHTTPClient, NodeEnrollmentHTTPServer,
     NodeEnrollmentResult,
@@ -117,6 +119,8 @@ __all__ = [
     "NodeCertificateRenewalHTTPClient", "NodeCertificateRenewalHTTPServer",
     "NodeCertificateRenewalAgent", "RenewalAgentError", "RenewalAgentStatus",
     "APIError", "AegisHTTPAPI",
+    "DeveloperPlatformError", "DeveloperPlatformStore", "Project", "Environment", "ServiceDefinition",
+    "GitSourceError", "GitSourceProvider",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
     "DeploymentResult", "DeploymentService", "DeploymentStatus",
     "BuildConflictError", "BuildError", "BuildExecutionError", "BuildRecord",
