@@ -222,6 +222,43 @@ class AegisAPIClient:
     def list_artifacts(self):
         return self.request("GET", "/v1/artifacts")
 
+    def list_roles(self, principal_id=None, scope=None):
+        from urllib.parse import urlencode
+        params = {}
+        if principal_id is not None:
+            params["principal_id"] = principal_id
+        if scope is not None:
+            params["scope"] = scope
+        suffix = "?" + urlencode(params) if params else ""
+        return self.request("GET", "/v1/iam/roles" + suffix)
+
+    def bind_role(self, principal_id, role, scope):
+        return self.request("POST", "/v1/iam/roles", {
+            "principal_id": principal_id, "role": role, "scope": scope,
+        })
+
+    def revoke_role(self, principal_id, role, scope):
+        return self.request("POST", "/v1/iam/roles/revoke", {
+            "principal_id": principal_id, "role": role, "scope": scope,
+        })
+
+    def audit(self, limit=100):
+        return self.request("GET", "/v1/audit?limit=" + str(limit))
+
+    def providers(self):
+        return self.request("GET", "/v1/providers")
+
+    def register_provider(self, descriptor):
+        return self.request("POST", "/v1/providers", descriptor)
+
+    def record_evidence(self, subject, evidence_type, payload):
+        return self.request("POST", "/v1/intelligence/evidence", {
+            "subject": subject, "evidence_type": evidence_type, "payload": payload,
+        })
+
+    def assess(self, subject):
+        return self.request("POST", "/v1/intelligence/assessments", {"subject": subject})
+
     def service_events(
         self, project_id: str, environment_id: str, service_id: str,
         *, after_id: int = 0, timeout_seconds: int = 15,
@@ -337,6 +374,28 @@ def build_parser() -> argparse.ArgumentParser:
     service_events.add_argument("service_id")
     service_events.add_argument("--after-id", type=int, default=0)
     service_events.add_argument("--timeout", type=int, default=15)
+    roles = sub.add_parser("role-list", help="List scoped IAM role bindings")
+    roles.add_argument("--principal-id")
+    roles.add_argument("--scope")
+    role_bind = sub.add_parser("role-bind", help="Grant a scoped role to a principal")
+    role_bind.add_argument("principal_id")
+    role_bind.add_argument("role")
+    role_bind.add_argument("scope")
+    role_revoke = sub.add_parser("role-revoke", help="Revoke a scoped role from a principal")
+    role_revoke.add_argument("principal_id")
+    role_revoke.add_argument("role")
+    role_revoke.add_argument("scope")
+    audit = sub.add_parser("audit", help="Read the tamper-evident authorization audit chain")
+    audit.add_argument("--limit", type=int, default=100)
+    sub.add_parser("provider-list", help="List registered infrastructure providers")
+    provider_add = sub.add_parser("provider-register", help="Register a provider descriptor from JSON")
+    provider_add.add_argument("descriptor_file")
+    evidence = sub.add_parser("evidence-add", help="Record operational evidence from JSON")
+    evidence.add_argument("subject")
+    evidence.add_argument("evidence_type")
+    evidence.add_argument("payload_file")
+    assessment = sub.add_parser("assess", help="Create an evidence-linked advisory assessment")
+    assessment.add_argument("subject")
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -404,6 +463,34 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.project_id, args.environment_id, args.service_id,
                 after_id=args.after_id, timeout_seconds=args.timeout,
             )
+        elif args.command == "role-list":
+            status, result = client.list_roles(args.principal_id, args.scope)
+        elif args.command == "role-bind":
+            status, result = client.bind_role(args.principal_id, args.role, args.scope)
+        elif args.command == "role-revoke":
+            status, result = client.revoke_role(args.principal_id, args.role, args.scope)
+        elif args.command == "audit":
+            status, result = client.audit(args.limit)
+        elif args.command == "provider-list":
+            status, result = client.providers()
+        elif args.command == "provider-register":
+            try:
+                descriptor = json.loads(Path(args.descriptor_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read provider descriptor JSON: {exc}") from exc
+            if not isinstance(descriptor, dict):
+                raise CLIError("provider descriptor file must contain a JSON object")
+            status, result = client.register_provider(descriptor)
+        elif args.command == "evidence-add":
+            try:
+                payload = json.loads(Path(args.payload_file).read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise CLIError(f"cannot read evidence payload JSON: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise CLIError("evidence payload file must contain a JSON object")
+            status, result = client.record_evidence(args.subject, args.evidence_type, payload)
+        elif args.command == "assess":
+            status, result = client.assess(args.subject)
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
         elif args.command == "secret-put":
