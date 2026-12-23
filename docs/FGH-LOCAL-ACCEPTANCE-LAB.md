@@ -55,12 +55,12 @@ python -m unittest discover -v
 Run focused F–H regression tests:
 
 ```powershell
-python -m unittest tests.test_authorization -v
-python -m unittest tests.test_provider_catalog -v
-python -m unittest tests.test_operations_intelligence -v
-python -m unittest tests.test_remediation_engine -v
-python -m unittest tests.test_http_api -v
-python -m unittest tests.test_local_runtime -v
+python -m unittest discover -s tests -p "test_authorization.py" -v
+python -m unittest discover -s tests -p "test_provider_catalog.py" -v
+python -m unittest discover -s tests -p "test_operations_intelligence.py" -v
+python -m unittest discover -s tests -p "test_remediation_engine.py" -v
+python -m unittest discover -s tests -p "test_http_api.py" -v
+python -m unittest discover -s tests -p "test_local_runtime.py" -v
 ```
 
 Expected result: every command exits with code 0. Preserve the complete console
