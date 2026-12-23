@@ -505,6 +505,71 @@ class AegisHTTPAPI:
                                 deleted = store.delete_service(project_id, environment_id, service_id)
                                 self._send(200 if deleted else 404, {"deleted": deleted})
                                 return
+                            if len(parts) == 6 and parts[5] == "rollout" and method == "POST":
+                                if api.rollout_submitter is None:
+                                    raise APIError(503, "managed progressive rollouts are not configured")
+                                payload = self._body()
+                                if set(payload) != {"target_node_id"}:
+                                    raise APIError(400, "rollout requires exactly target_node_id")
+                                target_node_id = payload["target_node_id"]
+                                if not isinstance(target_node_id, str) or not target_node_id.strip():
+                                    raise APIError(400, "target_node_id must be a non-empty string")
+                                try:
+                                    service = store.get_service(project_id, environment_id, service_id)
+                                except KeyError as exc:
+                                    raise APIError(404, "service definition not found") from exc
+                                definition = service.definition
+                                if definition.get("readiness_probe") != "oci_healthcheck":
+                                    raise APIError(422, "progressive rollouts require readiness_probe=oci_healthcheck")
+                                source = definition.get("source")
+                                source_context = nullcontext(definition["context_path"])
+                                if source is not None:
+                                    if api.developer_source_provider is None:
+                                        raise APIError(503, "Git source integration is not configured")
+                                    source_context = api.developer_source_provider.prepare(
+                                        source["repository"], source["revision"]
+                                    )
+                                rollout_build_id = "rollout-" + uuid.uuid4().hex[:24]
+                                try:
+                                    with source_context as context_path:
+                                        build = BuildRequest(
+                                            scope=project_id + "--" + environment_id,
+                                            context_path=context_path,
+                                            dockerfile=definition.get("dockerfile", "Dockerfile"),
+                                            build_id=rollout_build_id,
+                                        )
+                                        request = DeploymentRequest(
+                                            build=build, workload_id=definition["workload_id"],
+                                            node_id="auto", generation=definition["generation"],
+                                            config=definition["config"],
+                                            readiness_probe=definition.get("readiness_probe"),
+                                        )
+                                        rollout = api.rollout_submitter(request, target_node_id)
+                                    phase = getattr(getattr(rollout, "phase", None), "value", "UNKNOWN")
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=rollout_build_id, definition=definition,
+                                        status="ROLLOUT_" + phase, artifact_id=None,
+                                    )
+                                    store.record_deployment(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=rollout_build_id, status="ROLLOUT_" + phase,
+                                        generation=definition["generation"],
+                                        target_node_id=target_node_id,
+                                        source_revision=source.get("revision") if source else None,
+                                        manifest=manifest, manifest_sha256=manifest_digest,
+                                        reason=getattr(rollout, "last_error", None),
+                                    )
+                                except APIError:
+                                    raise
+                                except Exception as exc:
+                                    raise APIError(422, str(exc)[:1000]) from exc
+                                self._send(202, {"rollout": _json_value(rollout),
+                                    "project_id": project_id, "environment_id": environment_id,
+                                    "service_id": service_id, "service_revision": service.revision})
+                                return
                             if len(parts) == 6 and parts[5] == "deploy" and method == "POST":
                                 try:
                                     service = store.get_service(project_id, environment_id, service_id)
