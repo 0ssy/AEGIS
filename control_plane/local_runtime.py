@@ -806,6 +806,7 @@ class LocalControlPlaneRuntime:
             for thread in self._threads:
                 thread.start()
             self._started = True
+            self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
 
     def wait(self, stop_event: Optional[threading.Event] = None) -> None:
         self.start()
