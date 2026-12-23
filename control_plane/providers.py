@@ -1,6 +1,7 @@
 """Durable provider catalog and non-destructive adapter conformance boundary."""
 from __future__ import annotations
 from dataclasses import dataclass
+from contextlib import contextmanager
 import json,sqlite3,time
 from urllib.parse import urlsplit
 from typing import Protocol,runtime_checkable
@@ -38,8 +39,18 @@ class ProviderCatalog:
   self.database=str(database)
   with self._connect() as db:
    db.execute("CREATE TABLE IF NOT EXISTS providers(provider_id TEXT PRIMARY KEY,descriptor_json TEXT NOT NULL,registered_at REAL NOT NULL,updated_at REAL NOT NULL)")
+ @contextmanager
  def _connect(self):
-  db=sqlite3.connect(self.database,timeout=10); db.row_factory=sqlite3.Row; return db
+  db=sqlite3.connect(self.database,timeout=10)
+  db.row_factory=sqlite3.Row
+  try:
+   yield db
+   db.commit()
+  except Exception:
+   db.rollback()
+   raise
+  finally:
+   db.close()
  @staticmethod
  def _validate(d):
   if not isinstance(d,ProviderDescriptor): raise ValueError("descriptor must be ProviderDescriptor")
