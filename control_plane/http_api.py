@@ -243,6 +243,8 @@ class AegisHTTPAPI:
                     if principal_id is None and api.oidc_verifier is not None:
                         try:
                             identity = api.oidc_verifier.verify(supplied)
+                            if not isinstance(identity, Mapping):
+                                return False
                             principal_id = identity.get("principal_id")
                         except OIDCError:
                             return False
