@@ -389,7 +389,11 @@ class AegisHTTPAPI:
                                 return
                         if len(parts) == 2 and parts[1] == "environments":
                             if method == "GET":
-                                self._send(200, {"environments": _json_value(store.list_environments(project_id))})
+                                try:
+                                    environments = store.list_environments(project_id)
+                                except KeyError as exc:
+                                    raise APIError(404, "project not found") from exc
+                                self._send(200, {"environments": _json_value(environments)})
                                 return
                             if method == "POST":
                                 payload = self._body()
@@ -415,7 +419,11 @@ class AegisHTTPAPI:
                                 self._send(200 if deleted else 404, {"deleted": deleted})
                                 return
                         if len(parts) == 4 and parts[1] == "environments" and parts[3] == "services" and method == "GET":
-                            self._send(200, {"services": _json_value(store.list_services(project_id, parts[2]))})
+                            try:
+                                services = store.list_services(project_id, parts[2])
+                            except KeyError as exc:
+                                raise APIError(404, "environment not found") from exc
+                            self._send(200, {"services": _json_value(services)})
                             return
                         if len(parts) == 6 and parts[1] == "environments" and parts[3] == "services":
                             environment_id, service_id, action = parts[2], parts[4], parts[5]
