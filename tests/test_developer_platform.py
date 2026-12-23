@@ -1,4 +1,5 @@
 import json
+import hashlib
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
@@ -11,6 +12,7 @@ from control_plane.developer_platform import (
     DeveloperPlatformError, DeveloperPlatformStore,
 )
 from control_plane.http_api import AegisHTTPAPI
+from control_plane.artifact_registry import LocalArtifactRegistry
 from control_plane.state_store import SQLiteStateRepository
 
 
@@ -260,6 +262,32 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         status, body = self.request("/openapi.json")
         self.assertEqual(status, 200)
         self.assertEqual(body["openapi"], "3.1.0")
+
+    def test_artifact_registry_metadata_is_exposed_without_archive_paths(self):
+        folder = tempfile.TemporaryDirectory()
+        registry = LocalArtifactRegistry(folder.name)
+        artifact_id = "sha256:" + "c" * 64
+        def exporter(identifier, destination):
+            payload = b"artifact archive"
+            Path(destination).write_bytes(payload)
+            return {
+                "artifact_id": identifier, "archive_path": destination,
+                "archive_sha256": hashlib.sha256(payload).hexdigest(),
+                "size_bytes": len(payload),
+            }
+        try:
+            registry.publish(artifact_id, exporter, metadata={"build_id":"build-x"})
+            self.api.artifact_registry = registry
+            status, body = self.request("/v1/artifacts")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["artifacts"][0]["artifact_id"], artifact_id)
+            self.assertNotIn("archive_name", body["artifacts"][0])
+            status, detail = self.request("/v1/artifacts/" + artifact_id.replace(":", "%3A"))
+            self.assertEqual(status, 200)
+            self.assertEqual(detail["artifact"]["archive_sha256"], hashlib.sha256(b"artifact archive").hexdigest())
+        finally:
+            registry.close()
+            folder.cleanup()
 
     def test_project_catalogue_requires_authentication(self):
         status, body = self.request("/v1/projects", token=None)
