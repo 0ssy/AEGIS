@@ -784,6 +784,67 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 history["assessments"][0]["assessment_id"],
                 assessment["assessment"]["assessment_id"],
             )
+            dependency_ids = {}
+            for dependent, dependency in (("api", "database"), ("database", "storage")):
+                status, evidence = self.request(
+                    "/v1/intelligence/evidence", method="POST",
+                    body={
+                        "subject": "project/acme",
+                        "evidence_type": "dependency",
+                        "payload": {"dependent": dependent, "dependency": dependency},
+                    },
+                )
+                self.assertEqual(status, 201)
+                dependency_ids[(dependent, dependency)] = evidence["evidence_id"]
+                status, created = self.request(
+                    "/v1/intelligence/dependencies", method="POST",
+                    body={
+                        "subject": "project/acme",
+                        "dependent": dependent,
+                        "dependency": dependency,
+                        "evidence_id": evidence["evidence_id"],
+                    },
+                )
+                self.assertEqual(status, 201)
+                self.assertTrue(created["created"])
+
+            status, graph = self.request(
+                "/v1/intelligence/dependencies?subject=project%2Facme"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(len(graph["graph"]["edges"]), 2)
+
+            status, impact = self.request(
+                "/v1/intelligence/dependencies/impact", method="POST",
+                body={"subject": "project/acme", "failed_nodes": ["storage"]},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                [item["service"] for item in impact["impact"]["impacted_services"]],
+                ["database", "api"],
+            )
+            self.assertEqual(impact["impact"]["authority"], "ADVISORY_ONLY")
+
+            status, cycle_evidence = self.request(
+                "/v1/intelligence/evidence", method="POST",
+                body={
+                    "subject": "project/acme",
+                    "evidence_type": "dependency",
+                    "payload": {"dependent": "storage", "dependency": "api"},
+                },
+            )
+            self.assertEqual(status, 201)
+            status, cycle = self.request(
+                "/v1/intelligence/dependencies", method="POST",
+                body={
+                    "subject": "project/acme",
+                    "dependent": "storage",
+                    "dependency": "api",
+                    "evidence_id": cycle_evidence["evidence_id"],
+                },
+            )
+            self.assertEqual(status, 409)
+
             self.assertTrue(auth.verify_audit_chain())
 
 
