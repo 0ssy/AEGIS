@@ -329,5 +329,31 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
             self.runtime.attach_remote_gateway(gateway)
 
 
+    def test_local_heartbeat_persists_evidence_for_operational_intelligence(self):
+        from control_plane.state import ActualState
+        resource = ResourceRef(
+            "web", "workload", "local", Ownership.AEGIS, {"node_id": "node-local"}
+        )
+        heartbeat = type("Heartbeat", (), {
+            "node_id": "node-local",
+            "sent_at": "2026-12-23T10:00:00+00:00",
+            "actual_states": (ActualState(
+                resources=(ResourceState(resource, {"generation": 1, "status": "running"}),),
+                scope="project-a",
+                observed_at="2026-12-23T10:00:00+00:00",
+            ),),
+        })()
+        self.runtime._accept_local_heartbeat(heartbeat)
+        node_evidence = self.runtime.operational_evidence_store.list_for_subject("node/node-local")
+        project_evidence = self.runtime.operational_evidence_store.list_for_subject("project/project-a")
+        self.assertEqual(node_evidence[-1]["evidence_type"], "health")
+        self.assertEqual(node_evidence[-1]["payload"]["source"], "authenticated-local-node-heartbeat")
+        self.assertEqual(node_evidence[-1]["payload"]["status"], "healthy")
+        self.assertEqual(project_evidence[-1]["evidence_type"], "deployment")
+        self.assertEqual(self.runtime.api.authorization_store.authorize(
+            "local-api", "deployments.write", "project/project-a/api"
+        ).allowed, True)
+
+
 if __name__ == "__main__":
     unittest.main()
