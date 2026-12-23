@@ -116,6 +116,30 @@ class TestAegisCLIClient(unittest.TestCase):
         with self.assertRaisesRegex(CLIError,"timeout"):
             client.service_events("p","e","s",timeout_seconds=61)
 
+    def test_fgh_cli_commands_are_registered(self):
+        for argv in (
+            ["role-list"],
+            ["role-bind", "alice", "viewer", "*"],
+            ["role-revoke", "alice", "viewer", "*"],
+            ["audit", "--limit", "50"],
+            ["provider-list"],
+            ["provider-register", "provider.json"],
+            ["evidence-add", "node/n1", "health", "health.json"],
+            ["assess", "node/n1"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(build_parser().parse_args(argv).command, argv[0])
+
+    def test_fgh_client_methods_use_expected_authenticated_routes(self):
+        opener = Mock(return_value=FakeResponse(b'{"ok":true}'))
+        client = AegisAPIClient("http://127.0.0.1:8765", token="x" * 40, opener=opener)
+        client.bind_role("alice", "viewer", "project/p1/*")
+        request = opener.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:8765/v1/iam/roles")
+        self.assertEqual(json.loads(request.data)["principal_id"], "alice")
+        client.assess("node/n1")
+        self.assertTrue(opener.call_args.args[0].full_url.endswith("/v1/intelligence/assessments"))
+
     def test_developer_platform_cli_commands_are_registered(self):
         for argv in (
             ["project-create","sample","Sample"],
