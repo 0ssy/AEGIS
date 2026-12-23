@@ -468,6 +468,66 @@
           }
         }
       }
+    },
+    "/v1/projects/{project_id}/environments/{environment_id}/services/{service_id}/rollout": {
+      "post": {
+        "summary": "Start health-gated progressive rollout using configured ingress and rollout adapters",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target_node_id"
+                ],
+                "properties": {
+                  "target_node_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Rollout accepted"
+          },
+          "422": {
+            "description": "Readiness or rollout policy rejected the request"
+          },
+          "503": {
+            "description": "Managed progressive rollouts are not configured"
+          }
+        }
+      }
     }
   }
 }
