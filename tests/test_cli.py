@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from control_plane.cli import AegisAPIClient, CLIError, validate_api_url
+from control_plane.cli import AegisAPIClient, CLIError, validate_api_url, build_parser
 
 
 class FakeResponse:
@@ -94,6 +94,39 @@ class TestAegisCLIClient(unittest.TestCase):
         self.assertTrue(request.full_url.endswith(
             "/v1/secrets/secret%2Fid?scope=team%2Fproject"
         ))
+
+    def test_service_event_stream_uses_bearer_token_and_encoded_path(self):
+        opener=Mock(return_value=FakeResponse(b"id: 1\\nevent: deployment\\ndata: {}\\n\\n"))
+        client=AegisAPIClient(
+            "http://127.0.0.1:8765",token="x"*40,opener=opener
+        )
+        status,body=client.service_events(
+            "team/project","staging","web",after_id=3,timeout_seconds=2
+        )
+        self.assertEqual(status,200)
+        self.assertIn("event: deployment",body)
+        request=opener.call_args.args[0]
+        self.assertIn("team%2Fproject",request.full_url)
+        self.assertEqual(request.headers["Authorization"],"Bearer "+"x"*40)
+
+    def test_service_event_stream_bounds_cursor_and_timeout(self):
+        client=AegisAPIClient("http://127.0.0.1:8765",token="x"*40)
+        with self.assertRaisesRegex(CLIError,"after_id"):
+            client.service_events("p","e","s",after_id=-1)
+        with self.assertRaisesRegex(CLIError,"timeout"):
+            client.service_events("p","e","s",timeout_seconds=61)
+
+    def test_developer_platform_cli_commands_are_registered(self):
+        for argv in (
+            ["project-create","sample","Sample"],
+            ["environment-create","sample","dev","Development"],
+            ["service-put","sample","dev","web","service.json"],
+            ["service-deployments","sample","dev","web"],
+            ["service-promote","sample","dev","web","production"],
+            ["service-events","sample","dev","web","--after-id","4"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(build_parser().parse_args(argv).command,argv[0])
 
     def test_deployment_file_must_be_json_object(self):
         opener=Mock(return_value=FakeResponse())
