@@ -59,8 +59,9 @@ operational acceptance, and documentation evidence all pass.
 - Authenticated HTTP endpoints accept typed evidence and return assessments;
   CLI commands expose evidence ingestion and assessment retrieval.
 - Evidence-backed service dependency DAG with subject isolation,
-  integrity-checked dependency evidence, cycle rejection, deterministic graph
-  reads and transitive potential-impact tracing. Authenticated graph/impact
+  integrity-checked dependency evidence, append-only evidence/edge records,
+  serialized cycle checks, deterministic graph reads and transitive
+  potential-impact tracing. Authenticated graph/impact
   endpoints return `POTENTIAL_DEPENDENCY_IMPACT` with `ADVISORY_ONLY`
   authority; they do not claim causation or execute remediation.
 
@@ -146,3 +147,8 @@ until every listed release gate is evidenced and reviewed.
   evidence-integrity checks, authenticated graph/impact endpoints, OpenAPI
   documentation and tests for transitive impact tracing. Impact results remain
   advisory and are not proof of root cause.
+
+- 2026-12-23: Hardened dependency graph writes with SQLite immediate transactions
+  to prevent concurrent opposite-edge cycle races. Operational evidence and
+  dependency edges now reject ordinary update/delete operations; integrity
+  checks still detect offline tampering that bypasses database triggers.
