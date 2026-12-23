@@ -165,3 +165,10 @@ until every listed release gate is evidenced and reviewed.
   production browser login can be enabled. Automated tests cover PKCE
   parameters, replay, expiry, browser-state mismatch, nonce mismatch,
   missing ID token, and endpoint policy.
+
+- 2026-12-23: Provider conformance health details are now recursively
+  sanitized before they can reach API/CLI output. Nested credential, token,
+  password, private-key, API-key, client-secret, access-key and authorization
+  fields are redacted; non-JSON-compatible adapter values fail closed rather
+  than reaching response serialization. Regression tests cover nested secret
+  fields and unsupported values.
