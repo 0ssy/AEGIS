@@ -111,9 +111,9 @@ class ProviderOperationStore:
         if operation == "provision_volume":
             if not isinstance(capacity_bytes, int) or isinstance(capacity_bytes, bool) or capacity_bytes < 1:
                 raise ValueError("capacity_bytes must be a positive integer")
-        if operation in {"create_snapshot", "delete_snapshot", "create_backup", "restore_backup"} and snapshot_id is not None:
+        if operation in {"create_snapshot", "delete_snapshot", "create_backup"}:
             snapshot_id = self._validate_text(snapshot_id, "snapshot_id")
-        if operation in {"create_backup", "delete_backup"}:
+        if operation in {"create_backup", "delete_backup", "restore_backup"}:
             backup_id = self._validate_text(backup_id, "backup_id")
         request = {
             "provider_id": provider_id, "operation": operation, "scope": scope,
@@ -144,8 +144,14 @@ class ProviderOperationStore:
                 if row["count"] >= self.max_active_volumes or row["bytes"] + capacity_bytes > self.max_total_capacity_bytes:
                     db.execute("ROLLBACK")
                     raise ProviderLifecycleError("provider volume quota would be exceeded")
-                db.execute("""INSERT INTO provider_resources VALUES(?,?,?,?,?,?)""",
+                cur = db.execute("""INSERT INTO provider_resources VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(provider_id,scope,resource_id) DO UPDATE SET
+                        capacity_bytes=excluded.capacity_bytes,state='PROVISIONING',updated_at=excluded.updated_at
+                    WHERE provider_resources.state IN ('FAILED','DELETED')""",
                     (provider_id, scope, resource_id, capacity_bytes, "PROVISIONING", now))
+                if cur.rowcount != 1:
+                    db.execute("ROLLBACK")
+                    raise ProviderLifecycleError("volume is already registered or provisioning")
             elif operation == "delete_volume":
                 cur = db.execute("""UPDATE provider_resources SET state='DELETING',updated_at=?
                     WHERE provider_id=? AND scope=? AND resource_id=? AND state='ACTIVE'""",
@@ -192,7 +198,7 @@ class ProviderOperationStore:
         return {
             "operation_id": operation_id, "idempotency_key": idempotency_key,
             "provider_id": provider_id, "operation": operation,
-            "state": "SUCCEEDED", "result": json.loads(result_json),
+            "state": "SUCCEEDED", "result": json.loads(result_json), "error": None,
         }
 
     @staticmethod
