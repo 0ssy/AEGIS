@@ -152,3 +152,16 @@ until every listed release gate is evidenced and reviewed.
   to prevent concurrent opposite-edge cycle races. Operational evidence and
   dependency edges now reject ordinary update/delete operations; integrity
   checks still detect offline tampering that bypasses database triggers.
+
+
+- 2026-12-23: Added an isolated OIDC authorization-code flow primitive with
+  S256 PKCE, cryptographically random state and nonce, one-time state
+  consumption, bounded transaction lifetime, browser-state comparison,
+  authorization-code exchange, strict signed ID-token verification through
+  the configured OIDC verifier, and nonce binding. The primitive intentionally
+  does not create browser sessions or assign roles. Its state store is
+  process-local; it must be replaced by a shared atomic store and integrated
+  with Secure/HttpOnly/SameSite browser cookies before multi-worker or
+  production browser login can be enabled. Automated tests cover PKCE
+  parameters, replay, expiry, browser-state mismatch, nonce mismatch,
+  missing ID token, and endpoint policy.
