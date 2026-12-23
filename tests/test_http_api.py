@@ -538,5 +538,59 @@ class TestAegisHTTPAPI(unittest.TestCase):
             store.close()
 
 
+    def test_rbac_enforces_least_privilege_at_http_boundary(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.bind_role("bootstrap", "local-api", "viewer", "*")
+            self.api.authorization_store = store
+            status, body = self.request("/v1/scopes")
+            self.assertEqual(status, 200)
+            status, body = self.request(
+                "/v1/deployments", method="POST", body={"scope": "project-a"}
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(body["permission"], "deployments.write")
+            self.assertTrue(store.verify_audit_chain())
+            self.assertEqual(store.audit_events()[-1]["outcome"], "DENY")
+
+    def test_provider_and_intelligence_routes_use_persistent_services(self):
+        from control_plane.authorization import AuthorizationStore
+        from control_plane.providers import ProviderCatalog
+        from intelligence.operations_intelligence import OperationalEvidenceStore
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            auth = AuthorizationStore(str(root / "iam.sqlite"))
+            auth.bind_role("bootstrap", "local-api", "operator", "*")
+            self.api.authorization_store = auth
+            self.api.provider_catalog = ProviderCatalog(str(root / "providers.sqlite"))
+            self.api.operational_evidence_store = OperationalEvidenceStore(
+                str(root / "evidence.sqlite")
+            )
+            status, provider = self.request("/v1/providers", method="POST", body={
+                "provider_id": "local-dev", "display_name": "Local Dev",
+                "provider_type": "local", "endpoint": "https://localhost",
+                "capabilities": {"compute": True, "persistent_storage": True},
+            })
+            self.assertEqual(status, 201)
+            status, listing = self.request("/v1/providers")
+            self.assertEqual(status, 200)
+            self.assertEqual(listing["providers"][0]["provider_id"], "local-dev")
+            status, evidence = self.request(
+                "/v1/intelligence/evidence", method="POST",
+                body={"subject": "node/n1", "evidence_type": "health",
+                      "payload": {"status": "offline"}},
+            )
+            self.assertEqual(status, 201)
+            status, assessment = self.request(
+                "/v1/intelligence/assessments", method="POST",
+                body={"subject": "node/n1"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(assessment["assessment"]["severity"], "HIGH")
+            self.assertEqual(assessment["assessment"]["authority"], "ADVISORY_ONLY")
+            self.assertTrue(auth.verify_audit_chain())
+
+
 if __name__ == "__main__":
     unittest.main()
