@@ -167,6 +167,50 @@ class AegisAPIClient:
         )
         return self.request("POST", endpoint, {})
 
+    def get_project(self, project_id: str):
+        return self.request("GET", "/v1/projects/" + quote(project_id, safe=""))
+
+    def delete_project(self, project_id: str):
+        return self.request("DELETE", "/v1/projects/" + quote(project_id, safe=""))
+
+    def delete_environment(self, project_id: str, environment_id: str):
+        return self.request(
+            "DELETE", "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+        )
+
+    def get_service(self, project_id: str, environment_id: str, service_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="")
+        )
+        return self.request("GET", endpoint)
+
+    def delete_service(self, project_id: str, environment_id: str, service_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="")
+        )
+        return self.request("DELETE", endpoint)
+
+    def service_deployments(self, project_id: str, environment_id: str, service_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="") + "/deployments"
+        )
+        return self.request("GET", endpoint)
+
+    def promote_service(self, project_id: str, environment_id: str, service_id: str, target_environment_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="") + "/promote"
+        )
+        return self.request("POST", endpoint, {"target_environment_id": target_environment_id})
+
     def deploy_file(self, filename: str):
         path = Path(filename)
         try:
@@ -217,6 +261,30 @@ def build_parser() -> argparse.ArgumentParser:
     service_deploy.add_argument("project_id")
     service_deploy.add_argument("environment_id")
     service_deploy.add_argument("service_id")
+    project_get = sub.add_parser("project-get", help="Inspect a developer project")
+    project_get.add_argument("project_id")
+    project_delete = sub.add_parser("project-delete", help="Delete a developer project and its catalogue")
+    project_delete.add_argument("project_id")
+    environment_delete = sub.add_parser("environment-delete", help="Delete a project environment")
+    environment_delete.add_argument("project_id")
+    environment_delete.add_argument("environment_id")
+    service_get = sub.add_parser("service-get", help="Inspect a service definition")
+    service_get.add_argument("project_id")
+    service_get.add_argument("environment_id")
+    service_get.add_argument("service_id")
+    service_delete = sub.add_parser("service-delete", help="Delete a service definition")
+    service_delete.add_argument("project_id")
+    service_delete.add_argument("environment_id")
+    service_delete.add_argument("service_id")
+    service_history = sub.add_parser("service-deployments", help="List a service's deployment history")
+    service_history.add_argument("project_id")
+    service_history.add_argument("environment_id")
+    service_history.add_argument("service_id")
+    service_promote = sub.add_parser("service-promote", help="Promote a service definition to another environment")
+    service_promote.add_argument("project_id")
+    service_promote.add_argument("source_environment_id")
+    service_promote.add_argument("service_id")
+    service_promote.add_argument("target_environment_id")
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -256,6 +324,23 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         elif args.command == "service-deploy":
             status, result = client.deploy_service(args.project_id, args.environment_id, args.service_id)
+        elif args.command == "project-get":
+            status, result = client.get_project(args.project_id)
+        elif args.command == "project-delete":
+            status, result = client.delete_project(args.project_id)
+        elif args.command == "environment-delete":
+            status, result = client.delete_environment(args.project_id, args.environment_id)
+        elif args.command == "service-get":
+            status, result = client.get_service(args.project_id, args.environment_id, args.service_id)
+        elif args.command == "service-delete":
+            status, result = client.delete_service(args.project_id, args.environment_id, args.service_id)
+        elif args.command == "service-deployments":
+            status, result = client.service_deployments(args.project_id, args.environment_id, args.service_id)
+        elif args.command == "service-promote":
+            status, result = client.promote_service(
+                args.project_id, args.source_environment_id, args.service_id,
+                args.target_environment_id,
+            )
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
         elif args.command == "secret-put":
