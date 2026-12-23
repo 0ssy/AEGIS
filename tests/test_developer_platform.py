@@ -73,6 +73,52 @@ class TestDeveloperPlatformStore(unittest.TestCase):
                 "config": {"env": {"PASSWORD": "never-store-this"}},
             })
 
+    def test_source_definition_requires_pinned_full_git_revision(self):
+        base = {
+            "context_path": "/srv/app", "workload_id": "web",
+            "node_id": "node-a", "generation": 1, "config": {},
+        }
+        with self.assertRaisesRegex(ValueError, "full Git commit SHA"):
+            self.store.put_service("sample", "dev", "web", dict(base, source={
+                "type": "git", "repository": "/srv/repo", "revision": "main",
+            }))
+        with self.assertRaisesRegex(ValueError, "exactly type"):
+            self.store.put_service("sample", "dev", "web", dict(base, source={
+                "type": "git", "repository": "/srv/repo", "revision": "a" * 40,
+                "token": "should-not-be-accepted",
+            }))
+
+    def test_environment_promotion_copies_definition_with_new_generation(self):
+        self.store.create_project("sample", "Sample")
+        self.store.create_environment("sample", "staging", "Staging")
+        self.store.create_environment("sample", "production", "Production")
+        definition = {
+            "context_path": "/srv/app", "workload_id": "web",
+            "node_id": "node-a", "generation": 3, "config": {"memory_mb": 512},
+        }
+        self.store.put_service("sample", "staging", "web", definition)
+        promoted = self.store.promote_service("sample", "staging", "production", "web")
+        self.assertEqual(promoted.definition["generation"], 3)
+        self.assertEqual(promoted.revision, 1)
+        self.store.put_service("sample", "production", "web", dict(definition, generation=4))
+        promoted_again = self.store.promote_service("sample", "staging", "production", "web")
+        self.assertEqual(promoted_again.definition["generation"], 5)
+        self.assertEqual(promoted_again.revision, 3)
+
+    def test_deployment_history_is_append_only_and_scoped(self):
+        self.store.create_project("sample", "Sample")
+        self.store.create_environment("sample", "staging", "Staging")
+        self.store.record_deployment(
+            project_id="sample", environment_id="staging", service_id="web",
+            service_revision=1, build_id="build-1", status="DISPATCHED",
+            generation=1, target_node_id="node-a", artifact_id="sha256:" + "a" * 64,
+        )
+        records = self.store.list_deployments("sample", "staging", "web")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["build_id"], "build-1")
+        self.assertEqual(records[0]["status"], "DISPATCHED")
+        self.assertEqual(self.store.list_deployments("sample", "staging", "other"), ())
+
     def test_service_definition_rejects_parent_path_and_unknown_fields(self):
         base = {
             "context_path": "/srv/app", "workload_id": "web",
@@ -166,6 +212,31 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         status, body = self.request("/v1/projects/missing")
         self.assertEqual(status, 404)
         self.assertEqual(body["error"], "project not found")
+
+    def test_promotion_and_deployment_history_api(self):
+        self.request("/v1/projects", method="POST", body={"project_id":"sample","name":"Sample"})
+        self.request("/v1/projects/sample/environments", method="POST", body={"environment_id":"staging","name":"Staging"})
+        self.request("/v1/projects/sample/environments", method="POST", body={"environment_id":"production","name":"Production"})
+        definition = {
+            "context_path": "/srv/app", "workload_id": "web",
+            "node_id": "node-a", "generation": 1, "config": {},
+        }
+        status, _ = self.request(
+            "/v1/projects/sample/environments/staging/services/web",
+            method="PUT", body=definition,
+        )
+        self.assertEqual(status, 201)
+        status, promoted = self.request(
+            "/v1/projects/sample/environments/staging/services/web/promote",
+            method="POST", body={"target_environment_id":"production"},
+        )
+        self.assertEqual(status, 201)
+        self.assertEqual(promoted["service"]["definition"]["generation"], 1)
+        status, deployments = self.request(
+            "/v1/projects/sample/environments/staging/services/web/deployments"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(deployments["deployments"], [])
 
     def test_service_endpoint_rejects_plaintext_environment_values(self):
         self.store.create_project("sample", "Sample")
