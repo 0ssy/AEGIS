@@ -211,6 +211,14 @@ class AegisAPIClient:
         )
         return self.request("POST", endpoint, {"target_environment_id": target_environment_id})
 
+    def rollout_service(self, project_id: str, environment_id: str, service_id: str, target_node_id: str):
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="") + "/rollout"
+        )
+        return self.request("POST", endpoint, {"target_node_id": target_node_id})
+
     def list_artifacts(self):
         return self.request("GET", "/v1/artifacts")
 
@@ -308,6 +316,11 @@ def build_parser() -> argparse.ArgumentParser:
     service_delete.add_argument("project_id")
     service_delete.add_argument("environment_id")
     service_delete.add_argument("service_id")
+    service_rollout = sub.add_parser("service-rollout", help="Start a health-gated progressive service rollout")
+    service_rollout.add_argument("project_id")
+    service_rollout.add_argument("environment_id")
+    service_rollout.add_argument("service_id")
+    service_rollout.add_argument("target_node_id")
     service_history = sub.add_parser("service-deployments", help="List a service's deployment history")
     service_history.add_argument("project_id")
     service_history.add_argument("environment_id")
@@ -373,6 +386,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.get_service(args.project_id, args.environment_id, args.service_id)
         elif args.command == "service-delete":
             status, result = client.delete_service(args.project_id, args.environment_id, args.service_id)
+        elif args.command == "service-rollout":
+            status, result = client.rollout_service(
+                args.project_id, args.environment_id, args.service_id, args.target_node_id
+            )
         elif args.command == "service-deployments":
             status, result = client.service_deployments(args.project_id, args.environment_id, args.service_id)
         elif args.command == "service-promote":
