@@ -24,6 +24,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .pki import NodeCertificateAuthority, NodeEnrollmentService, PKIError
+from .file_security import secure_private_path
 
 
 class PKIBackupError(RuntimeError):
@@ -194,6 +195,7 @@ def restore_ca_backup(
         raise PKIBackupError("CA restore destination already exists; refusing to overwrite")
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent))
+    secure_private_path(stage, directory=True)
     published = False
     try:
         try:
@@ -225,13 +227,12 @@ def restore_ca_backup(
                 raise
             raise PKIBackupError("CA backup archive is malformed") from exc
 
-        os.chmod(stage / "ca-key.pem", 0o600)
+        secure_private_path(stage / "ca-key.pem")
         os.chmod(stage / "ca-cert.pem", 0o644)
         os.chmod(stage / "ca-crl.pem", 0o644)
-        os.chmod(stage / "revocations.sqlite", 0o600)
-        os.chmod(stage, 0o700)
+        secure_private_path(stage / "revocations.sqlite")
         if includes_enrollment:
-            os.chmod(stage / "enrollment.sqlite", 0o600)
+            secure_private_path(stage / "enrollment.sqlite")
 
         database = sqlite3.connect(str(stage / "revocations.sqlite"))
         try:
