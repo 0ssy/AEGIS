@@ -90,6 +90,9 @@ class AegisClient:
         )
         return self.request("GET", path)
 
+    def artifacts(self):
+        return self.request("GET", "/v1/artifacts")
+
     def deployment_events(
         self, project_id: str, environment_id: str, service_id: str,
         *, after_id: int = 0, timeout: int = 15,
