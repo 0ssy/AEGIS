@@ -40,7 +40,7 @@ operational acceptance, and documentation evidence all pass.
 - Organization/tenant ownership and isolation tests for every resource type.
 - Identity-provider provisioning/lifecycle and service identity federation;
   policy-as-code,
-  policy versioning, break-glass, separation of duties, and session lifecycle.
+  policy versioning, break-glass, separation of duties, and service federation.
 - External/WORM audit export, key-backed signatures, tamper and restore drills.
 - Secret access authorization, redaction review, threat model, penetration,
   fuzz, dependency and supply-chain tests.
@@ -148,8 +148,9 @@ until every listed release gate is evidenced and reviewed.
   and remain subject to scoped RBAC. The exported `oidc_principal_id(issuer,
   subject)` helper lets administrators provision scoped roles for an external
   subject without storing the raw subject as the principal ID. MFA claim
-  enforcement is configurable. Browser SSO/authorization-code flow, provider
-  provisioning, federation and live IdP acceptance remain open gates.
+  enforcement is configurable. Browser SSO authorization-code flow now has shared state, session and CSRF
+  primitives; live IdP, reverse-proxy, and external identity-provider lifecycle
+  acceptance remain open gates.
 
 - 2026-12-23: Added evidence-backed service dependency DAGs, cycle rejection,
   evidence-integrity checks, authenticated graph/impact endpoints, OpenAPI
