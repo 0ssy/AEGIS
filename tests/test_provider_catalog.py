@@ -35,10 +35,10 @@ class ProviderTests(unittest.TestCase):
  def test_conformance_recursively_redacts_nested_secrets(self):
   class NestedProvider(FakeProvider):
    def healthcheck(self):
-    return {"healthy":True,"details":{"credentials":{"access_token":"secret","clientSecret":"secret"},"region":"local"},"authorization":"Bearer secret"}
+    return {"healthy":True,"details":{"configuration":{"access_token":"secret","clientSecret":"secret"},"region":"local"},"authorization":"Bearer secret"}
   result=run_provider_conformance(NestedProvider())
-  self.assertEqual(result["details"]["details"]["credentials"]["access_token"],"<redacted>")
-  self.assertEqual(result["details"]["details"]["credentials"]["clientSecret"],"<redacted>")
+  self.assertEqual(result["details"]["details"]["configuration"]["access_token"],"<redacted>")
+  self.assertEqual(result["details"]["details"]["configuration"]["clientSecret"],"<redacted>")
   self.assertEqual(result["details"]["authorization"],"<redacted>")
   self.assertEqual(result["details"]["details"]["region"],"local")
  def test_conformance_rejects_non_json_health_values(self):
