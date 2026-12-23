@@ -198,7 +198,7 @@ class ProviderOperationStore:
         return {
             "operation_id": operation_id, "idempotency_key": idempotency_key,
             "provider_id": provider_id, "operation": operation,
-            "state": "SUCCEEDED", "result": json.loads(result_json), "error": None,
+            "state": "SUCCEEDED", "request": request, "result": json.loads(result_json), "error": None,
         }
 
     @staticmethod

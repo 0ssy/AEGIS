@@ -17,6 +17,8 @@ class FakeAdapter:
     def delete_volume(self, scope, volume_id):
         self.calls.append(("delete", scope, volume_id))
         return True
+    def verify_operation(self, operation):
+        return {"state": "SUCCEEDED", "result": {"verified": True}}
 
 
 class ProviderLifecycleTests(unittest.TestCase):
@@ -70,6 +72,23 @@ class ProviderLifecycleTests(unittest.TestCase):
         item = self.store.get_by_idempotency_key("key-1")
         self.assertEqual(item["state"], "FAILED")
         self.assertNotIn("secret", str(item))
+
+    def test_running_operation_can_be_reconciled_from_provider_observation(self):
+        import json, time
+        request = {"provider_id":"local","operation":"provision_volume","scope":"project-a",
+                   "resource_id":"vol-a","capacity_bytes":100,"snapshot_id":None,"backup_id":None}
+        with self.store._connect() as db:
+            db.execute("INSERT INTO provider_resources VALUES(?,?,?,?,?,?)",
+                       ("local","project-a","vol-a",100,"PROVISIONING",time.time()))
+            db.execute("INSERT INTO provider_operations VALUES(?,?,?,?,?,'RUNNING',NULL,NULL,?,?)",
+                       ("op-crash","key-crash","local","provision_volume",
+                        json.dumps(request,sort_keys=True,separators=(",",":")),time.time(),time.time()))
+        result = self.store.reconcile(provider_id="local",operation_id="op-crash",scope="project-a")
+        self.assertEqual(result["state"],"SUCCEEDED")
+        self.assertEqual(result["result"],{"verified":True})
+        with self.store._connect() as db:
+            row = db.execute("SELECT state FROM provider_resources WHERE provider_id='local' AND scope='project-a' AND resource_id='vol-a'").fetchone()
+        self.assertEqual(row["state"],"ACTIVE")
 
     def test_operation_history_is_filtered_by_scope(self):
         self.execute("key-1", "provision_volume", "vol-a", 100)

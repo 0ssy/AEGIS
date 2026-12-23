@@ -664,7 +664,7 @@ class AegisHTTPAPI:
                         if api.provider_operation_store is None:
                             raise APIError(503, "provider lifecycle store is not configured")
                         parts = [unquote(part) for part in path.split("/") if part]
-                        if len(parts) != 5 or parts[0:2] != ["v1", "providers"] or parts[3] != "operations":
+                        if len(parts) != 6 or parts[0:2] != ["v1", "providers"] or parts[3] != "operations" or parts[5] != "reconcile":
                             raise APIError(400, "provider operation reconciliation path is invalid")
                         query = parse_qs(urlsplit(self.path).query)
                         scope = query.get("scope", [None])[0]

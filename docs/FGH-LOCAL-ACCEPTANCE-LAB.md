@@ -198,3 +198,15 @@ a key with a different request is rejected. Supported lifecycle operations are
 `create_backup`, `delete_backup`, and `restore_backup`. A crash that leaves
 an operation RUNNING is deliberately not replayed automatically; inspect the
 provider and reconcile it manually before issuing a new operation key.
+
+
+For an interrupted local volume operation, first inspect the ledger. Reconciliation
+is allowed only for a provider adapter that can verify the actual resource state:
+
+```powershell
+python -m control_plane.cli provider-reconcile local-NODE_ID op-OPERATION_ID --scope project-a
+```
+
+The local adapter currently verifies volume creation/deletion against the durable
+volume provider. Unsupported operation types remain UNKNOWN and require manual
+inspection; they are never guessed or replayed.
