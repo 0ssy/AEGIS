@@ -290,10 +290,13 @@ class AegisHTTPAPI:
                         scope = unquote(parts[2])
                     elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "scopes"]:
                         scope = unquote(parts[2])
+                    elif scope is None and len(parts) >= 4 and parts[0:3] == ["v1", "ingress", "routes"]:
+                        scope = unquote(parts[3])
                     elif scope is None and method in {"POST", "PUT"} and (
                         path in {"/v1/deployments", "/v1/intelligence/evidence",
-                                 "/v1/intelligence/assessments"}
+                                 "/v1/intelligence/assessments", "/v1/secrets"}
                         or path.startswith("/v1/nodes/")
+                        or path.startswith("/v1/ingress/")
                     ):
                         body_scope = self._body().get("scope")
                         if isinstance(body_scope, str) and body_scope.strip():
@@ -306,6 +309,14 @@ class AegisHTTPAPI:
                         reserved = {"projects", "deployments", "builds", "providers", "intelligence",
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
                         scope = unquote(parts[1]) if parts[1] not in reserved else None
+                    if api.authorization_store is not None and scope is None and (
+                        path.startswith("/v1/rollouts")
+                        or path.startswith("/v1/volume-replications")
+                        or path.startswith("/v1/ingress/routes")
+                        or path.startswith("/v1/nodes/")
+                    ):
+                        self._send(400, {"error": "scope is required for this resource operation"})
+                        return
                     resource = "project/" + scope + "/api" if scope else "org/default/api"
                     if path.startswith("/v1/iam"):
                         permission = "iam.manage"
