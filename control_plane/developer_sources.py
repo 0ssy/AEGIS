@@ -31,8 +31,6 @@ class GitSourceProvider:
         if not isinstance(timeout_seconds, (int, float)) or isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         resolved = shutil.which(executable) if "/" not in executable else executable
-        if not resolved:
-            raise GitSourceError("Git executable is unavailable")
         self.allowed_roots = roots
         self.executable = resolved
         self.timeout_seconds = float(timeout_seconds)
@@ -63,6 +61,8 @@ class GitSourceProvider:
         return repository, root
 
     def _run(self, arguments: list[str], *, cwd: str | None = None):
+        if not self.executable:
+            raise GitSourceError("Git executable is unavailable; install Git to use Git-backed services")
         try:
             result = self.runner(
                 [self.executable, *arguments], cwd=cwd,
