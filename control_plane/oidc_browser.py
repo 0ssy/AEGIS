@@ -7,6 +7,7 @@ This module deliberately does not create browser sessions or grant RBAC roles.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -36,13 +37,17 @@ class SQLiteOIDCBrowserStore:
             db.execute("CREATE TABLE IF NOT EXISTS oidc_transactions(state_hash TEXT PRIMARY KEY, transaction_json TEXT NOT NULL, expires_at REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS oidc_sessions(session_hash TEXT PRIMARY KEY, principal_id TEXT NOT NULL, csrf_hash TEXT NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL, revoked_at REAL)")
 
+    @contextmanager
     def _connect(self):
         db = sqlite3.connect(self.database, timeout=10, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=10000")
         if self.database != ":memory:":
             db.execute("PRAGMA journal_mode=WAL")
-        return db
+        try:
+            yield db
+        finally:
+            db.close()
 
     @staticmethod
     def _digest(value: str) -> str:
@@ -271,8 +276,11 @@ class OIDCAuthorizationCodeFlow:
         parsed = urlsplit(self.authorization_endpoint)
         existing = parse_qs(parsed.query, keep_blank_values=True)
         if set(existing).intersection(query):
-            with self._lock:
-                self._pending.pop(state, None)
+            if self.transaction_store is not None:
+                self.transaction_store.consume_transaction(state)
+            else:
+                with self._lock:
+                    self._pending.pop(state, None)
             raise OIDCAuthorizationError("authorization endpoint contains reserved OIDC parameters")
         merged = dict(existing)
         merged.update({key: [value] for key, value in query.items()})

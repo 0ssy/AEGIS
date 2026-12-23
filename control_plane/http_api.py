@@ -207,8 +207,13 @@ class AegisHTTPAPI:
             if flow_store is None or getattr(flow_store, "database", None) != getattr(oidc_browser_store, "database", None):
                 raise ValueError("OIDC flow and browser sessions must use the same shared SQLite store")
             parsed_origin = urlsplit(oidc_public_origin) if isinstance(oidc_public_origin, str) else None
+            callback = urlsplit(getattr(oidc_browser_flow, "redirect_uri", ""))
             if parsed_origin is None or parsed_origin.scheme != "https" or not parsed_origin.hostname or parsed_origin.username or parsed_origin.password or parsed_origin.path not in {"", "/"} or parsed_origin.query or parsed_origin.fragment:
                 raise ValueError("browser OIDC requires an HTTPS origin without path, credentials, query, or fragment")
+            if callback.scheme != "https" or callback.hostname != parsed_origin.hostname or callback.path != "/auth/oidc/callback":
+                raise ValueError("OIDC redirect URI must use the configured HTTPS origin and /auth/oidc/callback path")
+        elif oidc_browser_store is not None or oidc_public_origin is not None:
+            raise ValueError("browser OIDC flow, shared store, and HTTPS origin must be configured together")
         self.oidc_browser_flow = oidc_browser_flow
         self.oidc_browser_store = oidc_browser_store
         self.oidc_public_origin = oidc_public_origin.rstrip("/") if oidc_public_origin else None
