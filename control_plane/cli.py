@@ -271,6 +271,11 @@ class AegisAPIClient:
     def provider_operation(self, provider_id, operation):
         return self.request("POST", "/v1/providers/" + quote(provider_id, safe="") + "/operations", operation)
 
+    def reconcile_provider_operation(self, provider_id, operation_id, scope):
+        query = urlencode({"scope": scope})
+        return self.request("POST", "/v1/providers/" + quote(provider_id, safe="") +
+                            "/operations/" + quote(operation_id, safe="") + "/reconcile?" + query)
+
     def provider_operations(self, limit=100, state=None, scope=None):
         query = {"limit": str(limit)}
         if state:
@@ -446,6 +451,10 @@ def build_parser() -> argparse.ArgumentParser:
     provider_ops.add_argument("--limit", type=int, default=100)
     provider_ops.add_argument("--state", choices=("RUNNING", "SUCCEEDED", "FAILED"))
     provider_ops.add_argument("--scope", help="Filter operation history to a project scope")
+    provider_reconcile = sub.add_parser("provider-reconcile", help="Reconcile a RUNNING operation against provider-observed state")
+    provider_reconcile.add_argument("provider_id")
+    provider_reconcile.add_argument("operation_id")
+    provider_reconcile.add_argument("--scope", required=True)
     slo = sub.add_parser("slo-evaluate", help="Evaluate request-based SLO evidence over a time window")
     slo.add_argument("subject")
     slo.add_argument("target", type=float)
@@ -562,6 +571,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.provider_operation(args.provider_id, operation)
         elif args.command == "provider-operations":
             status, result = client.provider_operations(args.limit, args.state, args.scope)
+        elif args.command == "provider-reconcile":
+            status, result = client.reconcile_provider_operation(args.provider_id, args.operation_id, args.scope)
         elif args.command == "slo-evaluate":
             status, result = client.evaluate_slo(args.subject, args.target, args.window_seconds)
         elif args.command == "evidence-add":

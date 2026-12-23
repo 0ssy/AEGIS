@@ -428,6 +428,8 @@ class AegisHTTPAPI:
                         scope = unquote(parts[2])
                     elif scope is None and len(parts) >= 4 and parts[0:3] == ["v1", "ingress", "routes"]:
                         scope = unquote(parts[3])
+                    elif scope is None and method == "POST" and path.startswith("/v1/providers/") and path.endswith("/reconcile"):
+                        scope = query.get("scope", [None])[0]
                     elif scope is None and method in {"POST", "PUT"} and (
                         path in {"/v1/deployments", "/v1/intelligence/evidence",
                                  "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
@@ -657,6 +659,22 @@ class AegisHTTPAPI:
                             ),
                             "chain_valid": api.authorization_store.verify_audit_chain(),
                         })
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/reconcile") and method == "POST":
+                        if api.provider_operation_store is None:
+                            raise APIError(503, "provider lifecycle store is not configured")
+                        parts = [unquote(part) for part in path.split("/") if part]
+                        if len(parts) != 5 or parts[0:2] != ["v1", "providers"] or parts[3] != "operations":
+                            raise APIError(400, "provider operation reconciliation path is invalid")
+                        query = parse_qs(urlsplit(self.path).query)
+                        scope = query.get("scope", [None])[0]
+                        if not isinstance(scope, str) or not scope.strip():
+                            raise APIError(400, "scope is required for provider operation reconciliation")
+                        try:
+                            result = api.provider_operation_store.reconcile(provider_id=parts[2], operation_id=parts[4], scope=scope)
+                        except ProviderLifecycleError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        self._send(200, {"operation": result})
                         return
                     if path == "/v1/providers/operations" and method == "GET":
                         if api.provider_operation_store is None:

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json,sqlite3,time
 from urllib.parse import urlsplit
 from typing import Protocol,runtime_checkable
+from .storage import VolumeNotFoundError
 
 class ProviderError(RuntimeError): pass
 
@@ -166,6 +167,25 @@ class LocalNodeProvider:
   method=getattr(self.runtime.volume_provider,"restore_backup",None)
   if not callable(method): raise ProviderError("local backup restore is unavailable")
   return method(backup_id,volume_id)
+ def verify_operation(self,operation):
+  request=operation.get("request",{})
+  kind=operation.get("operation")
+  if kind not in {"provision_volume","delete_volume"}:
+   return {"state":"UNKNOWN"}
+  try:
+   volume=self.runtime.volume_provider.get_volume(request["scope"],request["resource_id"])
+   exists=True
+  except VolumeNotFoundError:
+   volume=None; exists=False
+  if kind=="provision_volume":
+   if exists and volume.capacity_bytes==request["capacity_bytes"]:
+    return {"state":"SUCCEEDED","result":{"volume_id":volume.volume_id,"capacity_bytes":volume.capacity_bytes,"verified":True}}
+   if not exists:
+    return {"state":"FAILED","result":{"verified_absent":True}}
+   return {"state":"UNKNOWN"}
+  if not exists:
+   return {"state":"SUCCEEDED","result":{"volume_id":request["resource_id"],"verified_absent":True}}
+  return {"state":"FAILED","result":{"volume_id":request["resource_id"],"still_present":True}}
 
 
 def run_provider_conformance(provider):

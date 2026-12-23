@@ -223,7 +223,7 @@ class ProviderOperationStore:
         return {
             "operation_id": row["operation_id"], "idempotency_key": row["idempotency_key"],
             "provider_id": row["provider_id"], "operation": row["operation"],
-            "state": row["state"],
+            "state": row["state"], "request": json.loads(row["request_json"]),
             "result": json.loads(row["result_json"]) if row["result_json"] else None,
             "error": row["error"],
         }
@@ -235,6 +235,55 @@ class ProviderOperationStore:
         if row is None:
             raise ProviderLifecycleError("provider operation not found")
         return self._operation(row)
+
+    def reconcile(self, *, provider_id: str, operation_id: str, scope: str) -> dict:
+        provider_id = self._validate_text(provider_id, "provider_id")
+        operation_id = self._validate_text(operation_id, "operation_id")
+        scope = self._validate_text(scope, "scope")
+        adapter = self.adapters.get(provider_id)
+        verifier = getattr(adapter, "verify_operation", None)
+        if not callable(verifier):
+            raise ProviderLifecycleError("provider does not support safe operation reconciliation")
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM provider_operations WHERE operation_id=? AND provider_id=?",
+                             (operation_id, provider_id)).fetchone()
+        if row is None:
+            raise ProviderLifecycleError("provider operation not found")
+        operation = self._operation(row)
+        if operation["request"]["scope"] != scope:
+            raise ProviderLifecycleError("provider operation does not belong to the requested scope")
+        if operation["state"] != "RUNNING":
+            return operation
+        try:
+            observed = verifier(operation)
+        except Exception as exc:
+            raise ProviderLifecycleError("provider reconciliation check failed") from exc
+        if not isinstance(observed, dict) or observed.get("state") not in {"SUCCEEDED", "FAILED", "UNKNOWN"}:
+            raise ProviderLifecycleError("provider returned an invalid reconciliation result")
+        state = observed["state"]
+        if state == "UNKNOWN":
+            return operation
+        result_json = json.dumps(self._serialize(observed.get("result")), sort_keys=True, separators=(",", ":"))
+        with self._lock, self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT state FROM provider_operations WHERE operation_id=?", (operation_id,)).fetchone()
+            if current is None or current["state"] != "RUNNING":
+                db.execute("ROLLBACK")
+                raise ProviderLifecycleError("provider operation changed during reconciliation")
+            db.execute("UPDATE provider_operations SET state=?,result_json=?,error=?,updated_at=? WHERE operation_id=?",
+                       (state, result_json, None if state == "SUCCEEDED" else "provider confirmed operation failure", time.time(), operation_id))
+            kind = operation["operation"]
+            resource_id = operation["request"].get("resource_id")
+            if kind == "provision_volume" and resource_id:
+                resource_state = "ACTIVE" if state == "SUCCEEDED" else "FAILED"
+                db.execute("UPDATE provider_resources SET state=?,updated_at=? WHERE provider_id=? AND scope=? AND resource_id=?",
+                           (resource_state, time.time(), provider_id, scope, resource_id))
+            elif kind == "delete_volume" and resource_id:
+                resource_state = "DELETED" if state == "SUCCEEDED" else "ACTIVE"
+                db.execute("UPDATE provider_resources SET state=?,updated_at=? WHERE provider_id=? AND scope=? AND resource_id=?",
+                           (resource_state, time.time(), provider_id, scope, resource_id))
+            db.execute("COMMIT")
+        return self.get_by_idempotency_key(operation["idempotency_key"])
 
     def list_operations(self, *, limit: int = 100, state: str | None = None, scope: str | None = None) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1000:
