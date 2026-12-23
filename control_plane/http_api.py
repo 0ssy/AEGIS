@@ -12,6 +12,7 @@ from enum import Enum
 import hmac
 import ipaddress
 import json
+from pathlib import Path
 import secrets
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -165,6 +166,17 @@ class AegisHTTPAPI:
                 self.end_headers()
                 self.wfile.write(encoded)
 
+            def _send_html(self, content: bytes) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                self.end_headers()
+                self.wfile.write(content)
+
             def _authorized(self) -> bool:
                 header = self.headers.get("Authorization", "")
                 prefix = "Bearer "
@@ -197,8 +209,24 @@ class AegisHTTPAPI:
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
                     return
+                if method == "GET" and path in {"/dashboard", "/dashboard/"}:
+                    dashboard = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
+                    try:
+                        content = dashboard.read_bytes()
+                    except OSError:
+                        self._send(404, {"error": "developer dashboard is not installed"})
+                        return
+                    self._send_html(content)
+                    return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
+                    return
+                if method == "GET" and path == "/openapi.json":
+                    contract = Path(__file__).resolve().parent.parent / "api" / "openapi.json"
+                    try:
+                        self._send(200, json.loads(contract.read_text(encoding="utf-8")))
+                    except (OSError, json.JSONDecodeError):
+                        self._send(404, {"error": "OpenAPI contract is not installed"})
                     return
                 if method == "GET" and path == "/v1/volume-replications":
                     if api.volume_replication_store is None:
