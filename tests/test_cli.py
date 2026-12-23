@@ -127,6 +127,7 @@ class TestAegisCLIClient(unittest.TestCase):
             ["provider-register", "provider.json"],
             ["evidence-add", "node/n1", "health", "health.json"],
             ["assess", "node/n1"],
+            ["assessment-history", "node/n1", "--limit", "20"],
         ):
             with self.subTest(argv=argv):
                 self.assertEqual(build_parser().parse_args(argv).command, argv[0])
