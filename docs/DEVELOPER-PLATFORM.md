@@ -292,3 +292,14 @@ The CLI exposes the same initial workflows: `role-list`, `role-bind`,
 `evidence-add`, and `assess`. Role-management commands are restricted by
 the API to principals holding `iam.manage`. The bootstrap local token is
 admin-scoped and must be treated as a privileged credential.
+
+
+### Local provider adapter
+
+The local runtime registers an `aegis-local` provider descriptor for its own
+node and exposes an in-process adapter over the already-configured deployment
+service and local volume provider. The adapter can submit deployment requests,
+provision volumes, create snapshots/backups, and restore backups through those
+existing services. Its conformance health check reports healthy only after the
+runtime has started. This is local-node integration, not a remote cloud
+provider, external provisioning API, or multi-region hosting service.
