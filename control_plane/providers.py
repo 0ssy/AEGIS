@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import json,sqlite3,time
+from urllib.parse import urlsplit
 from typing import Protocol,runtime_checkable
 
 class ProviderError(RuntimeError): pass
@@ -43,7 +44,9 @@ class ProviderCatalog:
  def _validate(d):
   if not isinstance(d,ProviderDescriptor): raise ValueError("descriptor must be ProviderDescriptor")
   if not all(isinstance(v,str) and v.strip() for v in (d.provider_id,d.display_name,d.provider_type,d.endpoint)): raise ValueError("provider identity and endpoint fields are required")
-  if d.endpoint.startswith(("file://","javascript:")): raise ValueError("unsafe provider endpoint scheme")
+  parsed=urlsplit(d.endpoint)
+  if parsed.scheme not in {"http","https"} or not parsed.hostname:
+   raise ValueError("provider endpoint must be an absolute HTTP(S) URL")
  @staticmethod
  def _encode(d):
   c=d.capabilities
@@ -77,8 +80,11 @@ class ProviderCatalog:
   return result
 
 def run_provider_conformance(provider):
- if not isinstance(provider,InfrastructureProvider): raise ProviderError("provider does not implement the AEGIS provider contract")
- descriptor=provider.descriptor; ProviderCatalog._validate(descriptor); health=provider.healthcheck()
+ descriptor=getattr(provider,"descriptor",None)
+ healthcheck=getattr(provider,"healthcheck",None)
+ if not isinstance(descriptor,ProviderDescriptor) or not callable(healthcheck):
+  raise ProviderError("provider does not implement the AEGIS provider contract")
+ ProviderCatalog._validate(descriptor); health=healthcheck()
  if not isinstance(health,dict) or not isinstance(health.get("healthy"),bool): raise ProviderError("healthcheck must return a boolean healthy field")
  details={k:v for k,v in health.items() if k.lower() not in {"credentials","secret","token","password","private_key"}}
  return {"provider_id":descriptor.provider_id,"provider_type":descriptor.provider_type,"healthy":health["healthy"],"details":details,"provisioning_performed":False}
