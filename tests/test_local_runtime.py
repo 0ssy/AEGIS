@@ -123,6 +123,11 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         self.assertEqual(self.runtime.address[0],"127.0.0.1")
         lease=self.runtime.reconciliation_service.current_lease()
         self.assertEqual(lease[0],self.runtime.controller_id)
+        self.assertTrue(self.runtime.provider_conformance["healthy"])
+        self.assertEqual(
+            self.runtime.provider_catalog.get("local-node-local").provider_type,
+            "aegis-local",
+        )
         request=Request("http://%s:%s/healthz"%self.runtime.address)
         with urlopen(request,timeout=3) as response:
             self.assertEqual(response.status,200)
