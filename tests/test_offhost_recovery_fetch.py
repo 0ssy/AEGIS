@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from control_plane.pki_backup_service import PKIBackupError, SFTPBackupDestination
+from tests.windows_permissions import assert_private_path
 
 
 class TestOffhostRecoveryFetch(unittest.TestCase):
@@ -51,7 +52,7 @@ class TestOffhostRecoveryFetch(unittest.TestCase):
         self.assertEqual(path.read_bytes(), self.payload)
         self.assertEqual(digest, self.digest)
         self.assertIn("aegis-recovery-set-20261222", remote)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        assert_private_path(self, path)
         self.assertEqual(len(calls), 3)
         self.assertTrue(any("-oStrictHostKeyChecking=yes" in c[0] for c in calls))
 
