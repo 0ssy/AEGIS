@@ -123,6 +123,7 @@ class TestAegisCLIClient(unittest.TestCase):
             ["role-revoke", "alice", "viewer", "*"],
             ["audit", "--limit", "50"],
             ["provider-list"],
+            ["provider-health", "local-node-local"],
             ["provider-register", "provider.json"],
             ["evidence-add", "node/n1", "health", "health.json"],
             ["assess", "node/n1"],
