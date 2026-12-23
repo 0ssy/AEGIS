@@ -135,6 +135,9 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
 
     def test_two_local_runtimes_cannot_share_one_controller_identity(self):
         self.runtime.start()
+        registered_endpoint = self.runtime.provider_catalog.get(
+            "local-node-local"
+        ).endpoint
         second=LocalControlPlaneRuntime(
             data_dir=str(self.root/"state"),
             node_id="node-local",
@@ -146,8 +149,16 @@ class TestLocalControlPlaneRuntime(unittest.TestCase):
         )
         try:
             self.assertNotEqual(self.runtime.controller_id,second.controller_id)
+            self.assertEqual(
+                self.runtime.provider_catalog.get("local-node-local").endpoint,
+                registered_endpoint,
+            )
             with self.assertRaises(Exception):
                 second.start()
+            self.assertEqual(
+                self.runtime.provider_catalog.get("local-node-local").endpoint,
+                registered_endpoint,
+            )
         finally:
             second.close()
         self.assertEqual(
