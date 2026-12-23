@@ -11,7 +11,7 @@ def _windows_account() -> str:
     domain = os.environ.get("USERDOMAIN")
     if not username:
         raise OSError("could not determine the current Windows account")
-    return f"{domain}\\\\{username}" if domain else username
+    return f"{domain}\\{username}" if domain else username
 
 
 def _run_icacls(command: list[str]) -> None:
@@ -36,7 +36,7 @@ def secure_private_path(path: str | Path, *, directory: bool = False) -> Path:
         os.chmod(target, 0o700 if directory else 0o600)
         return target
 
-    icacls = Path(os.environ.get("WINDIR", r"C:\\Windows")) / "System32" / "icacls.exe"
+    icacls = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icacls.exe"
     account = _windows_account()
     _run_icacls([str(icacls), str(target), "/reset"])
     _run_icacls([str(icacls), str(target), "/inheritance:r"])
