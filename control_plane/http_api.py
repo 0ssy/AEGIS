@@ -538,19 +538,23 @@ class AegisHTTPAPI:
                                     build_record = getattr(result, "build", None)
                                     deployment_status = getattr(getattr(result, "status", None), "value", "UNKNOWN")
                                     artifact_id = getattr(build_record, "artifact_id", None)
+                                    registry_warning = None
                                     if artifact_id and api.artifact_registry is not None:
                                         exporter = getattr(api.deployment_service, "artifact_exporter", None)
                                         if callable(exporter):
-                                            api.artifact_registry.publish(
-                                                artifact_id, exporter,
-                                                metadata={
-                                                    "project_id": project_id,
-                                                    "environment_id": environment_id,
-                                                    "service_id": service_id,
-                                                    "service_revision": service.revision,
-                                                    "build_id": build_id,
-                                                },
-                                            )
+                                            try:
+                                                api.artifact_registry.publish(
+                                                    artifact_id, exporter,
+                                                    metadata={
+                                                        "project_id": project_id,
+                                                        "environment_id": environment_id,
+                                                        "service_id": service_id,
+                                                        "service_revision": service.revision,
+                                                        "build_id": build_id,
+                                                    },
+                                                )
+                                            except Exception as registry_exc:
+                                                registry_warning = "artifact registry publication failed: " + str(registry_exc)[:500]
                                     manifest, manifest_digest = _build_provenance(
                                         project_id=project_id, environment_id=environment_id,
                                         service_id=service_id, service_revision=service.revision,
@@ -563,7 +567,7 @@ class AegisHTTPAPI:
                                         build_id=build_id, status=deployment_status,
                                         generation=definition["generation"],
                                         target_node_id=getattr(result, "target_node_id", definition["node_id"]),
-                                        artifact_id=artifact_id, reason=getattr(result, "reason", None),
+                                        artifact_id=artifact_id, reason=registry_warning or getattr(result, "reason", None),
                                         source_revision=source.get("revision") if source else None,
                                         manifest=manifest, manifest_sha256=manifest_digest,
                                     )
