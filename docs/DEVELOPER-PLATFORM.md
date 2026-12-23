@@ -267,7 +267,11 @@ multi-tenant identity.
 
 New authenticated endpoints:
 - `GET|POST /v1/iam/roles`: list and grant scoped roles; `POST /v1/iam/roles/revoke`
-  revokes a binding. These operations require `iam.manage`.
+  revokes a binding.
+- `GET|POST /v1/iam/tokens`: list token metadata and issue a one-time API token;
+  `POST /v1/iam/tokens/revoke` revokes it. Token values are never stored in
+  plaintext and are returned only at issuance. These operations require
+  `iam.manage`.
 - `GET /v1/audit?limit=100`: audit events and hash-chain verification status.
 - `GET|POST /v1/providers`: list and register provider descriptors.
 - `POST /v1/intelligence/evidence`: append a typed evidence record.
@@ -290,7 +294,7 @@ remain release gates in `docs/WORKSTREAMS-F-G-H.md`.
 
 
 The CLI exposes the same initial workflows: `role-list`, `role-bind`,
-`role-revoke`, `audit`, `provider-list`, `provider-health`,
+`role-revoke`, `token-issue`, `token-list`, `token-revoke`, `audit`, `provider-list`, `provider-health`,
 `provider-register`, `evidence-add`, `assess`, and `assessment-history`. Role-management commands are restricted by
 the API to principals holding `iam.manage`. The bootstrap local token is
 admin-scoped and must be treated as a privileged credential.
@@ -311,3 +315,11 @@ The authenticated `GET /v1/providers/{provider_id}/health` endpoint and
 `aegis provider-health {provider_id}` CLI command run a non-destructive
 conformance check against adapters explicitly registered in the current
 runtime. Catalogue-only descriptors cannot trigger arbitrary remote calls.
+
+
+API credentials are stored as SHA-256 token digests, support optional bounded
+expiry (60 seconds to one year), and can be revoked. The existing local
+bootstrap bearer is registered as a credential for `local-api`. Issued
+principal tokens authenticate as their assigned principal, after which RBAC
+is evaluated for each request. This is an API-token identity layer, not a
+replacement for OIDC, MFA, browser SSO, or hardware-backed service identity.
