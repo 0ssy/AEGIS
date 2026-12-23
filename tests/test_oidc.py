@@ -32,7 +32,7 @@ class OIDCVerifierTests(unittest.TestCase):
         self.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.jwks = {"keys": [jwk_for(self.private_key)]}
         self.verifier = OIDCVerifier(
-            issuer="https://identity.example.test/",
+            issuer="https://identity.example.test",
             audience="aegis-api",
             jwks_uri="https://identity.example.test/.well-known/jwks.json",
             jwks_loader=lambda _uri: self.jwks,
@@ -94,6 +94,18 @@ class OIDCVerifierTests(unittest.TestCase):
             with self.subTest(claims=claims):
                 with self.assertRaises(OIDCError):
                     self.verifier.verify(self.token(claims))
+
+    def test_rejects_non_finite_numeric_claims(self):
+        for claim in ("exp", "iat", "nbf"):
+            with self.subTest(claim=claim):
+                with self.assertRaises(OIDCError):
+                    self.verifier.verify(self.token({claim: float("nan")}))
+
+    def test_rejects_duplicate_jwks_key_ids(self):
+        duplicate = jwk_for(self.private_key)
+        self.jwks = {"keys": [duplicate, dict(duplicate)]}
+        with self.assertRaises(OIDCError):
+            self.verifier.verify(self.token())
 
     def test_rejects_missing_exp_or_iat(self):
         now = int(time.time())
