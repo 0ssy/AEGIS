@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
+import ipaddress
 from urllib.request import Request, urlopen
 
 
@@ -18,10 +19,16 @@ class AegisClient:
     def __init__(self, base_url: str = "http://127.0.0.1:8765", *, token: str, timeout: float = 10.0):
         if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
             raise ValueError("base_url must be an absolute HTTP(S) URL")
-        if base_url.startswith("http://") and not any(
-            host in base_url for host in ("127.0.0.1", "localhost", "[::1]")
-        ):
-            raise ValueError("unencrypted HTTP is permitted only for loopback")
+        parsed = urlsplit(base_url)
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("base_url must not contain credentials, query, or fragment")
+        if parsed.scheme == "http":
+            try:
+                loopback = ipaddress.ip_address(parsed.hostname).is_loopback
+            except ValueError:
+                loopback = parsed.hostname == "localhost"
+            if not loopback:
+                raise ValueError("unencrypted HTTP is permitted only for loopback")
         if not isinstance(token, str) or len(token) < 32:
             raise ValueError("token must contain at least 32 characters")
         if not isinstance(timeout, (int, float)) or timeout <= 0:
