@@ -851,6 +851,35 @@
           }
         }
       }
+    },
+    "/v1/providers/{provider_id}/health": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Run a non-destructive conformance check for an in-process provider adapter",
+        "responses": {
+          "200": {
+            "description": "Provider healthy and conformant"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "404": {
+            "description": "Adapter not available in this runtime"
+          },
+          "503": {
+            "description": "Provider unhealthy or catalog unavailable"
+          }
+        }
+      }
     }
   }
 }
