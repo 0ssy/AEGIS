@@ -58,11 +58,17 @@ operational acceptance, and documentation evidence all pass.
   CPU-load and free-capacity thresholds.
 - Authenticated HTTP endpoints accept typed evidence and return assessments;
   CLI commands expose evidence ingestion and assessment retrieval.
+- Evidence-backed service dependency DAG with subject isolation,
+  integrity-checked dependency evidence, cycle rejection, deterministic graph
+  reads and transitive potential-impact tracing. Authenticated graph/impact
+  endpoints return `POTENTIAL_DEPENDENCY_IMPACT` with `ADVISORY_ONLY`
+  authority; they do not claim causation or execute remediation.
 
 ### Remaining acceptance work
 - Ingest real telemetry, heartbeats, desired/actual state, deployment events,
   storage/network health, and provider usage through versioned adapters.
-- Dependency graph and causal correlation across infrastructure resources.
+- Causal correlation across infrastructure resources, including telemetry
+  from real remote nodes and external providers.
 - Capacity forecasting, deployment-risk scoring, SLO/error-budget evaluation,
   anomaly feedback and model evaluation.
 - Policy-authorized remediation plans, independent approval, bounded execution,
@@ -135,3 +141,8 @@ until every listed release gate is evidenced and reviewed.
   subject without storing the raw subject as the principal ID. MFA claim
   enforcement is configurable. Browser SSO/authorization-code flow, provider
   provisioning, federation and live IdP acceptance remain open gates.
+
+- 2026-12-23: Added evidence-backed service dependency DAGs, cycle rejection,
+  evidence-integrity checks, authenticated graph/impact endpoints, OpenAPI
+  documentation and tests for transitive impact tracing. Impact results remain
+  advisory and are not proof of root cause.
