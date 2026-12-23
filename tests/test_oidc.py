@@ -78,6 +78,8 @@ class OIDCVerifierTests(unittest.TestCase):
         for claims in (
             {"iss": "https://attacker.example"},
             {"aud": "other-api"},
+            {"aud": ["aegis-api", 123]},
+            {"aud": []},
             {"sub": ""},
         ):
             with self.subTest(claims=claims):
