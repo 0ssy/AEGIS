@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import signal
+import tempfile
 import threading
 
 from .local_runtime import LocalControlPlaneRuntime
@@ -31,8 +32,9 @@ def _environment_config():
         port = int(os.environ.get("AEGIS_API_PORT", "8765"))
     except ValueError as exc:
         raise ValueError("AEGIS_API_PORT must be an integer") from exc
+    default_data_root = os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or tempfile.gettempdir()
     data_dir = Path(os.environ.get(
-        "AEGIS_DATA_DIR", str(Path.home() / ".local" / "share" / "aegis")
+        "AEGIS_DATA_DIR", str(Path(default_data_root) / "aegis")
     )).expanduser().resolve()
     oidc_values = {
         "issuer": os.environ.get("AEGIS_OIDC_ISSUER", "").strip(),
