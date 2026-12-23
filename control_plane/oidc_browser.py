@@ -28,7 +28,7 @@ class OIDCAuthorizationError(RuntimeError):
 class SQLiteOIDCBrowserStore:
     """Shared atomic OIDC transaction and opaque browser-session store."""
     def __init__(self, database: str, *, clock=time.time):
-        if not database or not callable(clock):
+        if not database or database == ":memory:" or not callable(clock):
             raise ValueError("database path and clock are required")
         self.database, self.clock = str(database), clock
         self._lock = threading.RLock()

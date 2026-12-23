@@ -203,8 +203,12 @@ class AegisHTTPAPI:
         if oidc_browser_flow is not None:
             if oidc_browser_store is None or not callable(getattr(oidc_browser_flow, "begin", None)) or not callable(getattr(oidc_browser_flow, "complete", None)):
                 raise ValueError("browser OIDC requires a flow and shared browser store")
-            if not isinstance(oidc_public_origin, str) or not oidc_public_origin.startswith("https://"):
-                raise ValueError("browser OIDC requires an HTTPS public origin")
+            flow_store = getattr(oidc_browser_flow, "transaction_store", None)
+            if flow_store is None or getattr(flow_store, "database", None) != getattr(oidc_browser_store, "database", None):
+                raise ValueError("OIDC flow and browser sessions must use the same shared SQLite store")
+            parsed_origin = urlsplit(oidc_public_origin) if isinstance(oidc_public_origin, str) else None
+            if parsed_origin is None or parsed_origin.scheme != "https" or not parsed_origin.hostname or parsed_origin.username or parsed_origin.password or parsed_origin.path not in {"", "/"} or parsed_origin.query or parsed_origin.fragment:
+                raise ValueError("browser OIDC requires an HTTPS origin without path, credentials, query, or fragment")
         self.oidc_browser_flow = oidc_browser_flow
         self.oidc_browser_store = oidc_browser_store
         self.oidc_public_origin = oidc_public_origin.rstrip("/") if oidc_public_origin else None
@@ -360,7 +364,10 @@ class AegisHTTPAPI:
                         now = time.time()
                         if not isinstance(expiry, (int, float)) or expiry <= now:
                             raise OIDCAuthorizationError("verified identity token has no valid expiry")
-                        session = api.oidc_browser_store.create_session(identity["principal_id"], ttl_seconds=max(60, min(28800, int(expiry - now))))
+                        ttl = int(expiry - now)
+                        if ttl < 60:
+                            raise OIDCAuthorizationError("identity token expires too soon for a browser session")
+                        session = api.oidc_browser_store.create_session(identity["principal_id"], ttl_seconds=min(28800, ttl))
                     except (OIDCAuthorizationError, KeyError, TypeError, ValueError):
                         self._send(401, {"error": "OIDC authentication failed"})
                         return
@@ -396,6 +403,9 @@ class AegisHTTPAPI:
                         self._send(403, {"error": "CSRF validation failed"})
                         return
                 if path == "/auth/oidc/logout" and method == "POST":
+                    if getattr(self, "_auth_method", None) != "session":
+                        self._send(401, {"error": "browser session required"})
+                        return
                     api.oidc_browser_store.revoke_session(self._session_token)
                     self._redirect(api.oidc_public_origin + "/login", (
                         "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
