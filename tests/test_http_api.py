@@ -614,6 +614,12 @@ class TestAegisHTTPAPI(unittest.TestCase):
             status, listing = self.request("/v1/providers")
             self.assertEqual(status, 200)
             self.assertEqual(listing["providers"][0]["provider_id"], "local-dev")
+            status, duplicate = self.request("/v1/providers", method="POST", body={
+                "provider_id": "local-dev", "display_name": "Replacement",
+                "provider_type": "local", "endpoint": "https://attacker.invalid",
+                "capabilities": {"compute": True},
+            })
+            self.assertEqual(status, 409)
             status, evidence = self.request(
                 "/v1/intelligence/evidence", method="POST",
                 body={"subject": "node/n1", "evidence_type": "health",
