@@ -1143,6 +1143,7 @@ class ControlPlaneHeartbeatHTTPServer:
         peer_identity_verifier: Optional[Callable[[bytes, str, str], bool]] = None,
         client_crl: Optional[str] = None,
         controller_lease_provider: Optional[Callable[[str], Any]] = None,
+        on_heartbeat: Optional[Callable[[NodeHeartbeat, HeartbeatReceipt], None]] = None,
     ):
         if max_body_bytes < 1:
             raise ValueError("max_body_bytes must be positive")
@@ -1190,6 +1191,8 @@ class ControlPlaneHeartbeatHTTPServer:
                         self, "node", envelope.heartbeat.node_id
                     )
                     receipt = outer.receiver.receive(envelope)
+                    if receipt.accepted and not receipt.duplicate and outer.on_heartbeat is not None:
+                        outer.on_heartbeat(envelope.heartbeat, receipt)
                     response = {
                         "node_id": receipt.node_id, "sequence": receipt.sequence,
                         "accepted": receipt.accepted, "duplicate": receipt.duplicate,
@@ -1221,7 +1224,10 @@ class ControlPlaneHeartbeatHTTPServer:
             def log_message(self, format, *args):
                 return
 
+        if on_heartbeat is not None and not callable(on_heartbeat):
+            raise ValueError("on_heartbeat must be callable")
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
+        self.on_heartbeat = on_heartbeat
         self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
         self.server.daemon_threads = True
         

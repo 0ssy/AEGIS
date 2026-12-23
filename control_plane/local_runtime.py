@@ -561,6 +561,7 @@ class LocalControlPlaneRuntime:
             lease_provider = lambda _node_id: self.scheduler.current_controller_lease()
             gateway.controller_lease_provider = lease_provider
             gateway.heartbeat_server.controller_lease_provider = lease_provider
+            gateway.heartbeat_server.on_heartbeat = self._accept_remote_heartbeat
 
     def _inbox_for_node(self, node_id: str):
         if node_id == self.node_id:
@@ -584,13 +585,24 @@ class LocalControlPlaneRuntime:
     def _accept_local_heartbeat(self, heartbeat: NodeHeartbeat) -> None:
         if heartbeat.node_id != self.node_id:
             raise PermissionError("local heartbeat node identity mismatch")
+        self._record_node_heartbeat_evidence(heartbeat, source="authenticated-local-node-heartbeat")
+
+    def _accept_remote_heartbeat(self, heartbeat: NodeHeartbeat, receipt: Any = None) -> None:
+        if not isinstance(heartbeat.node_id, str) or not heartbeat.node_id.strip() or heartbeat.node_id == self.node_id:
+            raise PermissionError("remote heartbeat node identity is invalid")
+        if receipt is not None and (receipt.node_id != heartbeat.node_id or not receipt.accepted or receipt.duplicate):
+            raise PermissionError("remote heartbeat receipt does not authorize evidence ingestion")
+        self._record_node_heartbeat_evidence(heartbeat, source="authenticated-mtls-remote-node-heartbeat")
+
+    def _record_node_heartbeat_evidence(self, heartbeat: NodeHeartbeat, *, source: str) -> None:
+        node_id = heartbeat.node_id
         grouped = {state.scope: state.resources for state in heartbeat.actual_states}
         scopes = set(self.repository.list_scopes()) | set(grouped)
         for scope in sorted(scopes):
             resources = grouped.get(scope, ())
             self.repository.merge_actual_for_node(
                 scope,
-                self.node_id,
+                node_id,
                 resources,
                 observed_at=heartbeat.sent_at,
             )
@@ -600,7 +612,7 @@ class LocalControlPlaneRuntime:
             ]
             unhealthy = any(status not in {"running", "ready", "healthy"} for status in statuses)
             self.operational_evidence_store.record(
-                "node/" + self.node_id,
+                "node/" + node_id,
                 "health",
                 {
                     "status": "degraded" if unhealthy else "healthy",
@@ -608,7 +620,7 @@ class LocalControlPlaneRuntime:
                     "observed_at": heartbeat.sent_at,
                     "workload_count": len(resources),
                     "workload_statuses": statuses,
-                    "source": "authenticated-local-node-heartbeat",
+                    "source": source,
                 },
             )
             self.operational_evidence_store.record(
@@ -616,7 +628,7 @@ class LocalControlPlaneRuntime:
                 "deployment",
                 {
                     "status": "degraded" if unhealthy else "healthy",
-                    "node_id": self.node_id,
+                    "node_id": node_id,
                     "observed_at": heartbeat.sent_at,
                     "workload_count": len(resources),
                     "source": "authenticated-local-node-heartbeat",
