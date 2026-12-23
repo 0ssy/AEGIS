@@ -33,6 +33,7 @@ from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .state_store import SQLiteStateRepository
 from .secrets import SQLiteSecretStore
 from .developer_platform import DeveloperPlatformStore
+from .developer_sources import GitSourceProvider
 from .storage import LocalFilesystemVolumeProvider
 from .rollouts import RolloutCoordinator, RolloutStore
 from .volume_replication import (
@@ -138,6 +139,7 @@ class LocalControlPlaneRuntime:
         self.builder = builder or LocalOCIBuilder(
             allowed_roots=build_roots, executable=oci_executable
         )
+        self.developer_source_provider = GitSourceProvider(allowed_roots=build_roots)
         self.secret_tmp_dir = str(self.data_dir / "tmp")
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
@@ -288,6 +290,7 @@ class LocalControlPlaneRuntime:
             ingress_controller=None,
             volume_replication_store=self.volume_replication_store,
             developer_platform_store=self.developer_platform_store,
+            developer_source_provider=self.developer_source_provider,
             host="127.0.0.1",
             port=api_port,
         )
