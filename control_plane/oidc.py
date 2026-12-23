@@ -63,6 +63,16 @@ def _json_segment(value: str) -> dict[str, Any]:
     return decoded
 
 
+def oidc_principal_id(issuer: str, subject: str) -> str:
+    """Return the stable opaque AEGIS principal ID for an OIDC subject."""
+    if not isinstance(issuer, str) or not issuer:
+        raise ValueError("issuer must be a non-empty string")
+    if not isinstance(subject, str) or not subject.strip():
+        raise ValueError("subject must be a non-empty string")
+    digest = hashlib.sha256((issuer + "\0" + subject).encode("utf-8")).hexdigest()
+    return "oidc:" + digest
+
+
 class OIDCVerifier:
     """Verify signed RS256 OIDC access tokens against a pinned issuer/audience.
 
@@ -279,7 +289,7 @@ class OIDCVerifier:
             if "mfa" not in amr and "otp" not in amr and acr not in self.mfa_acr_values:
                 raise OIDCError("OIDC token does not satisfy the required MFA context")
 
-        principal_digest = hashlib.sha256(
-            (self.issuer + "\0" + subject).encode("utf-8")
-        ).hexdigest()
-        return {**claims, "principal_id": "oidc:" + principal_digest}
+        return {
+            **claims,
+            "principal_id": oidc_principal_id(self.issuer, subject),
+        }
