@@ -39,6 +39,26 @@ class AuthorizationTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 db.execute("DELETE FROM audit_events")
 
+    def test_hash_chain_verification_checks_events_beyond_10000(self):
+        # The previous verifier silently checked only the first 10,000 rows.
+        with self.store._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for index in range(10005):
+                self.store._append(
+                    db, "system", "test.event", f"resource/{index}", "SUCCESS",
+                    {"index": index},
+                )
+        self.assertTrue(self.store.verify_audit_chain())
+
+        # Simulate an offline database editor bypassing append-only triggers.
+        with self.store._connect() as db:
+            db.execute("DROP TRIGGER audit_no_update")
+            db.execute(
+                "UPDATE audit_events SET details_json=? WHERE sequence=10005",
+                ('{"index":-1}',),
+            )
+        self.assertFalse(self.store.verify_audit_chain())
+
     def test_restart(self):
         self.store.bind_role("root", "alice", "developer", "project/p1/*")
         reopened = AuthorizationStore(self.store.database)
