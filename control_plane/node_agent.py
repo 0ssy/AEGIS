@@ -674,16 +674,17 @@ class DockerCLIAdapter:
         try:
             if environment:
                 descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-", dir=self.secret_tmp_dir)
+                os.close(descriptor)
                 try:
                     secure_private_path(env_file)
-                    if hasattr(os, "fchmod"):
-                        os.fchmod(descriptor, 0o600)
-                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                    with open(env_file, "w", encoding="utf-8", newline="\\n") as handle:
                         for key, value in sorted(environment.items()):
-                            handle.write(f"{key}={value}\n")
+                            handle.write(f"{key}={value}\\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
                 except Exception:
                     try:
-                        os.close(descriptor)
+                        Path(env_file).unlink(missing_ok=True)
                     except OSError:
                         pass
                     raise
