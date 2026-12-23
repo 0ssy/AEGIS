@@ -7,7 +7,7 @@ from unittest.mock import patch
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from control_plane.oidc import OIDCError, OIDCVerifier
+from control_plane.oidc import OIDCError, OIDCVerifier, oidc_principal_id
 
 
 def b64url(value):
@@ -65,6 +65,10 @@ class OIDCVerifierTests(unittest.TestCase):
         self.assertTrue(identity["principal_id"].startswith("oidc:"))
         self.assertEqual(identity["sub"], "user-123")
         self.assertEqual(identity["principal_id"], self.verifier.verify(token)["principal_id"])
+        self.assertEqual(
+            identity["principal_id"],
+            oidc_principal_id("https://identity.example.test", "user-123"),
+        )
         self.assertNotIn("user-123", identity["principal_id"])
 
     def test_rejects_invalid_signature(self):
