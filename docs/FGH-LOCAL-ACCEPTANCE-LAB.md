@@ -210,3 +210,29 @@ python -m control_plane.cli provider-reconcile local-NODE_ID op-OPERATION_ID --s
 The local adapter currently verifies volume creation/deletion against the durable
 volume provider. Unsupported operation types remain UNKNOWN and require manual
 inspection; they are never guessed or replayed.
+
+
+## SLO telemetry acceptance
+
+Remote node heartbeats may include a signed `health.sli` object keyed by
+service ID, with exactly `good_events` and `total_events` integer counters.
+For example:
+
+```json
+{
+  "sli": {
+    "checkout": {"good_events": 9990, "total_events": 10000}
+  }
+}
+```
+
+The control plane stores these counters as project-scoped, integrity-checked
+SLI evidence with the reporting node and transport provenance. Evaluate the
+project or one service:
+
+```powershell
+python -m control_plane.cli slo-evaluate project/project-a 0.999 3600 --service-id checkout
+```
+
+A result of `NO_DATA` is not considered healthy. SLO results are advisory and
+do not trigger remediation.

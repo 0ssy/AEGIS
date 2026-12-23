@@ -1134,6 +1134,268 @@
           }
         ]
       }
+    },
+    "/v1/intelligence/slo/evaluate": {
+      "post": {
+        "summary": "Evaluate request-based SLO and error budget from integrity-checked SLI evidence",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "subject",
+                  "target",
+                  "window_seconds"
+                ],
+                "properties": {
+                  "subject": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "number",
+                    "exclusiveMinimum": 0,
+                    "exclusiveMaximum": 1
+                  },
+                  "window_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 2678400
+                  },
+                  "service_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Advisory SLO evaluation: MET, BREACHED or NO_DATA"
+          },
+          "400": {
+            "description": "Invalid SLO request or SLI evidence"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          }
+        }
+      }
+    },
+    "/v1/providers/operations": {
+      "get": {
+        "summary": "List durable provider lifecycle operations filtered by project scope and state",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "RUNNING",
+                "SUCCEEDED",
+                "FAILED"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider lifecycle operation history"
+          },
+          "400": {
+            "description": "Scope or filter is invalid"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}/operations": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Execute a durable idempotent provider lifecycle operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "operation",
+                  "idempotency_key",
+                  "scope"
+                ],
+                "properties": {
+                  "operation": {
+                    "type": "string",
+                    "enum": [
+                      "provision_volume",
+                      "delete_volume",
+                      "create_snapshot",
+                      "delete_snapshot",
+                      "create_backup",
+                      "delete_backup",
+                      "restore_backup"
+                    ]
+                  },
+                  "idempotency_key": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "type": "string"
+                  },
+                  "resource_id": {
+                    "type": "string"
+                  },
+                  "capacity_bytes": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "snapshot_id": {
+                    "type": "string"
+                  },
+                  "backup_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Provider lifecycle operation result"
+          },
+          "400": {
+            "description": "Invalid operation request"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Idempotency, quota, adapter or lifecycle conflict"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}/operations/{operation_id}/reconcile": {
+      "parameters": [
+        {
+          "name": "provider_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "operation_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "scope",
+          "in": "query",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Reconcile a RUNNING operation using provider-observed state; UNKNOWN is never guessed",
+        "responses": {
+          "200": {
+            "description": "Verified operation state"
+          },
+          "403": {
+            "description": "RBAC permission denied"
+          },
+          "409": {
+            "description": "Provider cannot verify or operation is outside the requested scope"
+          }
+        }
+      }
+    },
+    "/auth/oidc/start": {
+      "get": {
+        "summary": "Begin OIDC authorization-code flow with PKCE and browser-bound state",
+        "responses": {
+          "303": {
+            "description": "Redirect to configured identity provider"
+          },
+          "404": {
+            "description": "Browser OIDC is not configured"
+          }
+        }
+      }
+    },
+    "/auth/oidc/callback": {
+      "get": {
+        "summary": "Complete OIDC callback, verify ID token and issue opaque session cookies",
+        "responses": {
+          "303": {
+            "description": "Redirect to dashboard with Secure session cookies"
+          },
+          "400": {
+            "description": "Invalid callback"
+          },
+          "401": {
+            "description": "OIDC authentication failed"
+          }
+        }
+      }
+    },
+    "/auth/oidc/logout": {
+      "post": {
+        "summary": "Revoke the current browser session (requires CSRF header)",
+        "responses": {
+          "303": {
+            "description": "Redirect after session revocation"
+          },
+          "401": {
+            "description": "Browser session required"
+          },
+          "403": {
+            "description": "CSRF validation failed"
+          }
+        }
+      }
     }
   }
 }

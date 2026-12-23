@@ -55,7 +55,9 @@ operational acceptance, and documentation evidence all pass.
   issue commands, or bypass authorization.
 - The local runtime now records node health, project deployment and resource
   capacity evidence from authenticated local-node heartbeats, with explicit
-  CPU-load and free-capacity thresholds.
+  CPU-load and free-capacity thresholds. Authenticated remote mTLS heartbeats
+  feed the same evidence pipeline; validated per-service SLI counters are
+  ingested with node and transport provenance and can be evaluated separately.
 - The mTLS heartbeat listener emits a callback only after signature, credential,
   replay, freshness and peer-certificate validation, and only for a newly
   accepted heartbeat. The local runtime wires this callback into the same
@@ -216,3 +218,8 @@ until every listed release gate is evidenced and reviewed.
   availability and error-budget consumption, reports MET/BREACHED/NO_DATA, and
   remains ADVISORY_ONLY. Added authenticated API and CLI entry points plus
   regression tests for targets, windows, malformed counters and budget burn.
+
+- 2026-12-23: Extended authenticated mTLS heartbeat ingestion to validate and
+  persist per-service request SLI counters. SLO evaluation can now filter by
+  service ID, with API/CLI and OpenAPI contracts updated. Invalid service IDs,
+  counter shapes and counts are rejected before heartbeat acceptance.
