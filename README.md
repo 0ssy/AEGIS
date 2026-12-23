@@ -31,6 +31,7 @@ AEGIS is actively under development. The repository contains working foundations
 - An authenticated loopback HTTP API for health, scope/state/drift inspection, and local deployment submission, with bearer-token checks, bounded JSON bodies, secret redaction, and plaintext environment-variable rejection. It is not an Internet-facing gateway.
 - An optional encrypted project secret store with pinned secret versions, metadata-only API/CLI management, node-side resolution, and short-lived protected environment files. The Fernet key is supplied out-of-band; Docker daemon administrators can still inspect container environment metadata.
 - A Python CLI client for API health, scope listing, state inspection, and JSON deployment submission; unencrypted HTTP is restricted to loopback and tokens are read from the environment, not command-line arguments.
+- A durable developer-platform catalogue for projects, environments, and revisioned service definitions, exposed through the authenticated loopback API and CLI; service deployment delegates to the existing build/deployment/reconciliation pipeline, and plaintext environment values are rejected in definitions.
 - A standalone remote node runtime with a mutual-TLS command listener, persistent controller fencing/replay protection, durable local execution, signed outbound heartbeat and acknowledgement clients, bounded lifecycle, and a signed streaming OCI artifact receiver.
 - A full remote-node runtime integration test that verifies authenticated heartbeat lease renewal, signed artifact import, workload execution, and durable acknowledgement delivery over mTLS.
 - Authenticated controller-lease renewal and command-plane fencing: remote nodes stop accepting new commands when the lease expires, but already-running workloads continue operating during control-plane outages.
@@ -61,7 +62,7 @@ AEGIS is actively under development. The repository contains working foundations
 - Live multi-node acceptance of the managed ingress and project egress proxy, automatic DNS management/HA ingress, UDP/raw-socket egress policy, automated Swarm membership and manager recovery, and alternative overlay providers. Project bridges remain node-local; the Docker Swarm overlay adapter, project-local overlay DNS aliases, Caddy ingress, and HTTP(S) egress proxy are implemented.
 - Node-local persistent volumes with project-scoped IDs, generation-fenced single-writer attachment, Docker bind-mount integration, authenticated volume/snapshot/backup/restore APIs, a node-local storage administration CLI, integrity-checked portable backups, and restore onto a different node's provider. An optional XFS project-quota backend enforces hard block and inode limits on XFS mounts with prjquota/pquota. Remote signed mTLS backup replication now has a durable checkpoint coordinator, recovery-point age checks, retention handling, and a fencing-proof-gated failover state machine. Continuous block replication, application-consistent online snapshots, production source fencing/destination promotion, and live XFS/LUKS host acceptance remain open. Portable backups support optional AES-256-GCM encryption and journaled key rotation.
 - Organization/user identity, multi-tenant authorization, production secret management, and tamper-evident audit storage.
-- Complete developer dashboard, public API, SDKs, project/environment workflows, and packaged CLI distribution. A local authenticated API and Python CLI client now exist, but they are not yet a complete developer platform.
+- Complete developer dashboard, public API lifecycle/versioning, SDKs, Git source integration, remote build workers, artifact registry/provenance, deployment status streaming, and packaged CLI distribution. The local API/CLI and durable project/environment/service catalogue are implemented foundations, not yet a complete developer platform.
 - External provider catalogue, marketplace, and AEGIS-operated managed hosting.
 
 Track the infrastructure workstreams and their evidence in [docs/INFRASTRUCTURE-A-D.md](docs/INFRASTRUCTURE-A-D.md). These capabilities remain part of AEGIS v1's integrated scope. They must not be described as complete until implementation and acceptance tests demonstrate them.
@@ -168,6 +169,7 @@ The same compile and test checks run in GitHub Actions for pushes and pull reque
 - [Durable command outbox](docs/DURABLE-COMMAND-OUTBOX.md)
 - [Leader-elected reconciliation service](docs/RECONCILIATION-SERVICE.md)
 - [Remote node command transport](docs/REMOTE-NODE-TRANSPORT.md)
+- [Developer platform foundation](docs/DEVELOPER-PLATFORM.md)
 
 ## Non-negotiable engineering principles
 
