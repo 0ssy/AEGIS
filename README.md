@@ -8,6 +8,10 @@ AEGIS v1 is one integrated product. Distributed infrastructure, developer workfl
 
 The platform is designed to remain useful without a mandatory paid cloud provider or external AI API. Provider-specific capabilities must remain explicit; AEGIS does not claim every backend supports the same operations.
 
+## Run AEGIS locally
+
+The supported single-node local runtime can be started without a cloud account. Follow the [AEGIS local-first quickstart](docs/AEGIS-LOCAL-QUICKSTART.md) for prerequisites, PowerShell setup, startup, API verification and tests. Optional OIDC/browser SSO is documented in [OIDC setup](docs/OIDC-SETUP.md).
+
 ## Current status
 
 AEGIS is actively under development. The repository contains working foundations, not yet a complete production hosting platform.
