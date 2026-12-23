@@ -1,4 +1,6 @@
 import json
+import http.client
+from http.cookies import SimpleCookie
 from pathlib import Path
 import shutil
 import tempfile
@@ -17,6 +19,7 @@ from control_plane.contracts import Ownership, ResourceRef
 from control_plane.deployment import DeploymentResult, DeploymentStatus
 from control_plane.http_api import AegisHTTPAPI
 from control_plane.provider_lifecycle import ProviderOperationStore
+from control_plane.oidc_browser import SQLiteOIDCBrowserStore
 from control_plane.ingress import IngressController, IngressRouteStore
 from control_plane.rollouts import RolloutStore, RolloutPhase
 from control_plane.volume_replication import VolumeReplicationStore
@@ -107,6 +110,77 @@ class TestAegisHTTPAPI(unittest.TestCase):
                 return response.status,json.loads(response.read())
         except HTTPError as exc:
             return exc.code,json.loads(exc.read())
+
+    def test_oidc_browser_routes_issue_csrf_bound_revocable_session(self):
+        class FakeFlow:
+            def __init__(self, store):
+                self.transaction_store = store
+                self.redirect_uri = "https://aegis.example.test/auth/oidc/callback"
+                self.state_ttl_seconds = 300
+                self.state = "s" * 48
+            def begin(self):
+                return {"state": self.state, "authorization_url": "https://idp.example.test/authorize?state=" + self.state}
+            def complete(self, *, code, state, browser_state):
+                if code != "test-code" or state != self.state or browser_state != self.state:
+                    from control_plane.oidc_browser import OIDCAuthorizationError
+                    raise OIDCAuthorizationError("invalid test callback")
+                return {"principal_id":"oidc:principal-a","claims":{"exp":time.time()+3600}}
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteOIDCBrowserStore(str(Path(directory) / "browser.sqlite"))
+            flow = FakeFlow(store)
+            api = AegisHTTPAPI(
+                repository=self.repository, deployment_service=self.deployment,
+                bearer_token=TOKEN, port=0, oidc_browser_flow=flow,
+                oidc_browser_store=store, oidc_public_origin="https://aegis.example.test",
+            )
+            thread = threading.Thread(target=api.serve_forever, daemon=True)
+            thread.start()
+            connection = http.client.HTTPConnection(*api.address, timeout=3)
+            try:
+                connection.request("GET", "/auth/oidc/start")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Location").split("?",1)[0], "https://idp.example.test/authorize")
+                cookies = SimpleCookie()
+                for value in response.headers.get_all("Set-Cookie") or []:
+                    cookies.load(value)
+                state = cookies["aegis_oidc_state"].value
+                self.assertTrue(cookies["aegis_oidc_state"]["httponly"])
+                response.read()
+
+                connection.request("GET", "/auth/oidc/callback?code=test-code&state=" + state,
+                                   headers={"Cookie":"aegis_oidc_state=" + state})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Location"), "https://aegis.example.test/dashboard")
+                session_cookies = SimpleCookie()
+                for value in response.headers.get_all("Set-Cookie") or []:
+                    session_cookies.load(value)
+                session = session_cookies["aegis_session"].value
+                csrf = session_cookies["aegis_csrf"].value
+                self.assertTrue(session_cookies["aegis_session"]["httponly"])
+                self.assertTrue(session_cookies["aegis_session"]["secure"])
+                self.assertEqual(store.authenticate_session(session), "oidc:principal-a")
+                response.read()
+
+                cookie_header = "aegis_session=" + session + "; aegis_csrf=" + csrf
+                connection.request("POST", "/auth/oidc/logout", headers={"Cookie":cookie_header})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+
+                connection.request("POST", "/auth/oidc/logout",
+                                   headers={"Cookie":cookie_header,"X-AEGIS-CSRF":csrf})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 303)
+                response.read()
+                self.assertIsNone(store.authenticate_session(session))
+            finally:
+                connection.close()
+                api.shutdown()
+                api.server_close()
+                thread.join(timeout=2)
 
     def test_provider_lifecycle_api_executes_and_lists_scoped_operations(self):
         class Adapter:
