@@ -1,6 +1,7 @@
 """AEGIS modular-monolith control plane."""
 
 from .authorization import AuthorizationDecision, AuthorizationError, AuthorizationStore, AuditIntegrityError, ROLE_PERMISSIONS
+from .audit_anchor import AuditAnchorError, create_audit_anchor, verify_audit_anchor
 from .providers import InfrastructureProvider, LocalNodeProvider, ProviderCapabilities, ProviderCatalog, ProviderDescriptor, ProviderError, run_provider_conformance
 from intelligence.operations_intelligence import IntelligenceError, OperationalAssessment, OperationalEvidenceStore
 from .contracts import Command, Event, LifecycleStage, Ownership, Query, ResourceRef
@@ -109,6 +110,7 @@ from .durable_scheduler import (
 __all__ = [
     "IntelligenceError", "OperationalAssessment", "OperationalEvidenceStore",
     "AuthorizationDecision", "AuthorizationError", "AuthorizationStore", "AuditIntegrityError", "ROLE_PERMISSIONS",
+    "AuditAnchorError", "create_audit_anchor", "verify_audit_anchor",
     "InfrastructureProvider", "LocalNodeProvider", "ProviderCapabilities", "ProviderCatalog", "ProviderDescriptor", "ProviderError", "run_provider_conformance",
     "SecretMetadata", "SecretNotFoundError", "SecretStoreError",
     "SecretVersionConflictError", "SQLiteSecretStore",
