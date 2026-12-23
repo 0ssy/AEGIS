@@ -59,6 +59,7 @@ python -m unittest discover -s tests -p "test_authorization.py" -v
 python -m unittest discover -s tests -p "test_oidc.py" -v
 python -m unittest discover -s tests -p "test_provider_catalog.py" -v
 python -m unittest discover -s tests -p "test_operations_intelligence.py" -v
+python -m unittest discover -s tests -p "test_dependency_graph.py" -v
 python -m unittest discover -s tests -p "test_remediation_engine.py" -v
 python -m unittest discover -s tests -p "test_http_api.py" -v
 python -m unittest discover -s tests -p "test_local_runtime.py" -v
