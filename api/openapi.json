@@ -891,6 +891,103 @@
           }
         }
       }
+    },
+    "/v1/iam/tokens": {
+      "get": {
+        "summary": "List API token metadata without revealing token values",
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Token metadata"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      },
+      "post": {
+        "summary": "Issue a one-time API token for a principal",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "principal_id"
+                ],
+                "properties": {
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "expires_in_seconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 31536000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Issued token value is returned once"
+          },
+          "400": {
+            "description": "Invalid token request"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          }
+        }
+      }
+    },
+    "/v1/iam/tokens/revoke": {
+      "post": {
+        "summary": "Revoke an API token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token_id"
+                ],
+                "properties": {
+                  "token_id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token revoked"
+          },
+          "403": {
+            "description": "iam.manage permission denied"
+          },
+          "404": {
+            "description": "Token not found or already revoked"
+          }
+        }
+      }
     }
   }
 }
