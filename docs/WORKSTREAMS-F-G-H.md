@@ -14,6 +14,13 @@ operational acceptance, and documentation evidence all pass.
 - Append-only audit records protected by database update/delete triggers and
   a SHA-256 hash chain with a verification routine.
 - Every authorization allow and denial is recorded.
+- The HTTP API now enforces permission checks when an AuthorizationStore is
+  configured, returning 403 for denied actions.
+- Authenticated IAM API and CLI endpoints list, grant, and revoke scoped roles.
+- The local runtime provisions a durable IAM store and maps its single local
+  bearer token to a bootstrap organization-administrator principal.
+- Project resource paths are mapped to project scopes; cross-project denial
+  has an HTTP integration test.
 
 ### Remaining acceptance work
 - Bind authenticated human/service principals to API, CLI, dashboard, SDK,
@@ -33,6 +40,10 @@ operational acceptance, and documentation evidence all pass.
 - Findings and next steps trace back to stored evidence IDs.
 - Assessment authority is ADVISORY_ONLY: it cannot approve or execute remediation,
   issue commands, or bypass authorization.
+- The local runtime now records node health and project deployment evidence from
+  authenticated local-node heartbeats.
+- Authenticated HTTP endpoints accept typed evidence and return assessments;
+  CLI commands expose evidence ingestion and assessment retrieval.
 
 ### Remaining acceptance work
 - Ingest real telemetry, heartbeats, desired/actual state, deployment events,
@@ -52,6 +63,8 @@ operational acceptance, and documentation evidence all pass.
 - Provider adapter protocol and non-destructive health/conformance check.
 - Conformance output redacts common credential fields and records that no
   provisioning occurred.
+- Authenticated provider catalogue list/register endpoints and CLI workflows
+  are integrated into the control plane.
 
 ### Remaining acceptance work
 - Production local/self-managed adapters for compute, storage, networking,
