@@ -117,9 +117,10 @@ class SQLiteOIDCBrowserStore:
 class OIDCAuthorizationCodeFlow:
     """One-time OIDC authorization-code flow with S256 PKCE and nonce checks.
 
-    Pending transactions are process-local and expire quickly. Deployments
-    running multiple API workers must replace this in-memory store with a
-    shared, atomic state store before enabling browser login.
+    Pending transactions are process-local only when no transaction_store is
+    configured. Multi-worker deployments must use SQLiteOIDCBrowserStore (or
+    another shared atomic implementation) and the API's HTTPS browser-session
+    integration.
     """
 
     def __init__(

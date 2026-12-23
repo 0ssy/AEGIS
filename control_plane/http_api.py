@@ -710,7 +710,7 @@ class AegisHTTPAPI:
                             raise APIError(409, str(exc)) from exc
                         except (TypeError, ValueError) as exc:
                             raise APIError(400, str(exc)) from exc
-                        self._send(202, {"operation": result})
+                        self._send(200, {"operation": result})
                         return
                     if path.startswith("/v1/providers/") and path.endswith("/health") and method == "GET":
                         if api.provider_catalog is None:
