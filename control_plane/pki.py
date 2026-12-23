@@ -17,8 +17,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from cryptography.x509 import (
-    BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
-    UniformResourceIdentifier,
+    AuthorityKeyIdentifier, BasicConstraints, ExtendedKeyUsage, KeyUsage,
+    SubjectAlternativeName, SubjectKeyIdentifier, UniformResourceIdentifier,
 )
 
 from .nodes import NodeTrustState
@@ -169,6 +169,16 @@ class NodeCertificateAuthority:
                 ),
                 critical=True,
             )
+            # RFC 5280 identifiers are required by strict X.509 path
+            # validation (enabled by default in Python 3.13/OpenSSL 3.5).
+            .add_extension(
+                SubjectKeyIdentifier.from_public_key(self._key.public_key()),
+                critical=False,
+            )
+            .add_extension(
+                AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()),
+                critical=False,
+            )
             .sign(self._key, hashes.SHA384())
         )
         self.key_path.write_bytes(self._key.private_bytes(
@@ -256,6 +266,14 @@ class NodeCertificateAuthority:
                 critical=False,
             )
             .add_extension(BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(
+                AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()),
+                critical=False,
+            )
+            .add_extension(
+                SubjectKeyIdentifier.from_public_key(csr.public_key()),
+                critical=False,
+            )
             .add_extension(
                 ExtendedKeyUsage([
                     ExtendedKeyUsageOID.CLIENT_AUTH,
