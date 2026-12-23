@@ -127,7 +127,7 @@ Do not expose it directly to the public Internet.
 | GET | `.../services/{service}/deployments` | Query deployment history |
 | GET | `.../services/{service}/events` | Stream deployment events using SSE |
 | POST | `.../services/{service}/promote` | Promote definition to another environment |
-| GET | `/openapi.json` | OpenAPI 3.1 contract |
+| GET | `/v1/artifacts` | List local immutable OCI artifacts |\n| GET | `/v1/artifacts/{artifact_id}` | Checksum-verify artifact metadata |\n| GET | `/openapi.json` | OpenAPI 3.1 contract |
 
 SSE accepts `after_id` (non-negative deployment cursor) and `timeout`
 (1–60 seconds). Each event has `event: deployment`, a monotonically increasing
