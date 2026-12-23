@@ -1,0 +1,23 @@
+import tempfile,unittest
+from pathlib import Path
+from control_plane.providers import ProviderCapabilities,ProviderCatalog,ProviderDescriptor,ProviderError,run_provider_conformance
+class FakeProvider:
+ descriptor=ProviderDescriptor("local-test","Local Test","local","https://localhost",ProviderCapabilities(compute=True,persistent_storage=True,architectures=("amd64","arm64")))
+ def healthcheck(self): return {"healthy":True,"region":"local","token":"must-not-leak"}
+class ProviderTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(); self.catalog=ProviderCatalog(str(Path(self.tmp.name)/"providers.sqlite"))
+ def tearDown(self): self.tmp.cleanup()
+ def test_persist_and_filter(self):
+  self.catalog.register(FakeProvider.descriptor)
+  self.assertEqual("local-test",self.catalog.get("local-test").provider_id)
+  self.assertEqual(1,len(self.catalog.find_capable(compute=True,persistent_storage=True)))
+  self.assertEqual([],self.catalog.find_capable(managed_ingress=True))
+ def test_unsafe_endpoint(self):
+  with self.assertRaises(ValueError): self.catalog.register(ProviderDescriptor("x","X","external","file:///etc/passwd",ProviderCapabilities()))
+ def test_conformance_redacts(self):
+  result=run_provider_conformance(FakeProvider())
+  self.assertTrue(result["healthy"]); self.assertFalse(result["provisioning_performed"]); self.assertNotIn("token",result["details"])
+ def test_missing(self):
+  with self.assertRaises(ProviderError): self.catalog.get("missing")
+if __name__=="__main__": unittest.main()

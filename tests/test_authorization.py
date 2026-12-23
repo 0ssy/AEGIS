@@ -1,0 +1,30 @@
+import tempfile,unittest
+from pathlib import Path
+from control_plane.authorization import AuthorizationStore,AuthorizationError
+class AuthorizationTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(); self.store=AuthorizationStore(str(Path(self.tmp.name)/"iam.sqlite"))
+ def tearDown(self): self.tmp.cleanup()
+ def test_scoped_role(self):
+  self.store.bind_role("root","alice","developer","project/p1/*")
+  self.assertTrue(self.store.authorize("alice","builds.run","project/p1/builds").allowed)
+  self.assertFalse(self.store.authorize("alice","builds.run","project/p2/builds").allowed)
+ def test_viewer_cannot_deploy(self):
+  self.store.bind_role("root","bob","viewer","project/p1/*")
+  with self.assertRaises(AuthorizationError): self.store.require("bob","deployments.write","project/p1/service/api")
+ def test_revocation(self):
+  self.store.bind_role("root","alice","operator","org/acme/*")
+  self.assertTrue(self.store.authorize("alice","nodes.manage","org/acme/node/n1").allowed)
+  self.assertTrue(self.store.revoke_role("root","alice","operator","org/acme/*"))
+  self.assertFalse(self.store.authorize("alice","nodes.manage","org/acme/node/n1").allowed)
+ def test_hash_chain_and_append_only(self):
+  self.store.bind_role("root","alice","viewer","*"); self.store.authorize("alice","telemetry.read","org/acme")
+  self.assertTrue(self.store.verify_audit_chain())
+  with self.store._connect() as db:
+   with self.assertRaises(Exception): db.execute("DELETE FROM audit_events")
+ def test_restart(self):
+  self.store.bind_role("root","alice","developer","project/p1/*")
+  reopened=AuthorizationStore(self.store.database)
+  self.assertTrue(reopened.authorize("alice","builds.run","project/p1/build").allowed)
+  self.assertTrue(reopened.verify_audit_chain())
+if __name__=="__main__": unittest.main()

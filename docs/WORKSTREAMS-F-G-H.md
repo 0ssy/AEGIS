@@ -1,0 +1,74 @@
+# AEGIS workstreams F, G, and H — integrated implementation record
+
+This is an acceptance ledger, not a completion claim. A workstream remains
+IN PROGRESS until implementation, integration, tests, security review,
+operational acceptance, and documentation evidence all pass.
+
+## F — Security and identity
+
+### First implementation increment
+- Durable SQLite role bindings with explicit resource scopes.
+- Least-privilege viewer, developer, operator, security administrator, and
+  organization administrator roles.
+- Explicit grant/revoke and deny-by-default authorization decisions.
+- Append-only audit records protected by database update/delete triggers and
+  a SHA-256 hash chain with a verification routine.
+- Every authorization allow and denial is recorded.
+
+### Remaining acceptance work
+- Bind authenticated human/service principals to API, CLI, dashboard, SDK,
+  node identity, and developer-platform operations.
+- Organization/tenant ownership and isolation tests for every resource type.
+- Policy-as-code, policy versioning, break-glass, separation of duties,
+  session lifecycle, MFA/OIDC, and credential lifecycle.
+- External/WORM audit export, key-backed signatures, tamper and restore drills.
+- Secret access authorization, redaction review, threat model, penetration,
+  fuzz, dependency and supply-chain tests.
+
+## G — Intelligence and autonomous infrastructure operations
+
+### First implementation increment
+- Durable operational evidence records with canonical SHA-256 integrity digests.
+- Deterministic evidence-linked assessments across health, capacity, and deployment.
+- Findings and next steps trace back to stored evidence IDs.
+- Assessment authority is ADVISORY_ONLY: it cannot approve or execute remediation,
+  issue commands, or bypass authorization.
+
+### Remaining acceptance work
+- Ingest real telemetry, heartbeats, desired/actual state, deployment events,
+  storage/network health, and provider usage through versioned adapters.
+- Dependency graph and causal correlation across infrastructure resources.
+- Capacity forecasting, deployment-risk scoring, SLO/error-budget evaluation,
+  anomaly feedback and model evaluation.
+- Policy-authorized remediation plans, independent approval, bounded execution,
+  post-action verification, rollback, and operational memory.
+- Data-quality, drift, false-positive, adversarial-input, and outage acceptance.
+
+## H — Provider ecosystem and AEGIS-managed hosting
+
+### First implementation increment
+- Durable provider catalogue and explicit capability declarations.
+- Capability-based provider filtering.
+- Provider adapter protocol and non-destructive health/conformance check.
+- Conformance output redacts common credential fields and records that no
+  provisioning occurred.
+
+### Remaining acceptance work
+- Production local/self-managed adapters for compute, storage, networking,
+  ingress, snapshots, encryption, usage and cost.
+- External adapters and credential isolation/rotation.
+- Provision/deprovision, idempotency, quotas, reconciliation, billing,
+  support and provider failure isolation.
+- Cross-provider portability and conformance test suite.
+- AEGIS-operated hosting needs real infrastructure, isolation, monitoring,
+  backup, incident response, billing, capacity planning, and runbooks.
+  A provider catalog is not a hosting service.
+
+## Release gates
+Each workstream requires focused and full regression tests; API/CLI/SDK
+integration; restart, concurrency, corruption, denial and failure tests;
+security review; reproducible acceptance evidence; complete runbooks; and
+green CI on the exact PR head and merge commit.
+
+**Current status: F, G, and H are IN PROGRESS.** Do not change these statuses
+until every listed release gate is evidenced and reviewed.

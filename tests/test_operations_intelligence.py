@@ -1,0 +1,19 @@
+import tempfile,unittest
+from pathlib import Path
+from intelligence.operations_intelligence import OperationalEvidenceStore,IntelligenceError
+class IntelligenceTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory(); self.store=OperationalEvidenceStore(str(Path(self.tmp.name)/"evidence.sqlite"))
+ def tearDown(self): self.tmp.cleanup()
+ def test_evidence_linked_advisory(self):
+  eid=self.store.record("node/n1","health",{"status":"offline"}); a=self.store.assess("node/n1")
+  self.assertIn(eid,a.evidence_ids); self.assertEqual("HIGH",a.severity); self.assertEqual("ADVISORY_ONLY",a.authority)
+ def test_capacity_pressure(self):
+  self.store.record("cluster/c1","capacity",{"pressure":"critical"}); a=self.store.assess("cluster/c1")
+  self.assertEqual("CRITICAL",a.severity); self.assertIn("reservations",a.recommended_next_steps[0])
+ def test_empty_rejected(self):
+  with self.assertRaises(IntelligenceError): self.store.assess("empty")
+ def test_healthy_not_global_claim(self):
+  self.store.record("node/n1","health",{"status":"healthy"}); a=self.store.assess("node/n1")
+  self.assertEqual("INFO",a.severity); self.assertIn("not proof",a.recommended_next_steps[0])
+if __name__=="__main__": unittest.main()
