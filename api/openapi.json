@@ -676,7 +676,7 @@
     },
     "/v1/intelligence/assessments": {
       "get": {
-        "summary": "Create an evidence-linked assessment for a subject",
+        "summary": "List persisted evidence-linked assessments for a subject",
         "parameters": [
           {
             "name": "subject",
@@ -685,11 +685,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Advisory operational assessment"
+            "description": "Persisted advisory operational assessments; does not create a new assessment"
           },
           "403": {
             "description": "RBAC permission denied"
@@ -700,7 +711,7 @@
         }
       },
       "post": {
-        "summary": "Create an evidence-linked assessment for a subject",
+        "summary": "Create and persist an evidence-linked assessment for a subject",
         "requestBody": {
           "required": true,
           "content": {
