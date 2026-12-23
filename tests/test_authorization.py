@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -60,6 +61,15 @@ class AuthorizationTests(unittest.TestCase):
         self.assertNotEqual(stored, issued["token"])
         self.assertTrue(self.store.revoke_token("root", issued["token_id"]))
         self.assertIsNone(self.store.authenticate_token(issued["token"]))
+        expiring = self.store.issue_token("root", "service/short-lived", expires_in_seconds=60)
+        with self.store._connect() as db:
+            db.execute(
+                "UPDATE api_tokens SET expires_at=? WHERE token_id=?",
+                (time.time() - 1, expiring["token_id"]),
+            )
+        self.assertIsNone(self.store.authenticate_token(expiring["token"]))
+        with self.assertRaises(ValueError):
+            self.store.issue_token("root", "service/bad", expires_in_seconds=30)
 
     def test_concurrent_writers_preserve_a_single_audit_chain(self):
         second = AuthorizationStore(self.store.database)
