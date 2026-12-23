@@ -154,10 +154,28 @@ class AuthorizationStore:
   with self._connect() as db: rows=db.execute("SELECT * FROM audit_events ORDER BY sequence LIMIT ?",(limit,)).fetchall()
   return [{"sequence":r["sequence"],"event_id":r["event_id"],"occurred_at":r["occurred_at"],"actor":r["actor"],"action":r["action"],"resource":r["resource"],"outcome":r["outcome"],"details":json.loads(r["details_json"]),"previous_hash":r["previous_hash"],"event_hash":r["event_hash"]} for r in rows]
  def verify_audit_chain(self):
+  """Verify every audit row, without silently truncating at the API page limit.
+
+  Read in bounded batches so verification remains memory-bounded for long-lived
+  installations. The cursor uses the monotonically increasing SQLite sequence;
+  hash continuity is still checked across batch boundaries.
+  """
   previous="0"*64
-  for item in self.audit_events(10000):
-   payload={"event_id":item["event_id"],"occurred_at":item["occurred_at"],"actor":item["actor"],"action":item["action"],"resource":item["resource"],"outcome":item["outcome"],"details":item["details"],"previous_hash":previous}
-   expected=hashlib.sha256(self._canonical(payload).encode()).hexdigest()
-   if not hmac.compare_digest(item["previous_hash"],previous) or not hmac.compare_digest(item["event_hash"],expected): return False
-   previous=item["event_hash"]
-  return True
+  last_sequence=0
+  while True:
+   with self._connect() as db:
+    rows=db.execute(
+     "SELECT sequence,event_id,occurred_at,actor,action,resource,outcome,details_json,previous_hash,event_hash "
+     "FROM audit_events WHERE sequence>? ORDER BY sequence LIMIT 1000",
+     (last_sequence,),
+    ).fetchall()
+   if not rows:
+    return True
+   for row in rows:
+    details=json.loads(row["details_json"])
+    payload={"event_id":row["event_id"],"occurred_at":row["occurred_at"],"actor":row["actor"],"action":row["action"],"resource":row["resource"],"outcome":row["outcome"],"details":details,"previous_hash":previous}
+    expected=hashlib.sha256(self._canonical(payload).encode()).hexdigest()
+    if not hmac.compare_digest(row["previous_hash"],previous) or not hmac.compare_digest(row["event_hash"],expected):
+     return False
+    previous=row["event_hash"]
+    last_sequence=row["sequence"]
