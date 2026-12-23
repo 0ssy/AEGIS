@@ -67,8 +67,11 @@ class OperationalEvidenceStore:
     status=str(p.get("status","unknown")).lower()
     if status not in {"healthy","ready","online"}:
      findings.append(f"Health evidence reports {status}."); severities.append("HIGH"); steps.append("Inspect health probes and recent workload transitions.")
-   elif kind=="capacity" and p.get("pressure") in {"high","critical"}:
-    pressure=p["pressure"]; findings.append(f"Capacity pressure is {pressure}."); severities.append("CRITICAL" if pressure=="critical" else "MEDIUM"); steps.append("Review resource reservations before new placement.")
+   elif kind=="capacity" and p.get("pressure") in {"medium","high","critical"}:
+    pressure=p["pressure"]
+    findings.append(f"Capacity pressure is {pressure}.")
+    severities.append({"critical":"CRITICAL","high":"HIGH","medium":"MEDIUM"}[pressure])
+    steps.append("Review resource reservations before new placement.")
    elif kind=="deployment" and str(p.get("status","unknown")).lower() in {"failed","degraded","rolled_back"}:
     status=str(p["status"]).lower(); findings.append(f"Deployment evidence reports {status}."); severities.append("HIGH"); steps.append("Inspect deployment events and preserve last-known-good state.")
   severity="CRITICAL" if "CRITICAL" in severities else "HIGH" if "HIGH" in severities else "MEDIUM" if severities else "INFO"
