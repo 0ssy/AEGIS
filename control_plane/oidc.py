@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -25,10 +26,15 @@ class OIDCError(RuntimeError):
 
 
 def _b64url_decode(value: str) -> bytes:
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", value):
         raise OIDCError("invalid base64url JWT segment")
+    unpadded = value.rstrip("=")
     try:
-        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        return base64.b64decode(
+            unpadded + "=" * (-len(unpadded) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
     except (ValueError, TypeError) as exc:
         raise OIDCError("invalid base64url JWT segment") from exc
 
@@ -105,8 +111,10 @@ class OIDCVerifier:
             with urlopen(request, timeout=5) as response:
                 if response.status != 200:
                     raise OIDCError("OIDC JWKS endpoint returned a non-200 response")
-                if response.headers.get_content_type() != "application/json":
-                    raise OIDCError("OIDC JWKS endpoint must return application/json")
+                if response.headers.get_content_type() not in {
+                    "application/json", "application/jwk-set+json"
+                }:
+                    raise OIDCError("OIDC JWKS endpoint must return a JSON key set")
                 raw = response.read(1024 * 1024 + 1)
         except (OSError, URLError, TimeoutError) as exc:
             raise OIDCError("unable to retrieve OIDC signing keys") from exc
@@ -124,7 +132,12 @@ class OIDCVerifier:
         now = time.monotonic()
         with self._lock:
             if force_refresh or self._jwks is None or now >= self._jwks_expires_at:
-                value = self._jwks_loader(self.jwks_uri)
+                try:
+                    value = self._jwks_loader(self.jwks_uri)
+                except OIDCError:
+                    raise
+                except Exception as exc:
+                    raise OIDCError("unable to load OIDC signing keys") from exc
                 if not isinstance(value, dict) or not isinstance(value.get("keys"), list):
                     raise OIDCError("OIDC JWKS must contain a keys array")
                 if len(value["keys"]) > 100:
