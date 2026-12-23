@@ -421,6 +421,44 @@ class AegisHTTPAPI:
                             payload["role"], payload["scope"])
                         self._send(200 if revoked else 404, {"revoked": revoked})
                         return
+                    if path == "/v1/iam/tokens" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        principal_id = query.get("principal_id", [None])[0]
+                        try:
+                            tokens = api.authorization_store.list_tokens(principal_id)
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(200, {"tokens": tokens})
+                        return
+                    if path == "/v1/iam/tokens" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"principal_id", "label", "expires_in_seconds"} or "principal_id" not in payload:
+                            raise APIError(400, "token issuance requires principal_id and optional label/expiry")
+                        try:
+                            issued = api.authorization_store.issue_token(
+                                self._principal_id, payload["principal_id"],
+                                payload.get("label", "API token"),
+                                payload.get("expires_in_seconds"),
+                            )
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201, {"token": issued})
+                        return
+                    if path == "/v1/iam/tokens/revoke" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) != {"token_id"}:
+                            raise APIError(400, "token revocation requires token_id")
+                        revoked = api.authorization_store.revoke_token(
+                            self._principal_id, payload["token_id"]
+                        )
+                        self._send(200 if revoked else 404, {"revoked": revoked})
+                        return
                     if path == "/v1/audit" and method == "GET":
                         if api.authorization_store is None:
                             raise APIError(503, "authorization and audit store is not configured")
