@@ -266,6 +266,8 @@ single-user local bootstrap arrangement; it must not be presented as OIDC or
 multi-tenant identity.
 
 New authenticated endpoints:
+- `GET|POST /v1/iam/roles`: list and grant scoped roles; `POST /v1/iam/roles/revoke`
+  revokes a binding. These operations require `iam.manage`.
 - `GET /v1/audit?limit=100`: audit events and hash-chain verification status.
 - `GET|POST /v1/providers`: list and register provider descriptors.
 - `POST /v1/intelligence/evidence`: append a typed evidence record.
@@ -283,3 +285,10 @@ retention, telemetry from every remote node and subsystem, graph-based
 correlation, forecasting, policy-approved remediation, real provider
 provisioning adapters, quotas, billing and production hosting operations
 remain release gates in `docs/WORKSTREAMS-F-G-H.md`.
+
+
+The CLI exposes the same initial workflows: `role-list`, `role-bind`,
+`role-revoke`, `audit`, `provider-list`, `provider-register`,
+`evidence-add`, and `assess`. Role-management commands are restricted by
+the API to principals holding `iam.manage`. The bootstrap local token is
+admin-scoped and must be treated as a privileged credential.
