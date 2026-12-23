@@ -75,6 +75,18 @@ class AuthorizationStore:
   result=self.authorize(principal_id,permission,resource)
   if not result.allowed: raise AuthorizationError(f"principal {principal_id!r} is not authorized for {permission!r} on {resource!r}")
   return result
+ def list_bindings(self,principal_id=None,scope=None):
+  clauses=[]; values=[]
+  if principal_id is not None:
+   if not isinstance(principal_id,str) or not principal_id.strip(): raise ValueError("principal_id must be non-empty")
+   clauses.append("principal_id=?"); values.append(principal_id)
+  if scope is not None:
+   if not isinstance(scope,str) or not scope.strip(): raise ValueError("scope must be non-empty")
+   clauses.append("scope=?"); values.append(scope)
+  where=(" WHERE "+" AND ".join(clauses)) if clauses else ""
+  with self._connect() as db:
+   rows=db.execute("SELECT principal_id,role,scope,created_at FROM role_bindings"+where+" ORDER BY principal_id,scope,role",values).fetchall()
+  return [{"principal_id":r["principal_id"],"role":r["role"],"scope":r["scope"],"created_at":r["created_at"]} for r in rows]
  def audit_events(self,limit=100):
   if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=10000: raise ValueError("limit must be between 1 and 10000")
   with self._connect() as db: rows=db.execute("SELECT * FROM audit_events ORDER BY sequence LIMIT ?",(limit,)).fetchall()
