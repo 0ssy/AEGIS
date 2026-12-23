@@ -315,8 +315,7 @@ class LocalControlPlaneRuntime:
             port=api_port,
         )
         self.local_provider_adapter = LocalNodeProvider(self)
-        self.provider_catalog.register(self.local_provider_adapter.descriptor)
-        self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
+        self.provider_conformance = None
         self.image_garbage_collector = None
         if all(callable(getattr(self.workload_runtime, name, None)) for name in (
             "list_managed_images", "list_container_image_ids", "remove_managed_image_tag"
@@ -806,6 +805,7 @@ class LocalControlPlaneRuntime:
             for thread in self._threads:
                 thread.start()
             self._started = True
+            self.provider_catalog.register(self.local_provider_adapter.descriptor)
             self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
 
     def wait(self, stop_event: Optional[threading.Event] = None) -> None:
