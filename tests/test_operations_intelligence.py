@@ -11,6 +11,11 @@ class IntelligenceTests(unittest.TestCase):
  def test_capacity_pressure(self):
   self.store.record("cluster/c1","capacity",{"pressure":"critical"}); a=self.store.assess("cluster/c1")
   self.assertEqual("CRITICAL",a.severity); self.assertIn("reservations",a.recommended_next_steps[0])
+ def test_medium_and_high_capacity_pressure_map_to_matching_severity(self):
+  self.store.record("node/n-medium","capacity",{"pressure":"medium"})
+  self.store.record("node/n-high","capacity",{"pressure":"high"})
+  self.assertEqual(self.store.assess("node/n-medium").severity,"MEDIUM")
+  self.assertEqual(self.store.assess("node/n-high").severity,"HIGH")
  def test_empty_rejected(self):
   with self.assertRaises(IntelligenceError): self.store.assess("empty")
  def test_assessments_are_durable_and_listable_without_reassessment(self):
