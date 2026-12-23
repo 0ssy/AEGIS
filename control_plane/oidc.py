@@ -216,7 +216,7 @@ class OIDCVerifier:
                 padding.PKCS1v15(),
                 hashes.SHA256(),
             )
-        except (InvalidSignature, UnicodeEncodeError) as exc:
+        except (InvalidSignature, UnicodeEncodeError, ValueError) as exc:
             raise OIDCError("OIDC token signature is invalid") from exc
 
         now = time.time()
