@@ -143,6 +143,7 @@ class AegisHTTPAPI:
         volume_replication_store: Any = None,
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
         developer_source_provider: Any = None,
+        artifact_registry: Any = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -174,6 +175,7 @@ class AegisHTTPAPI:
         self.volume_replication_store = volume_replication_store
         self.developer_platform_store = developer_platform_store
         self.developer_source_provider = developer_source_provider
+        self.artifact_registry = artifact_registry
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
         api = self
@@ -322,6 +324,36 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/artifacts" and method == "GET":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            limit = int(query.get("limit", ["100"])[0])
+                        except ValueError as exc:
+                            raise APIError(400, "limit must be an integer") from exc
+                        records = api.artifact_registry.list(limit=limit)
+                        self._send(200, {"artifacts": [
+                            {"artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
+                             "size_bytes": item.size_bytes, "metadata": item.metadata,
+                             "created_at": item.created_at}
+                            for item in records
+                        ]})
+                        return
+                    if path.startswith("/v1/artifacts/") and method == "GET":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        artifact_id = unquote(path[len("/v1/artifacts/"):])
+                        try:
+                            item = api.artifact_registry.get(artifact_id, verify=True)
+                        except KeyError as exc:
+                            raise APIError(404, "artifact not found") from exc
+                        self._send(200, {"artifact": {
+                            "artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
+                            "size_bytes": item.size_bytes, "metadata": item.metadata,
+                            "created_at": item.created_at,
+                        }})
+                        return
                     store = api.developer_platform_store
                     if path == "/v1/projects":
                         if store is None:
@@ -506,6 +538,19 @@ class AegisHTTPAPI:
                                     build_record = getattr(result, "build", None)
                                     deployment_status = getattr(getattr(result, "status", None), "value", "UNKNOWN")
                                     artifact_id = getattr(build_record, "artifact_id", None)
+                                    if artifact_id and api.artifact_registry is not None:
+                                        exporter = getattr(api.deployment_service, "artifact_exporter", None)
+                                        if callable(exporter):
+                                            api.artifact_registry.publish(
+                                                artifact_id, exporter,
+                                                metadata={
+                                                    "project_id": project_id,
+                                                    "environment_id": environment_id,
+                                                    "service_id": service_id,
+                                                    "service_revision": service.revision,
+                                                    "build_id": build_id,
+                                                },
+                                            )
                                     manifest, manifest_digest = _build_provenance(
                                         project_id=project_id, environment_id=environment_id,
                                         service_id=service_id, service_revision=service.revision,
