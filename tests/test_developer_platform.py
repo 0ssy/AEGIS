@@ -253,6 +253,28 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         self.assertIn("event: deployment", stream)
         self.assertIn('"build_id"', stream)
 
+    def test_progressive_rollout_endpoint_delegates_to_existing_rollout_engine(self):
+        self.store.create_project("rollapp", "Rollout application")
+        self.store.create_environment("rollapp", "staging", "Staging")
+        self.store.put_service("rollapp", "staging", "web", {
+            "context_path": "/srv/app", "workload_id": "web", "node_id": "node-a",
+            "generation": 2, "config": {}, "readiness_probe": "oci_healthcheck",
+        })
+        calls = []
+        self.api.rollout_submitter = lambda request, target: (
+            calls.append((request, target)) or {"phase": "WAITING_READINESS"}
+        )
+        status, body = self.request(
+            "/v1/projects/rollapp/environments/staging/services/web/rollout",
+            method="POST", body={"target_node_id":"node-b"},
+        )
+        self.assertEqual(status, 202)
+        self.assertEqual(body["rollout"]["phase"], "WAITING_READINESS")
+        self.assertEqual(calls[0][0].node_id, "auto")
+        self.assertEqual(calls[0][1], "node-b")
+        history = self.store.list_deployments("rollapp", "staging", "web")
+        self.assertEqual(history[0]["status"], "ROLLOUT_UNKNOWN")
+
     def test_dashboard_is_static_and_openapi_is_authenticated(self):
         with urlopen(self.base + "/dashboard", timeout=3) as response:
             self.assertEqual(response.status, 200)
