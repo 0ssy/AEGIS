@@ -595,6 +595,49 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertEqual(status, 403)
             self.assertEqual(body["resource"], "project/project-b/api")
 
+    def test_iam_api_issues_principal_tokens_and_revokes_them(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
+            store.bind_role("bootstrap", "local-api", "organization_admin", "*")
+            self.api.authorization_store = store
+            status, _ = self.request("/v1/iam/roles", method="POST", body={
+                "principal_id": "build-agent", "role": "viewer", "scope": "*",
+            })
+            self.assertEqual(status, 201)
+            status, issued = self.request("/v1/iam/tokens", method="POST", body={
+                "principal_id": "build-agent", "label": "CI build agent",
+                "expires_in_seconds": 3600,
+            })
+            self.assertEqual(status, 201)
+            token_value = issued["token"]["token"]
+            token_id = issued["token"]["token_id"]
+            self.assertEqual(
+                store.authenticate_token(token_value), "build-agent"
+            )
+            status, _ = self.request("/v1/scopes", token=token_value)
+            self.assertEqual(status, 200)
+            status, denied = self.request(
+                "/v1/deployments", method="POST",
+                body={"scope": "project-a"}, token=token_value,
+            )
+            self.assertEqual(status, 403)
+            self.assertEqual(denied["permission"], "deployments.write")
+            status, metadata = self.request("/v1/iam/tokens?principal_id=build-agent")
+            self.assertEqual(status, 200)
+            self.assertNotIn(token_value, json.dumps(metadata))
+            status, revoked = self.request(
+                "/v1/iam/tokens/revoke", method="POST",
+                body={"token_id": token_id},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(revoked["revoked"])
+            status, unauthorized = self.request("/v1/scopes", token=token_value)
+            self.assertEqual(status, 401)
+            self.assertTrue(store.verify_audit_chain())
+
+
     def test_provider_and_intelligence_routes_use_persistent_services(self):
         from control_plane.authorization import AuthorizationStore
         from control_plane.providers import ProviderCatalog
