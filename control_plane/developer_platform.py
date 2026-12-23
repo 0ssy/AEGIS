@@ -67,7 +67,7 @@ def validate_service_definition(value: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("service definition must be an object")
     allowed = {
         "context_path", "dockerfile", "workload_id", "node_id",
-        "generation", "config", "readiness_probe",
+        "generation", "config", "readiness_probe", "source",
     }
     if set(value) - allowed:
         raise ValueError("service definition contains unsupported fields")
@@ -99,6 +99,17 @@ def validate_service_definition(value: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("readiness_probe must be oci_healthcheck when provided")
     if readiness is not None:
         result["readiness_probe"] = readiness
+    source = result.get("source")
+    if source is not None:
+        if not isinstance(source, Mapping) or set(source) != {"type", "repository", "revision"}:
+            raise ValueError("source must contain exactly type, repository, and revision")
+        if source.get("type") != "git":
+            raise ValueError("source.type must be git")
+        repository = _text(source.get("repository"), "source.repository", 4096)
+        revision = source.get("revision")
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40,64}", revision):
+            raise ValueError("source.revision must be a full Git commit SHA")
+        result["source"] = {"type": "git", "repository": repository, "revision": revision.lower()}
     return result
 
 
@@ -143,6 +154,22 @@ class DeveloperPlatformStore:
                     FOREIGN KEY(project_id, environment_id)
                         REFERENCES developer_environments(project_id, environment_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS developer_deployments (
+                    deployment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    environment_id TEXT NOT NULL,
+                    service_id TEXT NOT NULL,
+                    service_revision INTEGER NOT NULL,
+                    build_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    generation INTEGER NOT NULL,
+                    target_node_id TEXT,
+                    artifact_id TEXT,
+                    reason TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_developer_deployments_service
+                    ON developer_deployments(project_id, environment_id, service_id, deployment_id DESC);
             """)
 
     def _now(self) -> str:
@@ -317,6 +344,85 @@ class DeveloperPlatformStore:
                 (project_id, environment_id, service_id),
             )
             return cursor.rowcount == 1
+
+    def promote_service(
+        self, project_id: str, source_environment_id: str,
+        target_environment_id: str, service_id: str,
+        *, target_generation: Optional[int] = None,
+    ) -> ServiceDefinition:
+        source = self.get_service(project_id, source_environment_id, service_id)
+        self.get_environment(project_id, target_environment_id)
+        definition = dict(source.definition)
+        current = None
+        try:
+            current = self.get_service(project_id, target_environment_id, service_id)
+        except KeyError:
+            pass
+        minimum_generation = max(
+            int(definition["generation"]),
+            (int(current.definition["generation"]) + 1) if current else 1,
+        )
+        generation = minimum_generation if target_generation is None else target_generation
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < minimum_generation:
+            raise ValueError("target_generation must be newer than the target environment service")
+        definition["generation"] = generation
+        return self.put_service(project_id, target_environment_id, service_id, definition)
+
+    def record_deployment(
+        self, *, project_id: str, environment_id: str, service_id: str,
+        service_revision: int, build_id: str, status: str,
+        generation: int, target_node_id: Optional[str],
+        artifact_id: Optional[str] = None, reason: Optional[str] = None,
+    ) -> dict[str, Any]:
+        if not isinstance(status, str) or not status or len(status) > 64:
+            raise ValueError("deployment status is invalid")
+        if not isinstance(service_revision, int) or isinstance(service_revision, bool) or service_revision < 1:
+            raise ValueError("service_revision must be positive")
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+            raise ValueError("generation must be positive")
+        if not isinstance(build_id, str) or not build_id:
+            raise ValueError("build_id is required")
+        now = self._now()
+        payload = {
+            "project_id": project_id, "environment_id": environment_id,
+            "service_id": service_id, "service_revision": service_revision,
+            "build_id": build_id, "status": status, "generation": generation,
+            "target_node_id": target_node_id, "artifact_id": artifact_id,
+            "reason": str(reason)[:1000] if reason is not None else None,
+            "created_at": now,
+        }
+        with self._lock:
+            cursor = self._db.execute(
+                """INSERT INTO developer_deployments(
+                    project_id,environment_id,service_id,service_revision,build_id,
+                    status,generation,target_node_id,artifact_id,reason,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                tuple(payload[key] for key in (
+                    "project_id","environment_id","service_id","service_revision",
+                    "build_id","status","generation","target_node_id","artifact_id",
+                    "reason","created_at",
+                )),
+            )
+            payload["deployment_id"] = cursor.lastrowid
+        return payload
+
+    def list_deployments(
+        self, project_id: str, environment_id: str, service_id: str,
+        *, limit: int = 50,
+    ) -> tuple[dict[str, Any], ...]:
+        project_id = _identifier(project_id, "project_id")
+        environment_id = _identifier(environment_id, "environment_id")
+        service_id = _identifier(service_id, "service_id")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 200:
+            raise ValueError("limit must be between 1 and 200")
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT * FROM developer_deployments
+                   WHERE project_id=? AND environment_id=? AND service_id=?
+                   ORDER BY deployment_id DESC LIMIT ?""",
+                (project_id, environment_id, service_id, limit),
+            ).fetchall()
+        return tuple(dict(row) for row in rows)
 
     def close(self) -> None:
         with self._lock:
