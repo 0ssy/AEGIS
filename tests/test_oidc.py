@@ -2,6 +2,7 @@ import base64
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -194,6 +195,27 @@ class OIDCVerifierTests(unittest.TestCase):
             values.update(kwargs)
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 OIDCVerifier(**values)
+
+    def test_jwks_fetch_rejects_cross_origin_redirect(self):
+        from control_plane.oidc import OIDCVerifier
+
+        class FakeHeaders:
+            def get_content_type(self):
+                return "application/json"
+
+        class FakeResponse:
+            status = 200
+            headers = FakeHeaders()
+            def geturl(self):
+                return "https://attacker.example/jwks"
+            def read(self, _limit):
+                return b'{"keys":[]}'
+
+        with patch("control_plane.oidc.urlopen", return_value=FakeResponse()):
+            with self.assertRaises(OIDCError):
+                OIDCVerifier._fetch_jwks(
+                    "https://identity.example.test/jwks"
+                )
 
     def test_rejects_malformed_and_oversized_tokens(self):
         for token in ("not-a-jwt", "a.b.c", "x" * 16385):
