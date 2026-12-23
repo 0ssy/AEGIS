@@ -124,6 +124,8 @@ class TestAegisCLIClient(unittest.TestCase):
             ["service-deployments","sample","dev","web"],
             ["service-promote","sample","dev","web","production"],
             ["service-events","sample","dev","web","--after-id","4"],
+            ["service-rollout","sample","dev","web","node-b"],
+            ["artifact-list"],
         ):
             with self.subTest(argv=argv):
                 self.assertEqual(build_parser().parse_args(argv).command,argv[0])
