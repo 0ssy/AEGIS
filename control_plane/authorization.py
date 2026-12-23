@@ -149,9 +149,10 @@ class AuthorizationStore:
   with self._connect() as db:
    rows=db.execute("SELECT principal_id,role,scope,created_at FROM role_bindings"+where+" ORDER BY principal_id,scope,role",values).fetchall()
   return [{"principal_id":r["principal_id"],"role":r["role"],"scope":r["scope"],"created_at":r["created_at"]} for r in rows]
- def audit_events(self,limit=100):
+ def audit_events(self,limit=100,after_sequence=0):
   if not isinstance(limit,int) or isinstance(limit,bool) or not 1<=limit<=10000: raise ValueError("limit must be between 1 and 10000")
-  with self._connect() as db: rows=db.execute("SELECT * FROM audit_events ORDER BY sequence LIMIT ?",(limit,)).fetchall()
+  if not isinstance(after_sequence,int) or isinstance(after_sequence,bool) or after_sequence<0: raise ValueError("after_sequence must be a non-negative integer")
+  with self._connect() as db: rows=db.execute("SELECT * FROM audit_events WHERE sequence>? ORDER BY sequence LIMIT ?",(after_sequence,limit)).fetchall()
   return [{"sequence":r["sequence"],"event_id":r["event_id"],"occurred_at":r["occurred_at"],"actor":r["actor"],"action":r["action"],"resource":r["resource"],"outcome":r["outcome"],"details":json.loads(r["details_json"]),"previous_hash":r["previous_hash"],"event_hash":r["event_hash"]} for r in rows]
  def verify_audit_chain(self):
   """Verify every audit row, without silently truncating at the API page limit.
