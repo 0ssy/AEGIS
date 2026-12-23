@@ -211,6 +211,35 @@ class AegisAPIClient:
         )
         return self.request("POST", endpoint, {"target_environment_id": target_environment_id})
 
+    def service_events(
+        self, project_id: str, environment_id: str, service_id: str,
+        *, after_id: int = 0, timeout_seconds: int = 15,
+    ):
+        if not isinstance(after_id, int) or isinstance(after_id, bool) or after_id < 0:
+            raise CLIError("after_id must be a non-negative integer")
+        if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or not 1 <= timeout_seconds <= 60:
+            raise CLIError("timeout_seconds must be between 1 and 60")
+        endpoint = (
+            "/v1/projects/" + quote(project_id, safe="")
+            + "/environments/" + quote(environment_id, safe="")
+            + "/services/" + quote(service_id, safe="") + "/events"
+            + "?after_id=" + str(after_id) + "&timeout=" + str(timeout_seconds)
+        )
+        if not self.token:
+            raise CLIError("AEGIS_API_TOKEN is required for control-plane operations")
+        request = Request(
+            self.base_url + endpoint,
+            headers={"Accept": "text/event-stream", "Authorization": "Bearer " + self.token},
+            method="GET",
+        )
+        try:
+            with self.opener(request, timeout=timeout_seconds + 5) as response:
+                return response.status, response.read().decode("utf-8")
+        except HTTPError as exc:
+            raise CLIError(f"control plane returned HTTP {exc.code}: event stream rejected") from exc
+        except (URLError, TimeoutError, OSError, UnicodeDecodeError) as exc:
+            raise CLIError(f"cannot read AEGIS deployment event stream: {exc}") from exc
+
     def deploy_file(self, filename: str):
         path = Path(filename)
         try:
@@ -285,6 +314,12 @@ def build_parser() -> argparse.ArgumentParser:
     service_promote.add_argument("source_environment_id")
     service_promote.add_argument("service_id")
     service_promote.add_argument("target_environment_id")
+    service_events = sub.add_parser("service-events", help="Stream recent deployment status events")
+    service_events.add_argument("project_id")
+    service_events.add_argument("environment_id")
+    service_events.add_argument("service_id")
+    service_events.add_argument("--after-id", type=int, default=0)
+    service_events.add_argument("--timeout", type=int, default=15)
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -340,6 +375,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.promote_service(
                 args.project_id, args.source_environment_id, args.service_id,
                 args.target_environment_id,
+            )
+        elif args.command == "service-events":
+            status, result = client.service_events(
+                args.project_id, args.environment_id, args.service_id,
+                after_id=args.after_id, timeout_seconds=args.timeout,
             )
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
