@@ -20,6 +20,7 @@ from cryptography.x509.oid import NameOID
 
 from .certificate_renewal_transport import NodeCertificateRenewalHTTPClient
 from .pki import NodeCertificateAuthority, generate_identity_csr
+from .file_security import secure_private_path
 
 
 class RenewalAgentError(RuntimeError):
@@ -90,14 +91,16 @@ class NodeCertificateRenewalAgent:
         if not isinstance(encrypted_private_key_pem, bytes) or b"ENCRYPTED" not in encrypted_private_key_pem:
             raise ValueError("encrypted private key PEM is required")
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(root, 0o700)
+        secure_private_path(root, directory=True)
         generations = root / "generations"
         generations.mkdir(mode=0o700, exist_ok=True)
+        secure_private_path(generations, directory=True)
         current = root / "current"
         if current.exists() or current.is_symlink():
             raise FileExistsError("identity current generation already exists")
         generation = generations / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
+        secure_private_path(generation, directory=True)
         try:
             cls._write_file(generation / "cert.pem", certificate_pem)
             cls._write_file(generation / "key.pem", encrypted_private_key_pem)
@@ -282,6 +285,7 @@ class NodeCertificateRenewalAgent:
     def _stage_generation(self, cert_pem: bytes, key_pem: bytes) -> Path:
         generation = self.generations_dir / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
+        secure_private_path(generation, directory=True)
         try:
             self._write_file(generation / "cert.pem", cert_pem)
             self._write_file(generation / "key.pem", key_pem)
@@ -302,7 +306,7 @@ class NodeCertificateRenewalAgent:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.chmod(path, 0o600)
+        secure_private_path(path)
 
     @staticmethod
     def _fsync_dir(path: Path):
