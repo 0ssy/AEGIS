@@ -1,40 +1,74 @@
-# AEGIS developer platform foundation
+# AEGIS developer platform
 
-This milestone adds the first durable developer-facing resource layer to the existing AEGIS control plane. It is integrated with the current build, deployment, secret, state, and node-agent services.
+This document describes the integrated local-first developer experience on top
+of AEGIS infrastructure milestones A-D. It covers project lifecycle, source
+pinning, build/deploy, secrets, promotion, deployment history, dashboard, API,
+CLI, and Python SDK.
 
-## Implemented
+## Architecture
 
-- Durable SQLite project records with stable project identifiers.
-- Project environments, stored beneath a project with independent identifiers.
-- Versioned service definitions scoped to a project environment.
-- Authenticated loopback API operations to create, list, inspect, update, and delete projects, environments, and service definitions.
-- A service deployment endpoint that converts a stored service definition into the existing BuildRequest and DeploymentRequest contracts and calls the existing DeploymentService. It does not create a second deployment engine.
-- CLI commands for project and environment creation/listing, service definition publication, and deployment.
-- SQLite persistence across runtime restarts.
-- Service definitions reject plaintext config.env; sensitive values must use the existing encrypted project secret store and versioned secret_refs.
-- The API inherits existing bearer-token authentication, loopback-only binding, request-size bounds, no-store response headers, and generic error handling.
-
-## Resource model
-
-    Project
-      └── Environment
-            └── Service definition (revisioned)
-                  └── DeploymentService
-                        ├── BuildService / immutable OCI artifact
-                        ├── desired-state repository
-                        ├── policy-governed reconciliation
-                        └── local or trusted remote node agent
-
-The stable environment scope used by existing secret and deployment contracts is PROJECT_ID--ENVIRONMENT_ID. For example, project storefront and environment staging use storefront--staging. Create and rotate environment secrets with that scope:
-
-```powershell
-aegis secret-put storefront--staging DATABASE_URL .\database-url.txt
-aegis secret-list storefront--staging
+```text
+Developer Console / CLI / Python SDK
+              |
+       Authenticated /v1 API
+              |
+    Project / Environment / Service catalogue
+              |
+      Git source pinning (optional)
+              |
+  Local OCI BuildService (network=none, pull=false)
+              |
+ Immutable OCI image ID + provenance digest
+              |
+       DeploymentService
+              |
+ Desired state -> policy -> reconciliation -> node agents
+              |
+      Local or trusted remote runtime
 ```
 
-A service definition contains a local build context, relative Dockerfile, workload identity, target node, generation, runtime resource configuration, and optional versioned secret references. The context path is validated by LocalOCIBuilder against AEGIS_BUILD_ROOTS when the build runs.
+The developer catalogue is stored in `developer-platform.sqlite` and composed
+into the existing local runtime. It does not create a parallel deployment
+engine. Service deploys call the existing BuildService and DeploymentService.
+The control plane remains local-first and does not require a paid cloud or
+external AI service.
 
-Example service.json:
+## Capabilities
+
+- Projects: create, list, inspect, and delete.
+- Environments: create, list, inspect, and delete within a project.
+- Service definitions: create, read, revise, list, and delete, with atomic
+  revision increments.
+- Git source: optional local Git repository plus a full immutable commit SHA.
+  The provider validates the repository is under configured build roots,
+  checks out a detached temporary worktree at exactly that commit, and removes
+  the worktree after the synchronous build/deployment call.
+- Build constraints: local OCI builds run with network disabled and image
+  pulling disabled; build contexts and Dockerfiles remain constrained by the
+  existing LocalOCIBuilder.
+- Deployment: stored service revisions are converted into existing
+  BuildRequest/DeploymentRequest objects and sent through existing deployment
+  and reconciliation services.
+- Secret references: plaintext `config.env` is rejected in service
+  definitions. Use the encrypted secret store and versioned `secret_refs`.
+- Promotion: copy a service definition from one environment to another and
+  advance the target generation so the next deploy is an update.
+- Deployment history: append-only per-service records include service
+  revision, build ID, status, generation, target node, immutable artifact ID,
+  optional Git revision, and canonical build manifest with SHA-256 digest.
+- Status streaming: authenticated Server-Sent Events (SSE) with a monotonic
+  deployment ID cursor and bounded connection lifetime.
+- Browser console: `/dashboard` supports project/environment creation,
+  service definition publication, deployment, and history inspection.
+- API contract: authenticated OpenAPI 3.1 JSON at `/openapi.json`.
+- CLI: full project/environment/service catalogue lifecycle, service deploy,
+  promotion, deployment history, secret management, and existing infrastructure
+  commands.
+- Python SDK: dependency-free package at `sdk/python`.
+
+## Git source definition
+
+A service may use a local build context:
 
 ```json
 {
@@ -43,73 +77,170 @@ Example service.json:
   "workload_id": "web",
   "node_id": "node-local",
   "generation": 1,
-  "config": {
-    "cpu_millis": 500,
-    "memory_mb": 512,
-    "secret_refs": {
-      "DATABASE_URL": {"secret_id": "replace-with-secret-id", "version": 1}
-    }
-  }
+  "config": {"cpu_millis": 500, "memory_mb": 512}
 }
 ```
 
+Or pin a local Git repository to a full commit SHA:
+
+```json
+{
+  "context_path": "C:/aegis/builds/storefront",
+  "source": {
+    "type": "git",
+    "repository": "C:/aegis/source/storefront",
+    "revision": "0123456789abcdef0123456789abcdef01234567"
+  },
+  "dockerfile": "Dockerfile",
+  "workload_id": "web",
+  "node_id": "node-local",
+  "generation": 1,
+  "config": {"cpu_millis": 500, "memory_mb": 512}
+}
+```
+
+The `revision` must be a full commit SHA; branches, tags, and abbreviated
+hashes are rejected. Git repositories must be within configured build roots.
+The worktree is temporary and is removed after the deployment request finishes.
+This adapter does not clone arbitrary remote URLs or store Git credentials.
+Webhook-triggered fetch/checkout is not enabled; CI should publish a service
+revision containing a trusted, full commit SHA.
+
+Local path builds are explicitly marked `source.pinned=false` in provenance.
+Use the Git form when a source revision must be auditable.
+
 ## API
 
-All endpoints require the existing Authorization: Bearer header.
+Every endpoint except `/healthz` and the static `/dashboard` document requires
+the existing bearer token. The API binds to loopback for unencrypted HTTP.
+Do not expose it directly to the public Internet.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | /v1/projects | Create a project |
-| GET | /v1/projects | List projects |
-| GET, DELETE | /v1/projects/{project} | Inspect or delete a project |
-| POST, GET | /v1/projects/{project}/environments | Create/list environments |
-| GET, DELETE | /v1/projects/{project}/environments/{environment} | Inspect/delete an environment |
-| GET | /v1/projects/{project}/environments/{environment}/services | List service definitions |
-| GET, PUT, DELETE | /v1/projects/{project}/environments/{environment}/services/{service} | Inspect, publish/update, or delete a service |
-| POST | /v1/projects/{project}/environments/{environment}/services/{service}/deploy | Build and deploy the stored service revision |
+| GET, POST | `/v1/projects` | List/create projects |
+| GET, DELETE | `/v1/projects/{project}` | Inspect/delete project |
+| GET, POST | `/v1/projects/{project}/environments` | List/create environments |
+| GET, DELETE | `/v1/projects/{project}/environments/{environment}` | Inspect/delete environment |
+| GET | `/v1/projects/{project}/environments/{environment}/services` | List services |
+| GET, PUT, DELETE | `.../services/{service}` | Read/create/update/delete service |
+| POST | `.../services/{service}/deploy` | Build and deploy stored revision |
+| GET | `.../services/{service}/deployments` | Query deployment history |
+| GET | `.../services/{service}/events` | Stream deployment events using SSE |
+| POST | `.../services/{service}/promote` | Promote definition to another environment |
+| GET | `/openapi.json` | OpenAPI 3.1 contract |
 
-Project creation body:
+SSE accepts `after_id` (non-negative deployment cursor) and `timeout`
+(1–60 seconds). Each event has `event: deployment`, a monotonically increasing
+`id`, and a JSON data payload. Reconnect with the last received ID to avoid
+missing later records.
 
-```json
-{"project_id":"storefront","name":"Storefront","description":"Example application"}
-```
-
-Service publication uses the JSON service definition shown above. PUT is an upsert: each successful update increments the service revision. Deploy returns HTTP 202 after the existing deployment service accepts and processes the request; inspect desired/actual state and rollout history for execution status.
+Deployment history is a control-plane record of the deployment result returned
+by DeploymentService. A `DISPATCHED` result means the desired state/command
+path accepted the deployment; it does not by itself mean the application is
+healthy. Use actual-state inspection, rollout history, and node health for
+runtime acceptance.
 
 ## CLI
 
+Set the bearer token in the environment; do not put it in command-line
+arguments:
+
 ```powershell
+$env:AEGIS_API_TOKEN = "your-local-token"
 aegis project-create storefront "Storefront"
 aegis project-list
+aegis project-get storefront
 aegis environment-create storefront staging "Staging"
 aegis environment-list storefront
 aegis service-put storefront staging web .\service.json
+aegis service-get storefront staging web
 aegis service-deploy storefront staging web
+aegis service-deployments storefront staging web
+aegis service-promote storefront staging web production
 ```
 
-The CLI reads AEGIS_API_TOKEN from the environment, never from command-line arguments. HTTP remains restricted to loopback; use HTTPS for any separately configured secure API deployment.
+Additional lifecycle commands are `project-delete`, `environment-delete`,
+and `service-delete`. Existing `secret-put` and `secret-list` commands manage
+encrypted environment secrets under scope
+`PROJECT_ID--ENVIRONMENT_ID`.
+
+## Dashboard
+
+Open `http://127.0.0.1:8765/dashboard`. Paste the local API bearer token into
+the page to connect. The token remains in page memory only and is not stored in
+localStorage or sent in a URL. The dashboard uses the authenticated API and
+does not bypass API authorization.
+
+## Python SDK
+
+Install from the repository root:
+
+```powershell
+python -m pip install .\sdk\python
+```
+
+Use:
+
+```python
+import os
+from aegis_sdk import AegisClient
+
+client = AegisClient(token=os.environ["AEGIS_API_TOKEN"])
+client.create_project("storefront", "Storefront")
+client.create_environment("storefront", "staging", "Staging")
+client.publish_service("storefront", "staging", "web", definition)
+client.deploy_service("storefront", "staging", "web")
+history = client.deployment_history("storefront", "staging", "web")
+client.promote_service("storefront", "staging", "web", "production")
+```
 
 ## Validation
 
+Run focused tests:
+
 ```powershell
-python -m unittest tests.test_developer_platform -v
+python -m unittest tests.test_developer_platform tests.test_developer_sources tests.test_developer_sdk -v
+python -m unittest tests.test_cli -v
+```
+
+Run the full regression suite:
+
+```powershell
 python -m compileall -q .
 python -m unittest discover -v
 ```
 
-Tests cover SQLite restart persistence, duplicate and missing-parent handling, revision increments, unsafe service definition rejection, authentication, project/environment/service API flow, and delegation into the existing deployment service.
+The tests cover persistence/restart, revisioning, unsafe secret rejection,
+pinned Git worktree preparation/cleanup, authenticated API workflows,
+promotion, append-only deployment history, SSE cursors, dashboard delivery,
+OpenAPI authorization, and SDK URL/auth/error behavior.
 
-## Explicit limitations and next work
+## Boundaries that remain explicit
 
-This is the developer-platform foundation, not the finished E milestone. Remaining E work includes:
+This is the complete local-first developer experience currently implemented
+on the existing A-D foundation. It does not claim capabilities that require
+additional infrastructure or trust boundaries:
 
-- Git source-provider integration and webhook-driven source revisions.
-- Reproducible build manifests, dependency/cache policy, build logs and provenance/SBOM integration.
-- A remote build-worker contract and production artifact registry/distribution.
-- Environment configuration versioning beyond service definitions and encrypted secret references.
-- Deployment history as a first-class developer resource, deployment status streaming, and environment promotion workflows.
-- Complete public API lifecycle/versioning, generated OpenAPI contract, SDKs, packaged CLI distribution, and compatibility guarantees.
-- Dashboard and interactive developer experience.
-- Rolling deployments and rollback are available through existing rollout primitives only when required ingress, node, and health adapters are configured; this milestone does not claim those prerequisites are automatic.
+- Remote build workers are not yet a distributed build execution service;
+  builds execute on the configured local OCI builder.
+- There is no independently operated multi-tenant OCI registry. Remote node
+  artifact distribution uses the existing signed, authenticated transfer path.
+- Build manifest digests are integrity identifiers, not publisher signatures.
+  There is no SBOM generation or vulnerability scanning in this milestone.
+- Git sources are local repositories under allowed build roots; remote Git
+  provider OAuth/webhook ingestion and credential brokering are not enabled.
+- The dashboard is a local operator/developer console, not a multi-user hosted
+  SaaS UI. The API uses the existing single bearer token, not organization
+  identity or RBAC.
+- Environment promotion copies a service definition and advances its target
+  generation. Progressive traffic shifting/rollback still depends on the
+  separately configured rollout and ingress adapters, and stateful cross-node
+  rollouts remain refused by the rollout engine.
+- Deployment history is durable polling/SSE over deployment records. It is not
+  a general-purpose event bus or a replacement for runtime health telemetry.
+- API compatibility is versioned under `/v1`; long-term deprecation policy and
+  generated client SDKs for languages other than Python are not yet provided.
 
-The catalogue is local SQLite state, not a multi-controller, multi-tenant project database. Authentication is the existing single bearer token, not organization identity or RBAC. Do not expose this API directly to the public Internet. AEGIS remains local-first and does not require a paid cloud, hosted registry, or external AI service.
+These boundaries are deliberate: AEGIS fails closed rather than claiming a
+registry, remote builder, multi-tenant identity system, or safe cross-node
+rollout that has not been operationally accepted.
