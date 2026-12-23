@@ -8,6 +8,7 @@ from .deployment import (
 from .http_api import APIError, AegisHTTPAPI
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore, Project, Environment, ServiceDefinition
 from .developer_sources import GitSourceError, GitSourceProvider
+from .artifact_registry import ArtifactRecord, ArtifactRegistryError, LocalArtifactRegistry
 from .enrollment_transport import (
     NodeEnrollmentError, NodeEnrollmentHTTPClient, NodeEnrollmentHTTPServer,
     NodeEnrollmentResult,
@@ -121,6 +122,7 @@ __all__ = [
     "APIError", "AegisHTTPAPI",
     "DeveloperPlatformError", "DeveloperPlatformStore", "Project", "Environment", "ServiceDefinition",
     "GitSourceError", "GitSourceProvider",
+    "ArtifactRecord", "ArtifactRegistryError", "LocalArtifactRegistry",
     "DeploymentConflictError", "DeploymentError", "DeploymentRequest",
     "DeploymentResult", "DeploymentService", "DeploymentStatus",
     "BuildConflictError", "BuildError", "BuildExecutionError", "BuildRecord",
