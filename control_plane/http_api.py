@@ -18,12 +18,14 @@ import secrets
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
 from .authorization import AuthorizationStore
 from .oidc import OIDCError
+from .oidc_browser import OIDCAuthorizationError
 from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
 from .provider_lifecycle import ProviderOperationStore, ProviderLifecycleError
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
@@ -156,6 +158,9 @@ class AegisHTTPAPI:
         provider_operation_store: Optional[ProviderOperationStore] = None,
         operational_evidence_store: Optional[OperationalEvidenceStore] = None,
         oidc_verifier: Any = None,
+        oidc_browser_flow: Any = None,
+        oidc_browser_store: Any = None,
+        oidc_public_origin: Optional[str] = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -195,6 +200,14 @@ class AegisHTTPAPI:
             if not callable(getattr(oidc_verifier, "verify", None)):
                 raise ValueError("oidc_verifier must expose verify(token)")
         self.oidc_verifier = oidc_verifier
+        if oidc_browser_flow is not None:
+            if oidc_browser_store is None or not callable(getattr(oidc_browser_flow, "begin", None)) or not callable(getattr(oidc_browser_flow, "complete", None)):
+                raise ValueError("browser OIDC requires a flow and shared browser store")
+            if not isinstance(oidc_public_origin, str) or not oidc_public_origin.startswith("https://"):
+                raise ValueError("browser OIDC requires an HTTPS public origin")
+        self.oidc_browser_flow = oidc_browser_flow
+        self.oidc_browser_store = oidc_browser_store
+        self.oidc_public_origin = oidc_public_origin.rstrip("/") if oidc_public_origin else None
         if not isinstance(api_principal_id, str) or not api_principal_id.strip():
             raise ValueError("api_principal_id must be a non-empty string")
         self.api_principal_id = api_principal_id
@@ -224,6 +237,16 @@ class AegisHTTPAPI:
                 self.end_headers()
                 self.wfile.write(encoded)
 
+            def _redirect(self, location: str, cookies: tuple[str, ...] = ()) -> None:
+                self.send_response(303)
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                for cookie in cookies:
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def _send_html(self, content: bytes) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -239,7 +262,22 @@ class AegisHTTPAPI:
                 header = self.headers.get("Authorization", "")
                 prefix = "Bearer "
                 if not header.startswith(prefix):
+                    if api.oidc_browser_store is not None:
+                        cookies = SimpleCookie()
+                        try:
+                            cookies.load(self.headers.get("Cookie", ""))
+                            item = cookies.get("aegis_session")
+                            session_token = item.value if item else ""
+                        except Exception:
+                            session_token = ""
+                        principal_id = api.oidc_browser_store.authenticate_session(session_token)
+                        if isinstance(principal_id, str) and principal_id.strip():
+                            self._principal_id = principal_id
+                            self._auth_method = "session"
+                            self._session_token = session_token
+                            return True
                     return False
+                self._auth_method = "bearer"
                 supplied = header[len(prefix):]
                 if api.authorization_store is not None:
                     principal_id = api.authorization_store.authenticate_token(supplied)
@@ -288,6 +326,51 @@ class AegisHTTPAPI:
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
                     return
+                if method == "GET" and path == "/auth/oidc/start":
+                    if api.oidc_browser_flow is None:
+                        self._send(404, {"error": "browser OIDC is not configured"})
+                        return
+                    try:
+                        transaction = api.oidc_browser_flow.begin()
+                    except OIDCAuthorizationError:
+                        self._send(503, {"error": "OIDC authorization could not be started"})
+                        return
+                    cookie = "aegis_oidc_state=" + transaction["state"] + "; Secure; HttpOnly; SameSite=Lax; Path=/auth/oidc/callback; Max-Age=" + str(api.oidc_browser_flow.state_ttl_seconds)
+                    self._redirect(transaction["authorization_url"], (cookie,))
+                    return
+                if method == "GET" and path == "/auth/oidc/callback":
+                    if api.oidc_browser_flow is None or api.oidc_browser_store is None:
+                        self._send(404, {"error": "browser OIDC is not configured"})
+                        return
+                    query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                    codes, states = query.get("code", []), query.get("state", [])
+                    cookies = SimpleCookie()
+                    try:
+                        cookies.load(self.headers.get("Cookie", ""))
+                        item = cookies.get("aegis_oidc_state")
+                        browser_state = item.value if item else ""
+                    except Exception:
+                        browser_state = ""
+                    if len(codes) != 1 or len(states) != 1:
+                        self._send(400, {"error": "OIDC callback parameters are invalid"})
+                        return
+                    try:
+                        identity = api.oidc_browser_flow.complete(code=codes[0], state=states[0], browser_state=browser_state)
+                        expiry = identity.get("claims", {}).get("exp")
+                        now = time.time()
+                        if not isinstance(expiry, (int, float)) or expiry <= now:
+                            raise OIDCAuthorizationError("verified identity token has no valid expiry")
+                        session = api.oidc_browser_store.create_session(identity["principal_id"], ttl_seconds=max(60, min(28800, int(expiry - now))))
+                    except (OIDCAuthorizationError, KeyError, TypeError, ValueError):
+                        self._send(401, {"error": "OIDC authentication failed"})
+                        return
+                    max_age = str(session["expires_in"])
+                    self._redirect(api.oidc_public_origin + "/dashboard", (
+                        "aegis_session=" + session["session_token"] + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + max_age,
+                        "aegis_csrf=" + session["csrf_token"] + "; Secure; SameSite=Strict; Path=/; Max-Age=" + max_age,
+                        "aegis_oidc_state=; Secure; HttpOnly; SameSite=Lax; Path=/auth/oidc/callback; Max-Age=0",
+                    ))
+                    return
                 if method == "GET" and path in {"/dashboard", "/dashboard/"}:
                     dashboard = Path(__file__).resolve().parent.parent / "dashboard" / "index.html"
                     try:
@@ -299,6 +382,25 @@ class AegisHTTPAPI:
                     return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
+                    return
+                if getattr(self, "_auth_method", None) == "session" and method not in {"GET", "HEAD", "OPTIONS"}:
+                    cookies = SimpleCookie()
+                    try:
+                        cookies.load(self.headers.get("Cookie", ""))
+                        item = cookies.get("aegis_csrf")
+                        csrf_cookie = item.value if item else ""
+                    except Exception:
+                        csrf_cookie = ""
+                    csrf_header = self.headers.get("X-AEGIS-CSRF", "")
+                    if not hmac.compare_digest(csrf_cookie, csrf_header) or not api.oidc_browser_store.verify_csrf(self._session_token, csrf_header):
+                        self._send(403, {"error": "CSRF validation failed"})
+                        return
+                if path == "/auth/oidc/logout" and method == "POST":
+                    api.oidc_browser_store.revoke_session(self._session_token)
+                    self._redirect(api.oidc_public_origin + "/login", (
+                        "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                        "aegis_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0",
+                    ))
                     return
                 if api.authorization_store is not None:
                     query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)

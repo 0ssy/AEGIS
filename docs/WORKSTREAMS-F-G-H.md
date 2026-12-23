@@ -38,8 +38,8 @@ operational acceptance, and documentation evidence all pass.
 - Bind authenticated human/service principals to API, CLI, dashboard, SDK,
   node identity, and developer-platform operations.
 - Organization/tenant ownership and isolation tests for every resource type.
-- Browser-based SSO authorization-code flow (PKCE/state/nonce), identity-provider
-  provisioning/lifecycle and service identity federation; policy-as-code,
+- Identity-provider provisioning/lifecycle and service identity federation;
+  policy-as-code,
   policy versioning, break-glass, separation of duties, and session lifecycle.
 - External/WORM audit export, key-backed signatures, tamper and restore drills.
 - Secret access authorization, redaction review, threat model, penetration,
@@ -166,11 +166,12 @@ until every listed release gate is evidenced and reviewed.
   S256 PKCE, cryptographically random state and nonce, one-time state
   consumption, bounded transaction lifetime, browser-state comparison,
   authorization-code exchange, strict signed ID-token verification through
-  the configured OIDC verifier, and nonce binding. The primitive intentionally
-  does not create browser sessions or assign roles. Its state store is
-  process-local; it must be replaced by a shared atomic store and integrated
-  with Secure/HttpOnly/SameSite browser cookies before multi-worker or
-  production browser login can be enabled. Automated tests cover PKCE
+  the configured OIDC verifier, and nonce binding. The flow now supports a shared SQLite transaction store with atomic one-time
+  state consumption, opaque server-side sessions, hashed session and CSRF
+  secrets, Secure/HttpOnly/SameSite cookies, CSRF validation on unsafe requests,
+  bounded session expiry and logout revocation. Routes require an HTTPS public
+  origin and explicit shared-store configuration. Identity-provider provisioning
+  and service federation remain open. Automated tests cover PKCE
   parameters, replay, expiry, browser-state mismatch, nonce mismatch,
   missing ID token, and endpoint policy.
 
@@ -195,3 +196,10 @@ until every listed release gate is evidenced and reviewed.
   automatic replay after a crash, and exposes authenticated operation history
   and execution endpoints. External cloud adapter reconciliation and billing
   are still not claimed.
+
+- 2026-12-23: Added shared SQLite OIDC transaction/session storage and HTTPS-only
+  browser authorization start/callback/logout routes. Sessions are opaque,
+  server-side, expiry-bounded and revocable; unsafe cookie-authenticated requests
+  require a double-submit CSRF token bound to the server-side session. Access
+  tokens are never placed in URLs or browser storage. Exact-head CI and live
+  reverse-proxy/identity-provider acceptance remain pending.

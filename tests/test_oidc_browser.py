@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlsplit
 from control_plane.oidc_browser import (
     OIDCAuthorizationCodeFlow,
     OIDCAuthorizationError,
+    SQLiteOIDCBrowserStore,
 )
 
 
@@ -146,6 +147,28 @@ class OIDCBrowserFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(OIDCAuthorizationError, "reserved"):
             flow.begin()
 
+
+
+    def test_shared_sqlite_transaction_is_consumed_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "browser.sqlite")
+            store_a = SQLiteOIDCBrowserStore(path)
+            store_b = SQLiteOIDCBrowserStore(path)
+            state = "s" * 48
+            transaction = {"nonce": "n" * 48, "code_verifier": "v" * 64, "created_at": time.time()}
+            store_a.put_transaction(state, transaction, expires_at=time.time() + 300)
+            self.assertEqual(store_b.consume_transaction(state), transaction)
+            self.assertIsNone(store_a.consume_transaction(state))
+
+    def test_browser_session_is_csrf_bound_and_revocable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SQLiteOIDCBrowserStore(str(Path(directory) / "browser.sqlite"))
+            session = store.create_session("principal-123", ttl_seconds=600)
+            self.assertEqual(store.authenticate_session(session["session_token"]), "principal-123")
+            self.assertTrue(store.verify_csrf(session["session_token"], session["csrf_token"]))
+            self.assertFalse(store.verify_csrf(session["session_token"], "wrong" * 12))
+            self.assertTrue(store.revoke_session(session["session_token"]))
+            self.assertIsNone(store.authenticate_session(session["session_token"]))
 
 if __name__ == "__main__":
     unittest.main()

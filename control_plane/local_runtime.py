@@ -82,6 +82,9 @@ class LocalControlPlaneRuntime:
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         on_error: Optional[Callable[[str, Exception], None]] = None,
         oidc_verifier: Any = None,
+        oidc_browser_flow: Any = None,
+        oidc_browser_store: Any = None,
+        oidc_public_origin: Optional[str] = None,
     ):
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
@@ -319,6 +322,9 @@ class LocalControlPlaneRuntime:
             provider_operation_store=self.provider_operation_store,
             operational_evidence_store=self.operational_evidence_store,
             oidc_verifier=oidc_verifier,
+            oidc_browser_flow=oidc_browser_flow,
+            oidc_browser_store=oidc_browser_store,
+            oidc_public_origin=oidc_public_origin,
             host="127.0.0.1",
             port=api_port,
         )
