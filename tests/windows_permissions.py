@@ -35,7 +35,7 @@ def assert_private_path(
         [str(icacls), str(target)],
         capture_output=True, text=True, check=True,
     ).stdout
-    testcase.assertIn(account, acl)
+    testcase.assertTrue(account in acl or sid in acl, "current user has no explicit ACL entry")
     testcase.assertRegex(acl, r"\(F\)")
     testcase.assertNotRegex(
         acl, r"(?i)(Everyone|Authenticated Users|BUILTIN\\Users)"
