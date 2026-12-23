@@ -620,6 +620,50 @@ class LocalControlPlaneRuntime:
                     "source": "authenticated-local-node-heartbeat",
                 },
             )
+        health = getattr(heartbeat, "health", {})
+        usage = health.get("resource_usage") if isinstance(health, Mapping) else None
+        if isinstance(usage, Mapping):
+            pressure = "normal"
+            ratios = []
+            memory_total = usage.get("memory_total_mb")
+            memory_available = usage.get("memory_available_mb")
+            if isinstance(memory_total, (int, float)) and memory_total > 0 and isinstance(memory_available, (int, float)):
+                ratios.append(float(memory_available) / float(memory_total))
+            disk_total = usage.get("disk_total_gb")
+            disk_available = usage.get("disk_available_gb")
+            if isinstance(disk_total, (int, float)) and disk_total > 0 and isinstance(disk_available, (int, float)):
+                ratios.append(float(disk_available) / float(disk_total))
+            cpu_count = usage.get("cpu_count")
+            cpu_load = usage.get("cpu_load_1m")
+            load_per_cpu = (
+                float(cpu_load) / float(cpu_count)
+                if isinstance(cpu_load, (int, float)) and isinstance(cpu_count, int) and cpu_count > 0
+                else None
+            )
+            if any(ratio <= 0.05 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 2.0):
+                pressure = "critical"
+            elif any(ratio <= 0.15 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 1.5):
+                pressure = "high"
+            elif any(ratio <= 0.25 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 1.0):
+                pressure = "medium"
+            self.operational_evidence_store.record(
+                "node/" + self.node_id,
+                "capacity",
+                {
+                    "pressure": pressure,
+                    "resource_usage": dict(usage),
+                    "observed_at": usage.get("observed_at", heartbeat.sent_at),
+                    "source": "authenticated-local-node-heartbeat",
+                    "thresholds": {
+                        "critical_free_ratio": 0.05,
+                        "high_free_ratio": 0.15,
+                        "medium_free_ratio": 0.25,
+                        "critical_load_per_cpu": 2.0,
+                        "high_load_per_cpu": 1.5,
+                        "medium_load_per_cpu": 1.0,
+                    },
+                },
+            )
 
     def _cleanup_stale_secret_env_files(self) -> None:
         if not os.path.isdir(self.secret_tmp_dir):
