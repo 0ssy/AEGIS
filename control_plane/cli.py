@@ -262,6 +262,12 @@ class AegisAPIClient:
     def assess(self, subject):
         return self.request("POST", "/v1/intelligence/assessments", {"subject": subject})
 
+    def assessment_history(self, subject, limit=100):
+        from urllib.parse import urlencode
+        return self.request("GET", "/v1/intelligence/assessments?" + urlencode({
+            "subject": subject, "limit": limit,
+        }))
+
     def service_events(
         self, project_id: str, environment_id: str, service_id: str,
         *, after_id: int = 0, timeout_seconds: int = 15,
@@ -401,6 +407,9 @@ def build_parser() -> argparse.ArgumentParser:
     evidence.add_argument("payload_file")
     assessment = sub.add_parser("assess", help="Create an evidence-linked advisory assessment")
     assessment.add_argument("subject")
+    assessment_history = sub.add_parser("assessment-history", help="List persisted assessments without creating a new one")
+    assessment_history.add_argument("subject")
+    assessment_history.add_argument("--limit", type=int, default=100)
     deploy = sub.add_parser("deploy", help="Submit a deployment request JSON file")
     deploy.add_argument("request_file")
     secret_put = sub.add_parser("secret-put", help="Create or rotate a project secret from a protected file")
@@ -498,6 +507,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.record_evidence(args.subject, args.evidence_type, payload)
         elif args.command == "assess":
             status, result = client.assess(args.subject)
+        elif args.command == "assessment-history":
+            status, result = client.assessment_history(args.subject, args.limit)
         elif args.command == "deploy":
             status, result = client.deploy_file(args.request_file)
         elif args.command == "secret-put":
