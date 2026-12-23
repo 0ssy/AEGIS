@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
 from .authorization import AuthorizationStore
-from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError
+from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
 from .backup_crypto import BackupEncryptionError
@@ -150,6 +150,7 @@ class AegisHTTPAPI:
         authorization_store: Optional[AuthorizationStore] = None,
         api_principal_id: str = "local-api",
         provider_catalog: Optional[ProviderCatalog] = None,
+        provider_adapters: Optional[Mapping[str, Any]] = None,
         operational_evidence_store: Optional[OperationalEvidenceStore] = None,
         host: str = "127.0.0.1",
         port: int = 8765,
@@ -188,6 +189,7 @@ class AegisHTTPAPI:
             raise ValueError("api_principal_id must be a non-empty string")
         self.api_principal_id = api_principal_id
         self.provider_catalog = provider_catalog
+        self.provider_adapters = dict(provider_adapters or {})
         self.operational_evidence_store = operational_evidence_store
         self._token = bearer_token
         self.max_body_bytes = max_body_bytes
@@ -422,6 +424,18 @@ class AegisHTTPAPI:
                             raise APIError(400, "limit must be between 1 and 10000")
                         self._send(200, {"events": api.authorization_store.audit_events(limit=limit),
                                          "chain_valid": api.authorization_store.verify_audit_chain()})
+                        return
+                    if path.startswith("/v1/providers/") and path.endswith("/health") and method == "GET":
+                        if api.provider_catalog is None:
+                            raise APIError(503, "provider catalog is not configured")
+                        provider_id = unquote(path[len("/v1/providers/"):-len("/health")])
+                        if not provider_id or "/" in provider_id:
+                            raise APIError(400, "provider ID is invalid")
+                        adapter = api.provider_adapters.get(provider_id)
+                        if adapter is None:
+                            raise APIError(404, "provider adapter is not available in this runtime")
+                        result = run_provider_conformance(adapter)
+                        self._send(200 if result["healthy"] else 503, {"conformance": result})
                         return
                     if path == "/v1/providers" and method == "GET":
                         if api.provider_catalog is None:
