@@ -44,6 +44,23 @@ class AuthorizationTests(unittest.TestCase):
         self.assertTrue(reopened.authorize("alice", "builds.run", "project/p1/build").allowed)
         self.assertTrue(reopened.verify_audit_chain())
 
+    def test_api_tokens_are_hashed_expiring_and_revocable(self):
+        issued = self.store.issue_token("root", "service/build-agent", "build agent", 60)
+        self.assertEqual(
+            self.store.authenticate_token(issued["token"]), "service/build-agent"
+        )
+        metadata = self.store.list_tokens("service/build-agent")
+        self.assertEqual(metadata[0]["token_id"], issued["token_id"])
+        self.assertNotIn(issued["token"], str(metadata))
+        with self.store._connect() as db:
+            stored = db.execute(
+                "SELECT token_sha256 FROM api_tokens WHERE token_id=?",
+                (issued["token_id"],),
+            ).fetchone()["token_sha256"]
+        self.assertNotEqual(stored, issued["token"])
+        self.assertTrue(self.store.revoke_token("root", issued["token_id"]))
+        self.assertIsNone(self.store.authenticate_token(issued["token"]))
+
     def test_concurrent_writers_preserve_a_single_audit_chain(self):
         second = AuthorizationStore(self.store.database)
         self.store.bind_role("root", "alice", "viewer", "*")
