@@ -23,6 +23,8 @@ class OperationalEvidenceStore:
   with self._connect() as db:
    db.execute("CREATE TABLE IF NOT EXISTS operational_evidence(evidence_id TEXT PRIMARY KEY,subject TEXT NOT NULL,evidence_type TEXT NOT NULL,observed_at REAL NOT NULL,payload_json TEXT NOT NULL,payload_sha256 TEXT NOT NULL)")
    db.execute("CREATE TABLE IF NOT EXISTS operational_assessments(assessment_id TEXT PRIMARY KEY,subject TEXT NOT NULL,created_at REAL NOT NULL,assessment_json TEXT NOT NULL,evidence_digest TEXT NOT NULL)")
+   db.execute("CREATE TABLE IF NOT EXISTS service_dependencies(subject TEXT NOT NULL,dependent TEXT NOT NULL,dependency TEXT NOT NULL,evidence_id TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(subject,dependent,dependency))")
+   db.execute("CREATE INDEX IF NOT EXISTS idx_service_dependencies_subject ON service_dependencies(subject)")
  @contextmanager
  def _connect(self):
   db=sqlite3.connect(self.database,timeout=10)
@@ -57,6 +59,71 @@ class OperationalEvidenceStore:
   with self._connect() as db:
    rows=db.execute("SELECT assessment_json FROM operational_assessments WHERE subject=? ORDER BY created_at DESC,assessment_id DESC LIMIT ?",(subject,limit)).fetchall()
   return [json.loads(row["assessment_json"]) for row in rows]
+ def add_dependency(self,subject,dependent,dependency,evidence_id):
+  """Persist an evidence-backed directed dependency (dependent -> dependency)."""
+  if not all(isinstance(v,str) and v.strip() for v in (subject,dependent,dependency,evidence_id)):
+   raise ValueError("subject, dependent, dependency and evidence_id are required")
+  if dependent==dependency: raise ValueError("a service cannot depend on itself")
+  evidence=next((item for item in self.list_for_subject(subject) if item["evidence_id"]==evidence_id),None)
+  if evidence is None: raise IntelligenceError("dependency evidence does not belong to this subject")
+  if evidence["evidence_type"]!="dependency":
+   raise IntelligenceError("dependency edge requires dependency evidence")
+  payload=evidence["payload"]
+  if payload.get("dependent")!=dependent or payload.get("dependency")!=dependency:
+   raise IntelligenceError("dependency evidence does not describe the requested edge")
+  with self._connect() as db:
+   existing=db.execute("SELECT evidence_id FROM service_dependencies WHERE subject=? AND dependent=? AND dependency=?",(subject,dependent,dependency)).fetchone()
+   if existing:
+    if existing["evidence_id"]==evidence_id: return False
+    raise IntelligenceError("dependency edge already exists with different evidence")
+   rows=db.execute("SELECT dependent,dependency FROM service_dependencies WHERE subject=?",(subject,)).fetchall()
+   adjacency={}
+   for row in rows: adjacency.setdefault(row["dependent"],set()).add(row["dependency"])
+   pending=[dependency]; visited=set()
+   while pending:
+    current=pending.pop()
+    if current==dependent: raise IntelligenceError("dependency edge would create a cycle")
+    if current in visited: continue
+    visited.add(current); pending.extend(adjacency.get(current,()))
+   db.execute("INSERT INTO service_dependencies VALUES(?,?,?,?,?)",(subject,dependent,dependency,evidence_id,time.time()))
+  return True
+ def dependency_graph(self,subject):
+  if not isinstance(subject,str) or not subject.strip(): raise ValueError("subject is required")
+  evidence={item["evidence_id"]:item for item in self.list_for_subject(subject)}
+  with self._connect() as db:
+   rows=db.execute("SELECT dependent,dependency,evidence_id,created_at FROM service_dependencies WHERE subject=? ORDER BY dependent,dependency",(subject,)).fetchall()
+  nodes=set()
+  edges=[]
+  for row in rows:
+   item=evidence.get(row["evidence_id"])
+   if item is None or item["evidence_type"]!="dependency":
+    raise IntelligenceError("dependency graph references missing or invalid evidence")
+   if item["payload"].get("dependent")!=row["dependent"] or item["payload"].get("dependency")!=row["dependency"]:
+    raise IntelligenceError("dependency graph evidence does not match its edge")
+   nodes.update((row["dependent"],row["dependency"]))
+   edges.append({"dependent":row["dependent"],"dependency":row["dependency"],"evidence_id":row["evidence_id"],"evidence_sha256":item["payload_sha256"],"created_at":row["created_at"]})
+  return {"subject":subject,"nodes":sorted(nodes),"edges":edges}
+ def trace_impacted(self,subject,failed_nodes):
+  if not isinstance(failed_nodes,(list,tuple)) or not failed_nodes or any(not isinstance(v,str) or not v.strip() for v in failed_nodes):
+   raise ValueError("failed_nodes must be a non-empty list of service names")
+  graph=self.dependency_graph(subject)
+  reverse={}
+  for edge in graph["edges"]:
+   reverse.setdefault(edge["dependency"],[]).append(edge)
+  queue=[(node,[node],[]) for node in sorted(set(failed_nodes))]
+  visited=set(failed_nodes); impacted=[]
+  while queue:
+   current,path,evidence_ids=queue.pop(0)
+   for edge in sorted(reverse.get(current,()),key=lambda item:item["dependent"]):
+    dependent=edge["dependent"]
+    if dependent in visited: continue
+    visited.add(dependent)
+    next_path=[dependent]+path
+    next_evidence=[edge["evidence_id"]]+evidence_ids
+    impacted.append({"service":dependent,"dependency_path":next_path,"evidence_ids":next_evidence,"classification":"POTENTIAL_DEPENDENCY_IMPACT","authority":"ADVISORY_ONLY"})
+    queue.append((dependent,next_path,next_evidence))
+  impacted.sort(key=lambda item:(len(item["dependency_path"]),item["service"]))
+  return {"subject":subject,"failed_nodes":sorted(set(failed_nodes)),"impacted_services":impacted,"authority":"ADVISORY_ONLY"}
  def assess(self,subject):
   evidence=self.list_for_subject(subject)
   if not evidence: raise IntelligenceError("cannot assess a subject without evidence")
