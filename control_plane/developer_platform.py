@@ -171,6 +171,14 @@ class DeveloperPlatformStore:
                 CREATE INDEX IF NOT EXISTS idx_developer_deployments_service
                     ON developer_deployments(project_id, environment_id, service_id, deployment_id DESC);
             """)
+            columns = {row["name"] for row in self._db.execute("PRAGMA table_info(developer_deployments)")}
+            for name, definition in (
+                ("source_revision", "TEXT"),
+                ("manifest_json", "TEXT"),
+                ("manifest_sha256", "TEXT"),
+            ):
+                if name not in columns:
+                    self._db.execute("ALTER TABLE developer_deployments ADD COLUMN " + name + " " + definition)
 
     def _now(self) -> str:
         value = self._clock()
@@ -373,6 +381,9 @@ class DeveloperPlatformStore:
         service_revision: int, build_id: str, status: str,
         generation: int, target_node_id: Optional[str],
         artifact_id: Optional[str] = None, reason: Optional[str] = None,
+        source_revision: Optional[str] = None,
+        manifest: Optional[Mapping[str, Any]] = None,
+        manifest_sha256: Optional[str] = None,
     ) -> dict[str, Any]:
         if not isinstance(status, str) or not status or len(status) > 64:
             raise ValueError("deployment status is invalid")
@@ -389,18 +400,22 @@ class DeveloperPlatformStore:
             "build_id": build_id, "status": status, "generation": generation,
             "target_node_id": target_node_id, "artifact_id": artifact_id,
             "reason": str(reason)[:1000] if reason is not None else None,
+            "source_revision": source_revision,
+            "manifest_json": json.dumps(dict(manifest), sort_keys=True, separators=(",", ":")) if manifest is not None else None,
+            "manifest_sha256": manifest_sha256,
             "created_at": now,
         }
         with self._lock:
             cursor = self._db.execute(
                 """INSERT INTO developer_deployments(
                     project_id,environment_id,service_id,service_revision,build_id,
-                    status,generation,target_node_id,artifact_id,reason,created_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    status,generation,target_node_id,artifact_id,reason,source_revision,
+                    manifest_json,manifest_sha256,created_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 tuple(payload[key] for key in (
                     "project_id","environment_id","service_id","service_revision",
                     "build_id","status","generation","target_node_id","artifact_id",
-                    "reason","created_at",
+                    "reason","source_revision","manifest_json","manifest_sha256","created_at",
                 )),
             )
             payload["deployment_id"] = cursor.lastrowid
