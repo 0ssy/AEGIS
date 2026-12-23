@@ -72,6 +72,7 @@ class OperationalEvidenceStore:
   if payload.get("dependent")!=dependent or payload.get("dependency")!=dependency:
    raise IntelligenceError("dependency evidence does not describe the requested edge")
   with self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
    existing=db.execute("SELECT evidence_id FROM service_dependencies WHERE subject=? AND dependent=? AND dependency=?",(subject,dependent,dependency)).fetchone()
    if existing:
     if existing["evidence_id"]==evidence_id: return False
