@@ -74,6 +74,12 @@ class TestDeveloperPlatformStore(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.store.create_environment("missing", "dev", "Development")
 
+    def test_collection_reads_reject_missing_parent_resources(self):
+        with self.assertRaises(KeyError):
+            self.store.list_environments("missing")
+        with self.assertRaises(KeyError):
+            self.store.list_services("missing", "dev")
+
     def test_service_definition_rejects_plaintext_environment_values(self):
         self.store.create_project("sample", "Sample")
         self.store.create_environment("sample", "dev", "Development")
@@ -315,6 +321,14 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         status, body = self.request("/v1/projects", token=None)
         self.assertEqual(status, 401)
         self.assertEqual(body["error"], "unauthorized")
+
+    def test_missing_parent_collection_routes_return_not_found(self):
+        status, body = self.request("/v1/projects/missing/environments")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "project not found")
+        status, body = self.request("/v1/projects/missing/environments/dev/services")
+        self.assertEqual(status, 404)
+        self.assertEqual(body["error"], "environment not found")
 
     def test_unknown_project_returns_not_found(self):
         status, body = self.request("/v1/projects/missing")
