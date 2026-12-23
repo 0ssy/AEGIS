@@ -163,5 +163,18 @@ def run_provider_conformance(provider):
   raise ProviderError("provider does not implement the AEGIS provider contract")
  ProviderCatalog._validate(descriptor); health=healthcheck()
  if not isinstance(health,dict) or not isinstance(health.get("healthy"),bool): raise ProviderError("healthcheck must return a boolean healthy field")
- details={k:v for k,v in health.items() if k.lower() not in {"credentials","secret","token","password","private_key"}}
+ def redact(value):
+  sensitive=("credential","secret","token","password","privatekey","apikey","clientsecret","authorization","accesskey")
+  if isinstance(value,dict):
+   result={}
+   for key,item in value.items():
+    name="".join(ch for ch in str(key).lower() if ch.isalnum())
+    result[str(key)]="<redacted>" if any(marker in name for marker in sensitive) else redact(item)
+   return result
+  if isinstance(value,(list,tuple)):
+   return [redact(item) for item in value]
+  if value is None or isinstance(value,(str,int,float,bool)):
+   return value
+  raise ProviderError("provider healthcheck returned a non-JSON-compatible value")
+ details=redact(health)
  return {"provider_id":descriptor.provider_id,"provider_type":descriptor.provider_type,"healthy":health["healthy"],"details":details,"provisioning_performed":False}
