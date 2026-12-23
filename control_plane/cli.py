@@ -245,6 +245,20 @@ class AegisAPIClient:
     def audit(self, limit=100):
         return self.request("GET", "/v1/audit?limit=" + str(limit))
 
+    def issue_token(self, principal_id, label="API token", expires_in_seconds=None):
+        body = {"principal_id": principal_id, "label": label}
+        if expires_in_seconds is not None:
+            body["expires_in_seconds"] = expires_in_seconds
+        return self.request("POST", "/v1/iam/tokens", body)
+
+    def list_tokens(self, principal_id=None):
+        from urllib.parse import urlencode
+        suffix = "?" + urlencode({"principal_id": principal_id}) if principal_id else ""
+        return self.request("GET", "/v1/iam/tokens" + suffix)
+
+    def revoke_token(self, token_id):
+        return self.request("POST", "/v1/iam/tokens/revoke", {"token_id": token_id})
+
     def providers(self):
         return self.request("GET", "/v1/providers")
 
@@ -396,6 +410,14 @@ def build_parser() -> argparse.ArgumentParser:
     role_revoke.add_argument("scope")
     audit = sub.add_parser("audit", help="Read the tamper-evident authorization audit chain")
     audit.add_argument("--limit", type=int, default=100)
+    token_issue = sub.add_parser("token-issue", help="Issue a scoped principal API token")
+    token_issue.add_argument("principal_id")
+    token_issue.add_argument("--label", default="API token")
+    token_issue.add_argument("--expires-in", type=int)
+    token_list = sub.add_parser("token-list", help="List API token metadata without secret values")
+    token_list.add_argument("--principal-id")
+    token_revoke = sub.add_parser("token-revoke", help="Revoke an API token by ID")
+    token_revoke.add_argument("token_id")
     sub.add_parser("provider-list", help="List registered infrastructure providers")
     provider_health = sub.add_parser("provider-health", help="Run a non-destructive provider conformance check")
     provider_health.add_argument("provider_id")
@@ -485,6 +507,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             status, result = client.revoke_role(args.principal_id, args.role, args.scope)
         elif args.command == "audit":
             status, result = client.audit(args.limit)
+        elif args.command == "token-issue":
+            status, result = client.issue_token(args.principal_id, args.label, args.expires_in)
+        elif args.command == "token-list":
+            status, result = client.list_tokens(args.principal_id)
+        elif args.command == "token-revoke":
+            status, result = client.revoke_token(args.token_id)
         elif args.command == "provider-list":
             status, result = client.providers()
         elif args.command == "provider-health":
