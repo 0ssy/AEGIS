@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from intelligence.operations_intelligence import (
@@ -63,6 +64,30 @@ class DependencyGraphTests(unittest.TestCase):
         self.store.add_dependency(subject, "database", "storage", second)
         with self.assertRaisesRegex(IntelligenceError, "cycle"):
             self.store.add_dependency(subject, "storage", "api", third)
+
+    def test_concurrent_opposite_edges_cannot_create_a_cycle(self):
+        subject = "project/concurrent"
+        forward = self.evidence(subject, "api", "database")
+        reverse = self.evidence(subject, "database", "api")
+
+        def add(dependent, dependency, evidence_id):
+            try:
+                return self.store.add_dependency(
+                    subject, dependent, dependency, evidence_id
+                )
+            except IntelligenceError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda args: add(*args),
+                (
+                    ("api", "database", forward),
+                    ("database", "api", reverse),
+                ),
+            ))
+        self.assertEqual(sum(bool(result) for result in results), 1)
+        self.assertEqual(len(self.store.dependency_graph(subject)["edges"]), 1)
 
     def test_dependency_requires_matching_evidence_for_same_subject(self):
         evidence_id = self.evidence("project-a", "api", "database")
