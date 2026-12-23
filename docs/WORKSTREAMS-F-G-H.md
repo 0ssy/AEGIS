@@ -109,13 +109,17 @@ operational acceptance, and documentation evidence all pass.
 - External adapters and credential isolation/rotation.
 - Durable local volume provision/deprovision operations with idempotency keys,
   quota admission, a persistent operation ledger, restart-visible RUNNING
-  operations and authenticated API/CLI-queryable operation history. External
-  provider reconciliation, billing, support and provider failure isolation
-  remain open.
+  operations, provider-observed recovery for volume operations, and scoped
+  authenticated API/CLI history. External cloud reconciliation, billing,
+  support and provider failure isolation remain open.
 - Cross-provider portability and conformance test suite.
 - AEGIS-operated hosting needs real infrastructure, isolation, monitoring,
   backup, incident response, billing, capacity planning, and runbooks.
   A provider catalog is not a hosting service.
+
+## Security documentation
+
+The engineering threat model, trust boundaries, implemented mitigations, residual risks and local deployment controls are documented in [THREAT-MODEL-F-G-H.md](THREAT-MODEL-F-G-H.md). It explicitly separates local deployment acceptance from independent penetration testing and external managed-hosting readiness.
 
 ## Release gates
 Each workstream requires focused and full regression tests; API/CLI/SDK
