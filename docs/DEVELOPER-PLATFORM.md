@@ -123,7 +123,7 @@ Do not expose it directly to the public Internet.
 | GET, DELETE | `/v1/projects/{project}/environments/{environment}` | Inspect/delete environment |
 | GET | `/v1/projects/{project}/environments/{environment}/services` | List services |
 | GET, PUT, DELETE | `.../services/{service}` | Read/create/update/delete service |
-| POST | `.../services/{service}/deploy` | Build and deploy stored revision |
+| POST | `.../services/{service}/deploy` | Build and deploy stored revision |\n| POST | `.../services/{service}/rollout` | Start a configured health-gated progressive rollout |
 | GET | `.../services/{service}/deployments` | Query deployment history |
 | GET | `.../services/{service}/events` | Stream deployment events using SSE |
 | POST | `.../services/{service}/promote` | Promote definition to another environment |
