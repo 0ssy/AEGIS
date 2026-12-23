@@ -132,6 +132,9 @@ class LocalControlPlaneRuntime:
         self.authorization_store.bind_role(
             "bootstrap", "local-api", "organization_admin", "*"
         )
+        self.authorization_store.register_token(
+            "bootstrap", "local-api", api_token, label="local bootstrap bearer"
+        )
         self.provider_catalog = ProviderCatalog(str(self.data_dir / "providers.sqlite"))
         self.operational_evidence_store = OperationalEvidenceStore(
             str(self.data_dir / "operational-evidence.sqlite")
