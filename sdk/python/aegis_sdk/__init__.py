@@ -1,0 +1,91 @@
+"""Small dependency-free Python SDK for the AEGIS developer API."""
+from __future__ import annotations
+
+import json
+from typing import Any, Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlencode
+from urllib.request import Request, urlopen
+
+
+class AegisSDKError(RuntimeError):
+    def __init__(self, message: str, *, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+
+
+class AegisClient:
+    def __init__(self, base_url: str = "http://127.0.0.1:8765", *, token: str, timeout: float = 10.0):
+        if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
+            raise ValueError("base_url must be an absolute HTTP(S) URL")
+        if base_url.startswith("http://") and not any(
+            host in base_url for host in ("127.0.0.1", "localhost", "[::1]")
+        ):
+            raise ValueError("unencrypted HTTP is permitted only for loopback")
+        if not isinstance(token, str) or len(token) < 32:
+            raise ValueError("token must contain at least 32 characters")
+        if not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ValueError("timeout must be positive")
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.timeout = float(timeout)
+
+    def request(self, method: str, path: str, body: Optional[dict[str, Any]] = None):
+        headers = {"Accept": "application/json", "Authorization": "Bearer " + self.token}
+        data = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body, separators=(",", ":")).encode()
+        request = Request(self.base_url + path, data=data, headers=headers, method=method)
+        try:
+            with urlopen(request, timeout=self.timeout) as response:
+                return json.loads(response.read())
+        except HTTPError as exc:
+            try:
+                payload = json.loads(exc.read())
+            except Exception:
+                payload = {"error": "HTTP request failed"}
+            raise AegisSDKError(str(payload.get("error", "request failed")), status=exc.code) from exc
+        except (URLError, TimeoutError, OSError) as exc:
+            raise AegisSDKError("cannot reach AEGIS control plane") from exc
+
+    def projects(self):
+        return self.request("GET", "/v1/projects")
+
+    def create_project(self, project_id: str, name: str, description: str = ""):
+        return self.request("POST", "/v1/projects", {
+            "project_id": project_id, "name": name, "description": description,
+        })
+
+    def create_environment(self, project_id: str, environment_id: str, name: str):
+        return self.request("POST", f"/v1/projects/{quote(project_id, safe='')}/environments", {
+            "environment_id": environment_id, "name": name,
+        })
+
+    def publish_service(self, project_id: str, environment_id: str, service_id: str, definition: dict):
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(environment_id, safe='')}"
+            f"/services/{quote(service_id, safe='')}"
+        )
+        return self.request("PUT", path, definition)
+
+    def deploy_service(self, project_id: str, environment_id: str, service_id: str):
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(environment_id, safe='')}"
+            f"/services/{quote(service_id, safe='')}/deploy"
+        )
+        return self.request("POST", path, {})
+
+    def deployment_history(self, project_id: str, environment_id: str, service_id: str, *, limit: int = 50):
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(environment_id, safe='')}"
+            f"/services/{quote(service_id, safe='')}/deployments?{urlencode({'limit': limit})}"
+        )
+        return self.request("GET", path)
+
+    def promote_service(self, project_id: str, source_environment: str, service_id: str, target_environment: str):
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(source_environment, safe='')}"
+            f"/services/{quote(service_id, safe='')}/promote"
+        )
+        return self.request("POST", path, {"target_environment_id": target_environment})
