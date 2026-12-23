@@ -58,6 +58,17 @@ class ProviderCatalog:
   parsed=urlsplit(d.endpoint)
   if parsed.scheme not in {"http","https"} or not parsed.hostname:
    raise ValueError("provider endpoint must be an absolute HTTP(S) URL")
+  if parsed.username is not None or parsed.password is not None:
+   raise ValueError("provider endpoint must not embed credentials")
+  if parsed.query or parsed.fragment:
+   raise ValueError("provider endpoint must not contain query parameters or fragments")
+  try:
+   parsed.port
+  except ValueError as exc:
+   raise ValueError("provider endpoint contains an invalid port") from exc
+  loopback_hosts={"localhost","127.0.0.1","::1"}
+  if parsed.scheme=="http" and parsed.hostname.lower() not in loopback_hosts:
+   raise ValueError("non-loopback provider endpoints must use HTTPS")
  @staticmethod
  def _encode(d):
   c=d.capabilities
