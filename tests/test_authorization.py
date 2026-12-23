@@ -69,6 +69,22 @@ class AuthorizationTests(unittest.TestCase):
             )
         self.assertFalse(self.store.verify_audit_chain())
 
+    def test_audit_event_cursor_pagination(self):
+        self.store.bind_role("root", "alice", "viewer", "*")
+        self.store.authorize("alice", "telemetry.read", "org/acme")
+        first = self.store.audit_events(limit=1, after_sequence=0)
+        second = self.store.audit_events(
+            limit=1, after_sequence=first[-1]["sequence"]
+        )
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertGreater(second[0]["sequence"], first[0]["sequence"])
+        self.assertEqual([], self.store.audit_events(
+            limit=10, after_sequence=second[-1]["sequence"]
+        ))
+        with self.assertRaises(ValueError):
+            self.store.audit_events(after_sequence=-1)
+
     def test_restart(self):
         self.store.bind_role("root", "alice", "developer", "project/p1/*")
         reopened = AuthorizationStore(self.store.database)
