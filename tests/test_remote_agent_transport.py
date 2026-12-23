@@ -76,13 +76,26 @@ def make_certs(directory):
     ca_certificate.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
     run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"server.key"),
          "-out",str(path/"server.csr"),"-subj","/CN=localhost"])
-    (path/"server.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n")
+    (path/"server.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
+    )
     run(["x509","-req","-in",str(path/"server.csr"),"-CA",str(path/"ca.crt"),
          "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"server.crt"),
          "-days","2","-extfile",str(path/"server.ext")])
     run(["req","-newkey","rsa:2048","-nodes","-keyout",str(path/"client.key"),
          "-out",str(path/"client.csr"),"-subj","/CN=AEGIS-Test-Controller"])
-    (path/"client.ext").write_text("extendedKeyUsage=clientAuth\n")
+    (path/"client.ext").write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=clientAuth\n"
+        "subjectKeyIdentifier=hash\n"
+        "authorityKeyIdentifier=keyid,issuer\n"
+    )
     run(["x509","-req","-in",str(path/"client.csr"),"-CA",str(path/"ca.crt"),
          "-CAkey",str(path/"ca.key"),"-CAcreateserial","-out",str(path/"client.crt"),
          "-days","2","-extfile",str(path/"client.ext")])
