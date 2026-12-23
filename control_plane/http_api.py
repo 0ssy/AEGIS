@@ -244,6 +244,9 @@ class AegisHTTPAPI:
                 return False
 
             def _body(self) -> Mapping[str, Any]:
+                cached = getattr(self, "_cached_body", None)
+                if cached is not None:
+                    return cached
                 raw_length = self.headers.get("Content-Length")
                 if raw_length is None or not raw_length.isdigit():
                     raise APIError(411, "Content-Length is required")
@@ -258,6 +261,7 @@ class AegisHTTPAPI:
                     raise APIError(400, "request body must be valid JSON") from exc
                 if not isinstance(value, dict):
                     raise APIError(400, "request body must be a JSON object")
+                self._cached_body = value
                 return value
 
             def _dispatch(self, method: str) -> None:
@@ -284,7 +288,21 @@ class AegisHTTPAPI:
                     parts = [part for part in path.split("/") if part]
                     if scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "projects"]:
                         scope = unquote(parts[2])
-                    elif scope is None and len(parts) >= 2 and parts[0] == "v1":
+                    elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "scopes"]:
+                        scope = unquote(parts[2])
+                    elif scope is None and method in {"POST", "PUT"} and (
+                        path in {"/v1/deployments", "/v1/intelligence/evidence",
+                                 "/v1/intelligence/assessments"}
+                        or path.startswith("/v1/nodes/")
+                    ):
+                        body_scope = self._body().get("scope")
+                        if isinstance(body_scope, str) and body_scope.strip():
+                            scope = body_scope
+                        elif path.startswith("/v1/intelligence/"):
+                            subject = self._body().get("subject")
+                            if isinstance(subject, str) and subject.startswith("project/"):
+                                scope = subject[len("project/"):]
+                    if scope is None and len(parts) >= 2 and parts[0] == "v1":
                         reserved = {"projects", "deployments", "builds", "providers", "intelligence",
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
                         scope = unquote(parts[1]) if parts[1] not in reserved else None
