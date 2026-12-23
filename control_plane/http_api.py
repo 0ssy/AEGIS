@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .builds import BuildRequest
 from .authorization import AuthorizationStore
-from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor
+from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
 from .developer_platform import DeveloperPlatformError, DeveloperPlatformStore
 from .backup_crypto import BackupEncryptionError
@@ -441,6 +441,12 @@ class AegisHTTPAPI:
                                 provider_type=payload["provider_type"], endpoint=payload["endpoint"],
                                 capabilities=ProviderCapabilities(**payload["capabilities"]),
                                 enabled=payload.get("enabled", True))
+                            try:
+                                api.provider_catalog.get(descriptor.provider_id)
+                            except ProviderError:
+                                pass
+                            else:
+                                raise APIError(409, "provider ID is already registered; provider replacement is not supported")
                             api.provider_catalog.register(descriptor)
                         except (TypeError, ValueError) as exc:
                             raise APIError(400, "invalid provider descriptor: " + str(exc)) from exc
