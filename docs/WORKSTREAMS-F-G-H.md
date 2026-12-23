@@ -112,3 +112,9 @@ until every listed release gate is evidenced and reviewed.
   and Docker/Linux local acceptance lab guide at
   [FGH local acceptance lab](FGH-LOCAL-ACCEPTANCE-LAB.md). Exact-head CI is
   pending; F/G/H remain IN PROGRESS and external release gates remain open.
+
+- 2026-12-23: Added Ed25519 audit-chain checkpoint signing and verification,
+  including rejection of tampered checkpoints, wrong public keys, non-Ed25519
+  signing keys, malformed anchors and corrupted source audit chains. This
+  provides cryptographic anchoring material but does not itself provide
+  external WORM storage or key custody.
