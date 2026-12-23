@@ -67,8 +67,13 @@ class ProviderCatalog:
   d=json.loads(raw); c=d["capabilities"]; caps=ProviderCapabilities(**{**c,"regions":tuple(c["regions"]),"architectures":tuple(c["architectures"])})
   return ProviderDescriptor(d["provider_id"],d["display_name"],d["provider_type"],d["endpoint"],caps,d["enabled"])
  def register(self,descriptor):
+  """Register a provider ID exactly once; identity replacement is forbidden."""
   self._validate(descriptor); now=time.time(); encoded=self._encode(descriptor)
-  with self._connect() as db: db.execute("INSERT INTO providers VALUES(?,?,?,?) ON CONFLICT(provider_id) DO UPDATE SET descriptor_json=excluded.descriptor_json,updated_at=excluded.updated_at",(descriptor.provider_id,encoded,now,now))
+  try:
+   with self._connect() as db:
+    db.execute("INSERT INTO providers VALUES(?,?,?,?)",(descriptor.provider_id,encoded,now,now))
+  except sqlite3.IntegrityError as exc:
+   raise ProviderError("provider ID is already registered; replacement is not supported") from exc
  def get(self,provider_id):
   with self._connect() as db: row=db.execute("SELECT descriptor_json FROM providers WHERE provider_id=?",(provider_id,)).fetchone()
   if row is None: raise ProviderError("provider not found")
