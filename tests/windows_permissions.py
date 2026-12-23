@@ -1,6 +1,7 @@
 """Permission assertions that validate POSIX modes and Windows ACLs."""
 from __future__ import annotations
 
+import csv
 import os
 from pathlib import Path
 import subprocess
@@ -25,12 +26,14 @@ def assert_private_path(
         testcase.assertEqual(target.stat().st_mode & 0o777, expected)
         return
 
-    username = os.environ.get("USERNAME") or os.environ.get("USER") or ""
-    domain = os.environ.get("USERDOMAIN")
-    account = f"{domain}\{username}" if domain else username
-    testcase.assertTrue(username, "could not determine current Windows account")
-    icacls = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icacls.exe"
+    system_root = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    whoami = system_root / "System32" / "whoami.exe"
+    rows = list(csv.reader(_run([str(whoami), "/user", "/fo", "csv", "/nh"]).splitlines()))
+    testcase.assertTrue(rows and len(rows[0]) >= 2, "could not read current Windows identity")
+    account, sid = rows[0][0].strip(), rows[0][1].strip()
+    testcase.assertRegex(sid, r"^S-1-\d+(?:-\d+)+$")
+    icacls = system_root / "System32" / "icacls.exe"
     acl = _run([str(icacls), str(target)])
-    testcase.assertIn(account, acl, "current user has no explicit ACL entry")
+    testcase.assertTrue(account in acl or sid in acl, "current user has no explicit ACL entry")
     testcase.assertRegex(acl, r"\(F\)")
     testcase.assertNotRegex(acl, r"(?i)(Everyone|Authenticated Users|BUILTIN\\Users)")
