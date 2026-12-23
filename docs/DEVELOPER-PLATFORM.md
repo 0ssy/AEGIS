@@ -230,8 +230,10 @@ additional infrastructure or trust boundaries:
 - Git sources are local repositories under allowed build roots; remote Git
   provider OAuth/webhook ingestion and credential brokering are not enabled.
 - The dashboard is a local operator/developer console, not a multi-user hosted
-  SaaS UI. The API uses the existing single bearer token, not organization
-  identity or RBAC.
+  SaaS UI. The local runtime now maps its single bootstrap bearer credential
+  to a scoped organization-administrator principal and enforces RBAC at the
+  API boundary. This is a single-principal bootstrap mode, not OIDC, MFA,
+  multi-user federation, or hosted organization identity.
 - Environment promotion copies a service definition and advances its target
   generation. Progressive traffic shifting/rollback still depends on the
   separately configured rollout and ingress adapters, and stateful cross-node
@@ -244,3 +246,40 @@ additional infrastructure or trust boundaries:
 These boundaries are deliberate: AEGIS fails closed rather than claiming a
 registry, remote builder, multi-tenant identity system, or safe cross-node
 rollout that has not been operationally accepted.
+
+
+## F/G/H control-plane integration increment
+
+The local runtime now creates durable IAM, provider-catalogue, and operational
+evidence databases under its protected data directory:
+- `iam.sqlite`: role bindings and hash-chained authorization audit events.
+- `providers.sqlite`: provider descriptors and declared capabilities.
+- `operational-evidence.sqlite`: heartbeat-derived health/deployment evidence
+  and evidence-linked assessments.
+
+When an AuthorizationStore is supplied to the HTTP API, every authenticated
+control-plane request is checked against a permission and resource scope.
+Denied requests return HTTP 403 and the denial is written to the audit chain.
+The local runtime's existing single bearer token maps to the bootstrap
+`local-api` organization-administrator principal. This is intentionally a
+single-user local bootstrap arrangement; it must not be presented as OIDC or
+multi-tenant identity.
+
+New authenticated endpoints:
+- `GET /v1/audit?limit=100`: audit events and hash-chain verification status.
+- `GET|POST /v1/providers`: list and register provider descriptors.
+- `POST /v1/intelligence/evidence`: append a typed evidence record.
+- `GET|POST /v1/intelligence/assessments`: assess a subject with recorded
+  evidence. Assessments are advisory and cannot execute remediation.
+
+The local node heartbeat path now records workload health evidence per node
+and deployment-state evidence per project scope. It records the observation
+time, source, workload count and observed status summary. This is not yet
+host-level capacity telemetry or fleet-wide causal intelligence.
+
+These endpoints and stores are an integration increment, not completion of
+F, G or H. Human/service identity federation, tenant isolation, remote audit
+retention, telemetry from every remote node and subsystem, graph-based
+correlation, forecasting, policy-approved remediation, real provider
+provisioning adapters, quotas, billing and production hosting operations
+remain release gates in `docs/WORKSTREAMS-F-G-H.md`.
