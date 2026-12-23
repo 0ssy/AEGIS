@@ -59,6 +59,16 @@ class AuthorizationTests(unittest.TestCase):
             )
         self.assertFalse(self.store.verify_audit_chain())
 
+    def test_hash_chain_verification_fails_closed_on_malformed_event_json(self):
+        self.store.bind_role("root", "alice", "viewer", "*")
+        with self.store._connect() as db:
+            db.execute("DROP TRIGGER audit_no_update")
+            db.execute(
+                "UPDATE audit_events SET details_json=? WHERE sequence=1",
+                ("{malformed",),
+            )
+        self.assertFalse(self.store.verify_audit_chain())
+
     def test_restart(self):
         self.store.bind_role("root", "alice", "developer", "project/p1/*")
         reopened = AuthorizationStore(self.store.database)
