@@ -166,10 +166,12 @@ class OperationalEvidenceStore:
   availability=good/total
   allowed_error=1.0-float(target)
   consumed=((total-good)/total)/allowed_error
+  consumed=round(consumed,12)
+  availability=round(availability,12)
   result.update({"status":"MET" if availability >= target else "BREACHED",
                  "availability":availability,
                  "error_budget_consumed":consumed,
-                 "error_budget_remaining":max(0.0,1.0-consumed)})
+                 "error_budget_remaining":round(max(0.0,1.0-consumed),12)})
   return result
  def assess(self,subject):
   evidence=self.list_for_subject(subject)
