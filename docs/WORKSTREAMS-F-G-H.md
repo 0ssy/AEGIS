@@ -56,6 +56,11 @@ operational acceptance, and documentation evidence all pass.
 - The local runtime now records node health, project deployment and resource
   capacity evidence from authenticated local-node heartbeats, with explicit
   CPU-load and free-capacity thresholds.
+- The mTLS heartbeat listener emits a callback only after signature, credential,
+  replay, freshness and peer-certificate validation, and only for a newly
+  accepted heartbeat. The local runtime wires this callback into the same
+  evidence pipeline for remote nodes, preserving the reporting node identity
+  and an explicit `authenticated-mtls-remote-node-heartbeat` provenance tag.
 - Authenticated HTTP endpoints accept typed evidence and return assessments;
   CLI commands expose evidence ingestion and assessment retrieval.
 - Evidence-backed service dependency DAG with subject isolation,
@@ -172,3 +177,10 @@ until every listed release gate is evidenced and reviewed.
   fields are redacted; non-JSON-compatible adapter values fail closed rather
   than reaching response serialization. Regression tests cover nested secret
   fields and unsupported values.
+
+- 2026-12-23: Integrated accepted, non-duplicate mTLS remote-node heartbeats
+  into operational evidence ingestion. The heartbeat HTTP server now exposes
+  a validated callback after cryptographic and replay checks; runtime evidence
+  records retain the remote node identity and source provenance. Added transport
+  regression assertions for callback delivery and sequence ordering. Exact-head
+  CI pending.

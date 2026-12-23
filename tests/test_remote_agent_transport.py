@@ -484,8 +484,10 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 repository=repository,credentials=credentials,replay_guard=ReplayGuard(),
                 clock=lambda:NOW,
             )
+            observed_heartbeats=[]
             server=ControlPlaneHeartbeatHTTPServer(
                 receiver,host="127.0.0.1",port=0,
+                on_heartbeat=lambda heartbeat, receipt: observed_heartbeats.append((heartbeat, receipt)),
                 server_cert=str(certs/"server.crt"),server_key=str(certs/"server.key"),
                 client_ca=str(certs/"ca.crt"),
                 controller_lease_provider=lambda node_id: SimpleNamespace(
@@ -532,6 +534,8 @@ class TestRemoteCommandTransport(unittest.TestCase):
                 self.assertEqual(second.sequence,2)
                 self.assertEqual(repository.load_snapshot("project-a").actual.resources,())
                 self.assertEqual(repository.node_heartbeats()[0]["sequence"],2)
+                self.assertEqual([item[0].node_id for item in observed_heartbeats], ["node-a", "node-a"])
+                self.assertEqual([item[1].sequence for item in observed_heartbeats], [1, 2])
             finally:
                 server.shutdown()
                 thread.join(timeout=3)

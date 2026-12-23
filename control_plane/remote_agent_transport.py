@@ -1162,6 +1162,9 @@ class ControlPlaneHeartbeatHTTPServer:
             context.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
         self.peer_identity_verifier = peer_identity_verifier
         self.controller_lease_provider = controller_lease_provider
+        if on_heartbeat is not None and not callable(on_heartbeat):
+            raise ValueError("on_heartbeat must be callable")
+        self.on_heartbeat = on_heartbeat
         outer = self
 
         class Handler(BaseHTTPRequestHandler):

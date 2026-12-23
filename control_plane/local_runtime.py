@@ -631,7 +631,7 @@ class LocalControlPlaneRuntime:
                     "node_id": node_id,
                     "observed_at": heartbeat.sent_at,
                     "workload_count": len(resources),
-                    "source": "authenticated-local-node-heartbeat",
+                    "source": source,
                 },
             )
         health = getattr(heartbeat, "health", {})
@@ -661,13 +661,13 @@ class LocalControlPlaneRuntime:
             elif any(ratio <= 0.25 for ratio in ratios) or (load_per_cpu is not None and load_per_cpu >= 1.0):
                 pressure = "medium"
             self.operational_evidence_store.record(
-                "node/" + self.node_id,
+                "node/" + node_id,
                 "capacity",
                 {
                     "pressure": pressure,
                     "resource_usage": dict(usage),
                     "observed_at": usage.get("observed_at", heartbeat.sent_at),
-                    "source": "authenticated-local-node-heartbeat",
+                    "source": source,
                     "thresholds": {
                         "critical_free_ratio": 0.05,
                         "high_free_ratio": 0.15,
