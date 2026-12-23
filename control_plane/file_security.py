@@ -3,15 +3,24 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import subprocess
 
 
-def _windows_account() -> str:
-    username = os.environ.get("USERNAME") or os.environ.get("USER")
-    domain = os.environ.get("USERDOMAIN")
-    if not username:
-        raise OSError("could not determine the current Windows account")
-    return f"{domain}\\{username}" if domain else username
+def _windows_user_sid() -> str:
+    system_root = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    whoami = system_root / "System32" / "whoami.exe"
+    process = subprocess.Popen(
+        [str(whoami), "/user", "/fo", "list"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    stdout, stderr = process.communicate()
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, [str(whoami)], output=stdout, stderr=stderr)
+    match = re.search(r"\\b(S-1-\\d+(?:-\\d+)+)\\b", stdout)
+    if match is None:
+        raise OSError("could not determine the current Windows user SID")
+    return match.group(1)
 
 
 def _run_icacls(command: list[str]) -> None:
@@ -37,9 +46,9 @@ def secure_private_path(path: str | Path, *, directory: bool = False) -> Path:
         return target
 
     icacls = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icacls.exe"
-    account = _windows_account()
+    sid = _windows_user_sid()
     _run_icacls([str(icacls), str(target), "/reset"])
     _run_icacls([str(icacls), str(target), "/inheritance:r"])
     permission = "(OI)(CI)F" if directory else "F"
-    _run_icacls([str(icacls), str(target), "/grant:r", f"{account}:{permission}"])
+    _run_icacls([str(icacls), str(target), "/grant:r", f"*{sid}:{permission}"])
     return target
