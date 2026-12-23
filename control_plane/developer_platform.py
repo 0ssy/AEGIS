@@ -273,6 +273,10 @@ class DeveloperPlatformStore:
     def list_environments(self, project_id: str) -> tuple[Environment, ...]:
         project_id = _identifier(project_id, "project_id")
         with self._lock:
+            if self._db.execute(
+                "SELECT 1 FROM developer_projects WHERE project_id=?", (project_id,)
+            ).fetchone() is None:
+                raise KeyError(project_id)
             rows = self._db.execute(
                 "SELECT * FROM developer_environments WHERE project_id=? ORDER BY environment_id",
                 (project_id,),
@@ -336,6 +340,11 @@ class DeveloperPlatformStore:
         project_id = _identifier(project_id, "project_id")
         environment_id = _identifier(environment_id, "environment_id")
         with self._lock:
+            if self._db.execute(
+                "SELECT 1 FROM developer_environments WHERE project_id=? AND environment_id=?",
+                (project_id, environment_id),
+            ).fetchone() is None:
+                raise KeyError((project_id, environment_id))
             rows = self._db.execute(
                 "SELECT * FROM developer_services WHERE project_id=? AND environment_id=? ORDER BY service_id",
                 (project_id, environment_id),
