@@ -67,7 +67,9 @@ operational acceptance, and documentation evidence all pass.
   are integrated into the control plane.
 - Each local runtime registers an `aegis-local` provider adapter backed by the
   existing deployment service and volume/snapshot/backup operations. Its
-  conformance check is refreshed after runtime startup.
+  conformance check is refreshed after runtime startup and exposed through an
+  authenticated health endpoint and CLI command. The provider is registered
+  only after the controller lease is acquired.
 
 ### Remaining acceptance work
 - Production local/self-managed adapters for compute, storage, networking,
