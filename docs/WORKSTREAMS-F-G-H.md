@@ -12,7 +12,10 @@ operational acceptance, and documentation evidence all pass.
   organization administrator roles.
 - Explicit grant/revoke and deny-by-default authorization decisions.
 - Append-only audit records protected by database update/delete triggers and
-  a SHA-256 hash chain with a verification routine.
+  a SHA-256 hash chain with a verification routine. Verification streams the
+  complete log in bounded batches (not only the first 10,000 records) and
+  fails closed when an event payload is malformed. Regression coverage
+  tampers with an event after record 10,000 and injects malformed JSON.
 - Every authorization allow and denial is recorded.
 - The HTTP API now enforces permission checks when an AuthorizationStore is
   configured, returning 403 for denied actions.
@@ -66,6 +69,10 @@ operational acceptance, and documentation evidence all pass.
 - Provider adapter protocol and non-destructive health/conformance check.
 - Conformance output redacts common credential fields and records that no
   provisioning occurred.
+- Provider descriptors reject embedded URL credentials, query strings and
+  fragments. Non-loopback provider endpoints must use HTTPS; plain HTTP is
+  limited to loopback development endpoints. The OpenAPI contract documents
+  immutable provider IDs and HTTP 409 on attempted replacement.
 - Authenticated provider catalogue list/register endpoints and CLI workflows
   are integrated into the control plane.
 - Each local runtime registers an `aegis-local` provider adapter backed by the
@@ -93,3 +100,15 @@ green CI on the exact PR head and merge commit.
 
 **Current status: F, G, and H are IN PROGRESS.** Do not change these statuses
 until every listed release gate is evidenced and reviewed.
+
+
+## Change log
+
+- 2026-12-23: Fixed complete audit-chain verification beyond the former
+  10,000-event cap; malformed event JSON now fails verification closed.
+  Added regression coverage for a 10,005-event chain and tampering beyond the
+  old cap. Hardened provider endpoint validation against embedded credentials,
+  query/fragment leakage and remote plaintext HTTP. Added a Windows/PowerShell
+  and Docker/Linux local acceptance lab guide at
+  [FGH local acceptance lab](FGH-LOCAL-ACCEPTANCE-LAB.md). Exact-head CI is
+  pending; F/G/H remain IN PROGRESS and external release gates remain open.
