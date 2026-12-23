@@ -187,8 +187,8 @@ Execute and inspect the durable ledger:
 
 ```powershell
 python -m control_plane.cli provider-operation local-NODE_ID provision-volume.json
-python -m control_plane.cli provider-operations --state RUNNING
-python -m control_plane.cli provider-operations --state SUCCEEDED
+python -m control_plane.cli provider-operations --scope project-a --state RUNNING
+python -m control_plane.cli provider-operations --scope project-a --state SUCCEEDED
 ```
 
 Replace `local-NODE_ID` with the registered local provider ID returned by
