@@ -22,6 +22,13 @@ operational acceptance, and documentation evidence all pass.
 - Authenticated IAM API and CLI endpoints list, grant, and revoke scoped roles.
 - API tokens are stored as SHA-256 digests, support expiry and revocation, and
   authenticate requests as the token's principal.
+- Optional RS256 OIDC bearer-token verification validates the exact issuer,
+  API audience/authorized party, signature, key ID, expiry, issue time, not-before
+  time and configured maximum lifetime. JWKS are fetched only from configured
+  HTTPS endpoints, cached with bounded lifetime, and refreshed for unknown key
+  IDs. Optional MFA enforcement checks signed `amr`/`acr` claims. OIDC subjects
+  map to stable opaque principal IDs; all permissions still come from AEGIS
+  scoped RBAC, never untrusted identity-provider group claims.
 - The local runtime provisions a durable IAM store and registers its single
   bootstrap bearer token to an organization-administrator principal.
 - Project resource paths are mapped to project scopes; cross-project denial
@@ -31,8 +38,9 @@ operational acceptance, and documentation evidence all pass.
 - Bind authenticated human/service principals to API, CLI, dashboard, SDK,
   node identity, and developer-platform operations.
 - Organization/tenant ownership and isolation tests for every resource type.
-- Policy-as-code, policy versioning, break-glass, separation of duties,
-  session lifecycle, MFA/OIDC, and credential lifecycle.
+- Browser-based SSO authorization-code flow (PKCE/state/nonce), identity-provider
+  provisioning/lifecycle and service identity federation; policy-as-code,
+  policy versioning, break-glass, separation of duties, and session lifecycle.
 - External/WORM audit export, key-backed signatures, tamper and restore drills.
 - Secret access authorization, redaction review, threat model, penetration,
   fuzz, dependency and supply-chain tests.
@@ -118,3 +126,9 @@ until every listed release gate is evidenced and reviewed.
   signing keys, malformed anchors and corrupted source audit chains. This
   provides cryptographic anchoring material but does not itself provide
   external WORM storage or key custody.
+
+- 2026-12-23: Added strict RS256 OIDC bearer-token verification and optional
+  HTTP API authentication integration. OIDC identities are mapped to opaque
+  principals and remain subject to scoped RBAC. MFA claim enforcement is
+  configurable. Browser SSO/authorization-code flow, provider provisioning,
+  federation and live IdP acceptance remain open gates.
