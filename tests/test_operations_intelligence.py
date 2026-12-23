@@ -13,6 +13,13 @@ class IntelligenceTests(unittest.TestCase):
   self.assertEqual("CRITICAL",a.severity); self.assertIn("reservations",a.recommended_next_steps[0])
  def test_empty_rejected(self):
   with self.assertRaises(IntelligenceError): self.store.assess("empty")
+ def test_assessments_are_durable_and_listable_without_reassessment(self):
+  self.store.record("node/n1","health",{"status":"offline"})
+  created=self.store.assess("node/n1")
+  listed=self.store.list_assessments("node/n1")
+  self.assertEqual(len(listed),1)
+  self.assertEqual(listed[0]["assessment_id"],created.assessment_id)
+  self.assertEqual(listed[0]["authority"],"ADVISORY_ONLY")
  def test_healthy_not_global_claim(self):
   self.store.record("node/n1","health",{"status":"healthy"}); a=self.store.assess("node/n1")
   self.assertEqual("INFO",a.severity); self.assertIn("not proof",a.recommended_next_steps[0])
