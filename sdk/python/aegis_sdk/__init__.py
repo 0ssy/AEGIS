@@ -90,6 +90,13 @@ class AegisClient:
         )
         return self.request("GET", path)
 
+    def rollout_service(self, project_id: str, environment_id: str, service_id: str, target_node_id: str):
+        path = (
+            f"/v1/projects/{quote(project_id, safe='')}/environments/{quote(environment_id, safe='')}"
+            f"/services/{quote(service_id, safe='')}/rollout"
+        )
+        return self.request("POST", path, {"target_node_id": target_node_id})
+
     def artifacts(self):
         return self.request("GET", "/v1/artifacts")
 
