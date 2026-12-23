@@ -542,6 +542,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
             store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
             store.bind_role("bootstrap", "local-api", "viewer", "*")
             self.api.authorization_store = store
             status, body = self.request("/v1/scopes")
@@ -558,6 +559,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
             store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
             store.bind_role("bootstrap", "local-api", "organization_admin", "*")
             self.api.authorization_store = store
             status, bound = self.request("/v1/iam/roles", method="POST", body={
@@ -584,6 +586,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         from control_plane.authorization import AuthorizationStore
         with tempfile.TemporaryDirectory() as directory:
             store = AuthorizationStore(str(Path(directory) / "iam.sqlite"))
+            store.register_token("bootstrap", "local-api", TOKEN)
             store.bind_role("bootstrap", "local-api", "viewer", "project/project-a/*")
             self.api.authorization_store = store
             status, _ = self.request("/v1/projects/project-a")
@@ -599,6 +602,7 @@ class TestAegisHTTPAPI(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             auth = AuthorizationStore(str(root / "iam.sqlite"))
+            auth.register_token("bootstrap", "local-api", TOKEN)
             auth.bind_role("bootstrap", "local-api", "operator", "*")
             self.api.authorization_store = auth
             self.api.provider_catalog = ProviderCatalog(str(root / "providers.sqlite"))
