@@ -494,12 +494,27 @@ class AegisHTTPAPI:
                         query = parse_qs(urlsplit(self.path).query)
                         try:
                             limit = int(query.get("limit", ["100"])[0])
+                            after_sequence = int(query.get("after_sequence", ["0"])[0])
                         except ValueError as exc:
-                            raise APIError(400, "limit must be an integer") from exc
+                            raise APIError(400, "limit and after_sequence must be integers") from exc
                         if not 1 <= limit <= 10000:
                             raise APIError(400, "limit must be between 1 and 10000")
-                        self._send(200, {"events": api.authorization_store.audit_events(limit=limit),
-                                         "chain_valid": api.authorization_store.verify_audit_chain()})
+                        if after_sequence < 0:
+                            raise APIError(400, "after_sequence must be non-negative")
+                        self._send(200, {
+                            "events": api.authorization_store.audit_events(
+                                limit=limit, after_sequence=after_sequence
+                            ),
+                            "next_after_sequence": (
+                                api.authorization_store.audit_events(
+                                    limit=limit, after_sequence=after_sequence
+                                )[-1]["sequence"]
+                                if api.authorization_store.audit_events(
+                                    limit=limit, after_sequence=after_sequence
+                                ) else after_sequence
+                            ),
+                            "chain_valid": api.authorization_store.verify_audit_chain(),
+                        })
                         return
                     if path.startswith("/v1/providers/") and path.endswith("/health") and method == "GET":
                         if api.provider_catalog is None:
