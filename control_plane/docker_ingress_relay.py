@@ -155,11 +155,23 @@ class DockerIngressRelayProvider:
                     self._run(["rm", "-f", name], check=False)
                     raise RuntimeExecutionError("created ingress relay failed ownership verification")
             networks = ((item.get("NetworkSettings") or {}).get("Networks") or {})
-            if project_network not in networks:
-                self._run(["network", "connect", project_network, name])
-            state = item.get("State") or {}
-            if not state.get("Running"):
-                self._run(["start", name])
+            try:
+                if project_network not in networks:
+                    self._run(["network", "connect", project_network, name])
+                state = item.get("State") or {}
+                if not state.get("Running"):
+                    self._run(["start", name])
+                verified = self._run(["container", "inspect", name])
+                rows = json.loads(verified.stdout)
+                current = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+                if (
+                    current is None or not self._owned(current, expected)
+                    or not (current.get("State") or {}).get("Running")
+                ):
+                    raise RuntimeExecutionError("ingress relay did not remain running after start")
+            except Exception:
+                self._run(["rm", "-f", name], check=False)
+                raise
 
     def remove_workload_relays(
         self, node_id: str, scope: Optional[str], workload_id: str, generation: int,

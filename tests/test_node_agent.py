@@ -612,6 +612,87 @@ class TestDockerCLIAdapter(unittest.TestCase):
         self.assertIn("127.0.0.1:18080:8080/tcp",create_args)
         self.assertNotIn("--network=none",create_args)
 
+    def test_local_ingress_relay_keeps_host_publish_off_workload(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        network_name=adapter._network_name("node-a","project-a")
+        adapter._ensure_project_network=Mock(return_value=network_name)
+        adapter._inspect=Mock(return_value=None)
+        adapter.start_scoped(
+            "node-a","project-a","web",3,
+            {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+             "config":{"network_mode":"project","ports":[
+                 {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+             ]}},
+        )
+        commands=[call.args[0] for call in self.runner.call_args_list]
+        create=next(command for command in commands if "create" in command)
+        self.assertIn(network_name,create)
+        self.assertNotIn("--publish",create)
+        relay.ensure_workload_relays.assert_called_once()
+        self.assertEqual(relay.ensure_workload_relays.call_args.args[4],network_name)
+
+    def test_ingress_relay_start_failure_removes_candidate_and_partial_relays(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        adapter._ensure_project_network=Mock(return_value="aegis-net-test")
+        adapter._inspect=Mock(return_value=None)
+        with self.assertRaisesRegex(RuntimeExecutionError,"relay failed"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":[
+                     {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+                 ]}},
+            )
+        relay.remove_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3
+        )
+        self.assertEqual(self.runner.call_args_list[-1].args[0][-3:],
+                         ["rm","-f",adapter._name("node-a","web",3,"project-a")])
+
+    def test_stop_removes_ingress_relay_before_stopping_workload(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        adapter._owned=Mock(return_value=("aegis-workload",{"State":{"Running":True}}))
+        adapter.stop_scoped("node-a","project-a","web",3)
+        relay.remove_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3
+        )
+        self.assertEqual(self.runner.call_args.args[0][-3:],
+                         ["--time","10","aegis-workload"])
+
+    def test_restart_recreates_ingress_relay_from_persisted_workload_config(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        item={
+            "State":{"Running":True},
+            "Config":{"Labels":{"io.aegis.ports":json.dumps(ports)}},
+            "HostConfig":{"NetworkMode":"aegis-net-project"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        adapter.restart_scoped("node-a","project-a","web",3)
+        relay.ensure_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3,"aegis-net-project",ports
+        )
+        self.assertEqual(self.runner.call_args.args[0][-3:],
+                         ["--time","10","aegis-workload"])
+
     def test_managed_workload_observation_includes_project_network_and_ports(self):
         item={
             "Id":"container-id","Image":"sha256:"+"a"*64,
