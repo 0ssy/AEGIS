@@ -299,6 +299,8 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
             content = response.read()
             self.assertIn(b"<title>AEGIS | Deployment Console</title>", content)
             self.assertIn(b'id="publish-service-button" data-drawer="publish" disabled', content)
+            self.assertIn(b'const serviceId=$("service-id").value;', content)
+            self.assertNotIn(b"service-choice", content)
             for operation in (b"/v1/builds", b"/v1/artifact-tags", b"/v1/artifact-retention",
                               b"artifact-inspect", b"artifact-prune"):
                 self.assertIn(operation, content)
