@@ -217,6 +217,10 @@ class SQLiteSequenceStore:
             "CREATE TABLE IF NOT EXISTS command_sequence(node_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL)"
         )
         self._lock = threading.RLock()
+        # Sequence numbers are assigned before HTTP requests. Sharing this
+        # lock within one replay-protected transport lane prevents a later
+        # number from arriving first and making an earlier request look replayed.
+        self.send_lock = threading.RLock()
 
     def close(self):
         with self._lock:
@@ -244,6 +248,46 @@ class SQLiteSequenceStore:
             except Exception:
                 self.connection.execute("ROLLBACK")
                 raise
+
+    def current(self, node_id: str) -> int:
+        if not node_id.strip():
+            raise ValueError("node_id is required")
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT sequence FROM command_sequence WHERE node_id=?", (node_id,)
+            ).fetchone()
+            return int(row["sequence"]) if row else 0
+
+    def ensure_at_least(self, node_id: str, sequence: int) -> None:
+        if not node_id.strip():
+            raise ValueError("node_id is required")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
+            raise ValueError("sequence must be a non-negative integer")
+        with self._lock:
+            self.connection.execute("BEGIN IMMEDIATE")
+            try:
+                self.connection.execute(
+                    """
+                    INSERT INTO command_sequence(node_id,sequence) VALUES(?,?)
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        sequence=MAX(command_sequence.sequence, excluded.sequence)
+                    """,
+                    (node_id, sequence),
+                )
+                self.connection.execute("COMMIT")
+            except Exception:
+                self.connection.execute("ROLLBACK")
+                raise
+
+
+def _serialize_sequence_send(method):
+    """Keep one sequence store's numbered network requests in arrival order."""
+    def wrapped(self, *args, **kwargs):
+        with self.sequence_store.send_lock:
+            return method(self, *args, **kwargs)
+    wrapped.__name__ = method.__name__
+    wrapped.__doc__ = method.__doc__
+    return wrapped
 
 
 @dataclass(frozen=True)
@@ -570,6 +614,7 @@ class NodeAcknowledgementHTTPClient:
             raise ValueError("timeout_seconds must be positive")
         self.url = base_url.rstrip("/") + "/v1/acknowledgements"
         self.credential, self.sequence_store = credential, sequence_store
+        self.server_ca = server_ca
         self.timeout_seconds, self.signer, self.clock = timeout_seconds, signer or AcknowledgementEnvelopeSigner(), clock
         self.context = ssl.create_default_context(cafile=server_ca)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -584,10 +629,14 @@ class NodeAcknowledgementHTTPClient:
             raise ValueError("certificate_path is required")
         if not isinstance(private_key_path, str) or not private_key_path.strip():
             raise ValueError("private_key_path is required")
-        self.context.load_cert_chain(
+        context = ssl.create_default_context(cafile=self.server_ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(
             certificate_path, private_key_path, password=private_key_password
         )
+        self.context = context
 
+    @_serialize_sequence_send
     def send(self, ack: AgentCommandAcknowledgement) -> AcknowledgementReceipt:
         envelope = self.signer.sign(
             ack, self.credential, nonce=secrets.token_urlsafe(24),
@@ -708,7 +757,9 @@ class ControlPlaneAcknowledgementHTTPServer:
         self.max_body_bytes = max_body_bytes
         self.receiver = receiver
         self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
-        self.server.daemon_threads = True
+        # server_close waits for in-flight receivers so restart cannot leave an
+        # old handler racing the replacement server's durable replay state.
+        self.server.daemon_threads = False
         
 
     @property
@@ -1092,10 +1143,17 @@ class NodeHeartbeatHTTPClient:
             raise ValueError("timeout_seconds must be positive")
         self.url = base_url.rstrip("/") + "/v1/heartbeats"
         self.credential, self.sequence_store = credential, sequence_store
+        self.server_ca = server_ca
         self.timeout_seconds, self.signer = timeout_seconds, signer or HeartbeatEnvelopeSigner()
+        self._identity_lock = threading.RLock()
+        self.client_cert = str(Path(client_cert).resolve(strict=True))
+        self.client_key = str(Path(client_key).resolve(strict=True))
+        self.client_key_password = client_key_password
         self.context = ssl.create_default_context(cafile=server_ca)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(client_cert, client_key, password=client_key_password)
+        self.context.load_cert_chain(
+            self.client_cert, self.client_key, password=client_key_password
+        )
 
     def reload_identity(
         self, certificate_path: str, private_key_path: str, *,
@@ -1106,10 +1164,18 @@ class NodeHeartbeatHTTPClient:
             raise ValueError("certificate_path is required")
         if not isinstance(private_key_path, str) or not private_key_path.strip():
             raise ValueError("private_key_path is required")
-        self.context.load_cert_chain(
-            certificate_path, private_key_path, password=private_key_password
-        )
+        certificate = str(Path(certificate_path).resolve(strict=True))
+        private_key = str(Path(private_key_path).resolve(strict=True))
+        context = ssl.create_default_context(cafile=self.server_ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certificate, private_key, password=private_key_password)
+        with self._identity_lock:
+            self.client_cert = certificate
+            self.client_key = private_key
+            self.client_key_password = private_key_password
+            self.context = context
 
+    @_serialize_sequence_send
     def send(self, heartbeat: NodeHeartbeat) -> HeartbeatReceipt:
         envelope = self.signer.sign(
             heartbeat, self.credential, nonce=secrets.token_urlsafe(24),
@@ -1127,8 +1193,19 @@ class NodeHeartbeatHTTPClient:
             self.url, data=json.dumps(body, sort_keys=True).encode(),
             headers={"Content-Type": "application/json"}, method="POST",
         )
+        # Use a fresh TLS context for each connection so a listener restart
+        # cannot keep a retired certificate chain alive in a long lived client.
+        with self._identity_lock:
+            context = ssl.create_default_context(cafile=self.server_ca)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(
+                self.client_cert, self.client_key,
+                password=self.client_key_password,
+            )
+            self.context = context
+            cert_digest = hashlib.sha256(Path(self.client_cert).read_bytes()).hexdigest()
         try:
-            with urlopen(request, context=self.context, timeout=self.timeout_seconds) as response:
+            with urlopen(request, context=context, timeout=self.timeout_seconds) as response:
                 result = json.loads(response.read())
                 if not result.get("accepted"):
                     raise RemoteDeliveryError("control plane did not accept heartbeat")
@@ -1144,7 +1221,19 @@ class NodeHeartbeatHTTPClient:
             detail = exc.read().decode("utf-8", errors="replace")[:1000]
             raise RemoteDeliveryError(f"control plane returned HTTP {exc.code}: {detail}") from exc
         except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
-            raise RemoteDeliveryError(f"heartbeat delivery failed: {exc}") from exc
+            tls_exc = exc.reason if isinstance(exc, URLError) else exc
+            reason = getattr(tls_exc, "reason", None) or str(tls_exc)
+            code = getattr(tls_exc, "verify_code", None)
+            verify_message = getattr(tls_exc, "verify_message", None)
+            details = (
+                f"; tls_reason={reason}; verify_code={code}; "
+                f"verify_message={verify_message}"
+                if isinstance(tls_exc, ssl.SSLError) else ""
+            )
+            raise RemoteDeliveryError(
+                f"heartbeat delivery failed: {exc}{details}; "
+                f"client_certificate_sha256={cert_digest}; server_ca={self.server_ca}"
+            ) from exc
 
 
 class ControlPlaneHeartbeatHTTPServer:
@@ -1246,7 +1335,9 @@ class ControlPlaneHeartbeatHTTPServer:
         self.max_body_bytes, self.receiver = max_body_bytes, receiver
         self.on_heartbeat = on_heartbeat
         self.server = ReloadableTLSHTTPServer((host, port), Handler, tls_context=context)
-        self.server.daemon_threads = True
+        # server_close waits for in-flight receivers so restart cannot leave an
+        # old handler racing the replacement server's durable replay state.
+        self.server.daemon_threads = False
         
 
     @property
@@ -2071,6 +2162,7 @@ class RemoteNodeInbox:
         self.signer = signer or CommandEnvelopeSigner()
         self.clock = clock
 
+    @_serialize_sequence_send
     def accept(
         self,
         command: AgentCommand,

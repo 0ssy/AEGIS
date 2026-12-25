@@ -24,6 +24,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .pki import NodeCertificateAuthority, NodeEnrollmentService, PKIError
+from .file_security import secure_private_path
 
 
 class PKIBackupError(RuntimeError):
@@ -194,6 +195,7 @@ def restore_ca_backup(
         raise PKIBackupError("CA restore destination already exists; refusing to overwrite")
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{target.name}.restore-", dir=target.parent))
+    secure_private_path(stage, directory=True)
     published = False
     try:
         try:
@@ -217,6 +219,8 @@ def restore_ca_backup(
                         raise PKIBackupError("CA backup entry length is inconsistent")
                     output = stage / info.filename
                     with output.open("xb") as handle:
+                        if info.filename in {"ca-key.pem", "revocations.sqlite", "enrollment.sqlite"}:
+                            secure_private_path(output)
                         handle.write(data)
                         handle.flush()
                         os.fsync(handle.fileno())
@@ -225,13 +229,13 @@ def restore_ca_backup(
                 raise
             raise PKIBackupError("CA backup archive is malformed") from exc
 
-        os.chmod(stage / "ca-key.pem", 0o600)
+        secure_private_path(stage / "ca-key.pem")
         os.chmod(stage / "ca-cert.pem", 0o644)
         os.chmod(stage / "ca-crl.pem", 0o644)
-        os.chmod(stage / "revocations.sqlite", 0o600)
-        os.chmod(stage, 0o700)
+        secure_private_path(stage / "revocations.sqlite")
+        secure_private_path(stage, directory=True)
         if includes_enrollment:
-            os.chmod(stage / "enrollment.sqlite", 0o600)
+            secure_private_path(stage / "enrollment.sqlite")
 
         database = sqlite3.connect(str(stage / "revocations.sqlite"))
         try:
@@ -294,6 +298,7 @@ def restore_ca_backup(
             raise PKIBackupError("restored CA key, certificate, or revocation state is invalid") from exc
 
         os.replace(stage, target)
+        secure_private_path(target, directory=True)
         published = True
         return target
     finally:

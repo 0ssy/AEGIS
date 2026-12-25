@@ -219,8 +219,51 @@ class AegisAPIClient:
         )
         return self.request("POST", endpoint, {"target_node_id": target_node_id})
 
-    def list_artifacts(self):
-        return self.request("GET", "/v1/artifacts")
+    def list_artifacts(self, scope=None):
+        suffix = "?" + urlencode({"scope": scope}) if scope else ""
+        return self.request("GET", "/v1/artifacts" + suffix)
+
+    def get_artifact(self, artifact_id):
+        return self.request("GET", "/v1/artifacts/" + quote(artifact_id, safe=""))
+
+    def get_artifact_sbom(self, artifact_id):
+        return self.request("GET", "/v1/artifacts/" + quote(artifact_id, safe="") + "/sbom")
+
+    def artifact_tag(self, scope, tag, artifact_id):
+        return self.request("POST", "/v1/artifact-tags", {"scope": scope, "tag": tag, "artifact_id": artifact_id})
+
+    def artifact_tags(self, scope):
+        return self.request("GET", "/v1/artifact-tags?" + urlencode({"scope": scope}))
+
+    def get_artifact_tag(self, scope, tag):
+        return self.request("GET", "/v1/artifact-tags/" + quote(scope, safe="") + "/" + quote(tag, safe=""))
+
+    def delete_artifact_tag(self, scope, tag):
+        return self.request("DELETE", "/v1/artifact-tags/" + quote(scope, safe="") + "/" + quote(tag, safe=""))
+
+    def prune_artifacts(self, scope, keep, older_than_seconds):
+        return self.request("POST", "/v1/artifact-retention", {"scope": scope, "keep": keep, "older_than_seconds": older_than_seconds})
+
+    def put_artifact_sbom_file(self, artifact_id, filename):
+        try:
+            document = json.loads(Path(filename).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CLIError(f"cannot read SBOM JSON: {exc}") from exc
+        if not isinstance(document, dict):
+            raise CLIError("SBOM file must contain a JSON object")
+        return self.request("PUT", "/v1/artifacts/" + quote(artifact_id, safe="") + "/sbom", {"document": document})
+
+    def build(self, scope, context_path, dockerfile="Dockerfile", build_id=None, sbom_format="CycloneDX"):
+        body = {"scope": scope, "context_path": context_path, "dockerfile": dockerfile, "sbom_format": sbom_format}
+        if build_id:
+            body["build_id"] = build_id
+        return self.request("POST", "/v1/builds", body)
+
+    def builds(self, scope, limit=100):
+        return self.request("GET", "/v1/builds?" + urlencode({"scope": scope, "limit": limit}))
+
+    def get_build(self, build_id):
+        return self.request("GET", "/v1/builds/" + quote(build_id, safe=""))
 
     def list_roles(self, principal_id=None, scope=None):
         from urllib.parse import urlencode
@@ -418,7 +461,36 @@ def build_parser() -> argparse.ArgumentParser:
     service_promote.add_argument("source_environment_id")
     service_promote.add_argument("service_id")
     service_promote.add_argument("target_environment_id")
-    sub.add_parser("artifact-list", help="List locally registered immutable OCI artifacts")
+    artifact_list = sub.add_parser("artifact-list", help="List immutable OCI artifacts, optionally filtered by project scope")
+    artifact_list.add_argument("--scope")
+    artifact_get = sub.add_parser("artifact-get", help="Verify and inspect an immutable OCI artifact and its provenance")
+    artifact_get.add_argument("artifact_id")
+    sbom_get = sub.add_parser("artifact-sbom", help="Retrieve a validated SBOM for an immutable artifact")
+    sbom_get.add_argument("artifact_id")
+    sbom_put = sub.add_parser("artifact-sbom-put", help="Attach a CycloneDX or SPDX JSON SBOM to an artifact")
+    sbom_put.add_argument("artifact_id")
+    sbom_put.add_argument("document_file")
+    tag_create = sub.add_parser("artifact-tag", help="Assign an immutable project-scoped artifact tag")
+    tag_create.add_argument("scope")
+    tag_create.add_argument("tag")
+    tag_create.add_argument("artifact_id")
+    tag_list = sub.add_parser("artifact-tags", help="List project-scoped artifact tags")
+    tag_list.add_argument("scope")
+    retention = sub.add_parser("artifact-prune", help="Prune old untagged artifacts while retaining the newest count")
+    retention.add_argument("scope")
+    retention.add_argument("--keep", type=int, required=True)
+    retention.add_argument("--older-than-seconds", type=int, required=True)
+    build = sub.add_parser("build", help="Build a local project context with the configured OCI worker")
+    build.add_argument("scope")
+    build.add_argument("context_path")
+    build.add_argument("--dockerfile", default="Dockerfile")
+    build.add_argument("--build-id")
+    build.add_argument("--sbom-format", choices=("CycloneDX", "SPDX"), default="CycloneDX")
+    build_list = sub.add_parser("build-list", help="List builds for one project scope")
+    build_list.add_argument("scope")
+    build_list.add_argument("--limit", type=int, default=100)
+    build_get = sub.add_parser("build-get", help="Inspect a build record")
+    build_get.add_argument("build_id")
     service_events = sub.add_parser("service-events", help="Stream recent deployment status events")
     service_events.add_argument("project_id")
     service_events.add_argument("environment_id")
@@ -541,7 +613,25 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.target_environment_id,
             )
         elif args.command == "artifact-list":
-            status, result = client.list_artifacts()
+            status, result = client.list_artifacts(args.scope)
+        elif args.command == "artifact-get":
+            status, result = client.get_artifact(args.artifact_id)
+        elif args.command == "artifact-sbom":
+            status, result = client.get_artifact_sbom(args.artifact_id)
+        elif args.command == "artifact-sbom-put":
+            status, result = client.put_artifact_sbom_file(args.artifact_id, args.document_file)
+        elif args.command == "artifact-tag":
+            status, result = client.artifact_tag(args.scope, args.tag, args.artifact_id)
+        elif args.command == "artifact-tags":
+            status, result = client.artifact_tags(args.scope)
+        elif args.command == "artifact-prune":
+            status, result = client.prune_artifacts(args.scope, args.keep, args.older_than_seconds)
+        elif args.command == "build":
+            status, result = client.build(args.scope, args.context_path, args.dockerfile, args.build_id, args.sbom_format)
+        elif args.command == "build-list":
+            status, result = client.builds(args.scope, args.limit)
+        elif args.command == "build-get":
+            status, result = client.get_build(args.build_id)
         elif args.command == "service-events":
             status, result = client.service_events(
                 args.project_id, args.environment_id, args.service_id,

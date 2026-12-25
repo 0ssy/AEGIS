@@ -21,7 +21,9 @@ _REQUIRED_SCHEDULER_TABLES = {
 
 
 def _inspect_database(path: Path, required_tables: set[str]) -> dict[str, int]:
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+    # Path.as_uri handles drive letters and spaces correctly in SQLite URIs;
+    # a POSIX-style `file:C:/...` URI is rejected on Windows.
+    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:
         integrity = connection.execute("PRAGMA integrity_check").fetchone()
         if integrity is None or integrity[0] != "ok":

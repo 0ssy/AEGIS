@@ -1,4 +1,5 @@
 import subprocess
+import os
 import tempfile
 from pathlib import Path
 import unittest
@@ -179,6 +180,7 @@ class XFSProjectQuotaBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(XFSQuotaError, "did not report"):
             self.backend.apply(self.volume_path, 10003, 4096)
 
+    @unittest.skipIf(os.name == "nt", "creating symbolic links requires Windows Developer Mode or elevated privilege")
     def test_rejects_small_capacity_invalid_project_id_and_symlink_path(self):
         with self.assertRaises(ValueError):
             self.backend.apply(self.volume_path, 10004, 512)

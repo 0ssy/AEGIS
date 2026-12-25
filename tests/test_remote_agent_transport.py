@@ -57,6 +57,12 @@ def make_command(**overrides):
 def make_certs(directory):
     if not shutil.which("openssl"):
         raise unittest.SkipTest("OpenSSL is required for the local mTLS integration test")
+    try:
+        subprocess.run(["openssl", "version"], check=True, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise unittest.SkipTest(
+            f"OpenSSL is installed but cannot execute on this Windows host: {exc}"
+        ) from exc
     path=Path(directory)
     def run(args):
         subprocess.run(["openssl",*args],check=True,capture_output=True,text=True)

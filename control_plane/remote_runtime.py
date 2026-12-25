@@ -220,6 +220,19 @@ class RemoteNodeAgentRuntime:
         self.sequence_store = SQLiteSequenceStore(
             str(self.data_dir / "outbound-sequences.sqlite")
         )
+        # Heartbeats and acknowledgements have separate authenticated replay
+        # guards at the controller. Keep their outbound sequence lanes separate
+        # so a slow heartbeat handshake cannot hold command acknowledgement and
+        # command claiming behind one shared network lock.
+        self.heartbeat_sequence_store = SQLiteSequenceStore(
+            str(self.data_dir / "outbound-heartbeat-sequences.sqlite")
+        )
+        # Upgrade the heartbeat replay lane above the legacy shared sequence
+        # high-water mark so a controller with persisted replay state accepts
+        # the first heartbeat after an in-place runtime upgrade.
+        self.heartbeat_sequence_store.ensure_at_least(
+            node_id, self.sequence_store.current(node_id)
+        )
         self.acknowledgement_client = NodeAcknowledgementHTTPClient(
             acknowledgement_url,
             server_ca=control_plane_ca,
@@ -236,7 +249,7 @@ class RemoteNodeAgentRuntime:
             client_key=node_client_key,
             client_key_password=node_tls_key_password,
             credential=self.node_credential,
-            sequence_store=self.sequence_store,
+            sequence_store=self.heartbeat_sequence_store,
         )
         self.agent = NodeAgent(
             node_id=node_id,
@@ -276,18 +289,31 @@ class RemoteNodeAgentRuntime:
                 )
             previous_reload = self.certificate_renewal_agent.on_identity_rotated
             def reload_node_identity(certificate_path: str, private_key_path: str):
-                self.command_server.reload_tls_identity(
-                    certificate_path, private_key_path,
-                    private_key_password=self.node_tls_key_password,
+                # Wait for both outbound channels to leave their old TLS
+                # contexts before publishing the replacement client contexts.
+                locks = sorted(
+                    (self.sequence_store.send_lock,
+                     self.heartbeat_sequence_store.send_lock),
+                    key=id,
                 )
-                self.acknowledgement_client.reload_identity(
-                    certificate_path, private_key_path,
-                    private_key_password=self.node_tls_key_password,
-                )
-                self.heartbeat_client.reload_identity(
-                    certificate_path, private_key_path,
-                    private_key_password=self.node_tls_key_password,
-                )
+                for lock in locks:
+                    lock.acquire()
+                try:
+                    self.command_server.reload_tls_identity(
+                        certificate_path, private_key_path,
+                        private_key_password=self.node_tls_key_password,
+                    )
+                    self.acknowledgement_client.reload_identity(
+                        certificate_path, private_key_path,
+                        private_key_password=self.node_tls_key_password,
+                    )
+                    self.heartbeat_client.reload_identity(
+                        certificate_path, private_key_path,
+                        private_key_password=self.node_tls_key_password,
+                    )
+                finally:
+                    for lock in reversed(locks):
+                        lock.release()
                 if previous_reload is not None:
                     previous_reload(certificate_path, private_key_path)
             self.certificate_renewal_agent.on_identity_rotated = reload_node_identity
@@ -402,6 +428,7 @@ class RemoteNodeAgentRuntime:
             self.command_replay_guard.close()
             self.artifact_replay_guard.close()
             self.sequence_store.close()
+            self.heartbeat_sequence_store.close()
             self.fence_store.close()
             self.inbox.close()
             self._closed = True

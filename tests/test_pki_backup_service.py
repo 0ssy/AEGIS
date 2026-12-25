@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from control_plane.pki import NodeCertificateAuthority
 from control_plane.pki_backup import PKIBackupError, restore_ca_backup
+from tests.private_path_assertions import assert_private_path
 from control_plane.pki_backup_service import (
     PKIBackupReplicationError,
     PKIBackupScheduler,
@@ -50,8 +51,8 @@ class TestPKIBackupScheduler(unittest.TestCase):
             result.sha256,
         )
         self.assertNotIn(b"BEGIN", result.backup_path.read_bytes())
-        self.assertEqual(result.backup_path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(result.backup_path.parent.stat().st_mode & 0o777, 0o700)
+        assert_private_path(self, result.backup_path)
+        assert_private_path(self, result.backup_path.parent, directory=True)
         self.assertFalse(result.replicated)
         restored_path = restore_ca_backup(
             result.backup_path.read_bytes(),
@@ -220,6 +221,7 @@ class TestSFTPBackupDestination(unittest.TestCase):
             with self.assertRaisesRegex(PKIBackupError, "does not match"):
                 self.destination.replicate(self.backup, self.digest)
 
+    @unittest.skipIf(os.name == "nt", "creating symbolic links requires Windows Developer Mode or elevated privilege")
     def test_rejects_symlinked_identity_file_and_unsafe_remote_path(self):
         link = self.root / "identity-link"
         link.symlink_to(self.identity)

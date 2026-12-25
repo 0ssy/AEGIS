@@ -109,6 +109,13 @@ revision containing a trusted, full commit SHA.
 Local path builds are explicitly marked `source.pinned=false` in provenance.
 Use the Git form when a source revision must be auditable.
 
+To deploy or promote an existing registry artifact without rebuilding, include
+`"artifact_id": "sha256:<64 lowercase hex characters>"` in the service
+definition. The API verifies the registered archive digest and project owner;
+when `artifact_admission_policy="require_sbom"` is configured, it also verifies
+the attached SBOM and records the admission result in the audit chain.
+Promotion copies the immutable artifact ID to the target environment.
+
 ## API
 
 Every endpoint except `/healthz` and the static `/dashboard` document requires
@@ -173,6 +180,28 @@ does not bypass API authorization.
 
 ## Python SDK
 
+Artifact SBOMs can be ingested and read using authenticated
+`PUT`/`GET /v1/artifacts/{artifact_id}/sbom`. Accepted documents are CycloneDX
+1.4–1.6 JSON and SPDX 2.2/2.3 JSON. A published SBOM is immutable and its
+canonical digest is checked on reads. The CLI commands are
+`aegis artifact-sbom-put <artifact-id> <document-file>` and
+`aegis artifact-sbom <artifact-id>`; the SDK provides `put_sbom()` and
+`sbom()`. `artifact-list --scope <project>` is required under scoped RBAC;
+artifact metadata and SBOM access are checked against the owning project.
+Builds also generate an SBOM from supported `requirements.txt`,
+`pyproject.toml`, and `package-lock.json` manifests. Use
+`aegis build --sbom-format SPDX ...` or SDK `build(..., sbom_format="SPDX")` to
+select SPDX; CycloneDX is the default. The generated inventory does not inspect opaque OS layers or
+dynamically downloaded dependencies. See [Workstream E acceptance matrix](WORKSTREAM-E-ACCEPTANCE.md).
+
+Standalone local builds are available through `POST /v1/builds` with a project
+`scope`, context path, optional Dockerfile, and optional idempotent build ID.
+`GET /v1/builds?scope=...` and `GET /v1/builds/{build_id}` return durable build
+records without exposing the host context path. CLI commands are `build`,
+`build-list`, and `build-get`; the Python SDK provides `build()`, `builds()`,
+and `build_record()`. Execution still uses the configured local OCI builder;
+these routes do not implement a distributed worker protocol.
+
 Install from the repository root:
 
 ```powershell
@@ -191,6 +220,7 @@ client.create_environment("storefront", "staging", "Staging")
 client.publish_service("storefront", "staging", "web", definition)
 client.deploy_service("storefront", "staging", "web")
 history = client.deployment_history("storefront", "staging", "web")
+artifact = client.artifact("sha256:" + "a" * 64)
 client.promote_service("storefront", "staging", "web", "production")
 ```
 
@@ -226,7 +256,11 @@ additional infrastructure or trust boundaries:
 - There is no independently operated multi-tenant OCI registry. Remote node
   artifact distribution uses the existing signed, authenticated transfer path.
 - Build manifest digests are integrity identifiers, not publisher signatures.
-  There is no SBOM generation or vulnerability scanning in this milestone.
+  Provenance is copied into registry metadata; API, CLI (`aegis artifact-get`)
+  and SDK artifact lookup return it after checking its digest. Local runtime
+  deployment admission requires a valid registered SBOM and artifact; direct
+  API instances default to disabled admission unless configured. There is no
+  vulnerability scanning or signed publisher attestation.
 - Git sources are local repositories under allowed build roots; remote Git
   provider OAuth/webhook ingestion and credential brokering are not enabled.
 - The dashboard is a local operator/developer console, not a multi-user hosted
@@ -234,8 +268,10 @@ additional infrastructure or trust boundaries:
   to a scoped organization-administrator principal and enforces RBAC at the
   API boundary. This is a single-principal bootstrap mode, not OIDC, MFA,
   multi-user federation, or hosted organization identity.
-- Environment promotion copies a service definition and advances its target
-  generation. Progressive traffic shifting/rollback still depends on the
+- Environment promotion copies a service definition, including a pinned
+  artifact ID when present, and advances its target generation. A separate
+  rollback endpoint and post-deployment health record are not yet implemented.
+  Progressive traffic shifting still depends on the
   separately configured rollout and ingress adapters, and stateful cross-node
   rollouts remain refused by the rollout engine.
 - Deployment history is durable polling/SSE over deployment records. It is not

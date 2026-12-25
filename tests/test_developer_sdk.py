@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -50,6 +51,31 @@ class DeveloperSDKTests(unittest.TestCase):
         with self.assertRaises(AegisSDKError) as raised:
             client.projects()
         self.assertEqual(raised.exception.status, 403)
+
+    @patch("aegis_sdk.urlopen", return_value=FakeResponse(b'{"artifact":{"artifact_id":"sha256:abc"}}'))
+    def test_artifact_lookup_quotes_immutable_id(self, opener):
+        client = AegisClient(token="x" * 40)
+        result = client.artifact("sha256:" + "a" * 64)
+        self.assertIn("artifact", result)
+        self.assertIn("sha256%3A", opener.call_args.args[0].full_url)
+        with self.assertRaisesRegex(ValueError, "immutable"):
+            client.artifact("latest")
+
+    @patch("aegis_sdk.urlopen", return_value=FakeResponse(b'{"sbom":{"format":"CycloneDX"}}'))
+    def test_sbom_lookup_uses_artifact_scoped_route(self, opener):
+        client = AegisClient(token="x" * 40)
+        client.sbom("sha256:" + "b" * 64)
+        self.assertTrue(opener.call_args.args[0].full_url.endswith("/sbom"))
+
+    @patch("aegis_sdk.urlopen", return_value=FakeResponse(b'{"tags":[]}'))
+    def test_artifact_tags_and_retention_use_scoped_api(self, opener):
+        client = AegisClient(token="x" * 40)
+        client.artifact_tags("team/project")
+        self.assertIn("scope=team%2Fproject", opener.call_args.args[0].full_url)
+        client.tag_artifact("team/project", "stable", "sha256:" + "a" * 64)
+        self.assertEqual(json.loads(opener.call_args.args[0].data)["scope"], "team/project")
+        client.prune_artifacts("team/project", keep=3, older_than_seconds=90)
+        self.assertEqual(json.loads(opener.call_args.args[0].data)["keep"], 3)
 
 
 if __name__ == "__main__":

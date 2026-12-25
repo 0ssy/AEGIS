@@ -59,11 +59,12 @@ class HostResourceMonitor:
 
     def sample(self) -> dict[str, object]:
         cpu_count = os.cpu_count() or 1
+        getloadavg = getattr(os, "getloadavg", None)
         try:
-            load_1m = float(os.getloadavg()[0])
-            if load_1m < 0:
+            load_1m = float(getloadavg()[0]) if callable(getloadavg) else None
+            if load_1m is not None and load_1m < 0:
                 load_1m = None
-        except (AttributeError, OSError, TypeError, ValueError):
+        except (OSError, TypeError, ValueError, IndexError):
             load_1m = None
         memory_total_mb, memory_available_mb = self._memory()
         try:

@@ -12,6 +12,7 @@ from control_plane.pki import (
 )
 from control_plane.pki_backup import PKIBackupError, restore_ca_backup
 from control_plane.pki_backup_service import PKIBackupScheduler
+from tests.private_path_assertions import assert_private_path
 
 
 class ControllerSecurityStateBackupTests(unittest.TestCase):
@@ -73,10 +74,7 @@ class ControllerSecurityStateBackupTests(unittest.TestCase):
             ca_passphrase=self.ca_passphrase,
         )
         self.assertTrue((restored_path / "enrollment.sqlite").is_file())
-        self.assertEqual(
-            (restored_path / "enrollment.sqlite").stat().st_mode & 0o777,
-            0o600,
-        )
+        assert_private_path(self, restored_path / "enrollment.sqlite")
         restored_authority = NodeCertificateAuthority(
             str(restored_path), passphrase=self.ca_passphrase
         )

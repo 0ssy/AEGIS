@@ -1,5 +1,6 @@
 import sqlite3
 import hashlib
+import os
 import subprocess
 import tempfile
 import unittest
@@ -83,7 +84,7 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertIn("io.aegis.managed=true", command)
         self.assertIn("io.aegis.build-id=build-001", command)
         self.assertIn("--iidfile", command)
-        self.assertIn(str(self.context), command)
+        self.assertIn(os.path.normcase(str(self.context)), [os.path.normcase(item) for item in command])
         self.assertTrue(kwargs["capture_output"])
         self.assertTrue(kwargs["text"])
         self.assertNotIn("shell", kwargs)
@@ -397,14 +398,15 @@ class TestLocalBuildPipeline(unittest.TestCase):
         destination = self.root / "artifact.tar"
         archive = self.builder.export_artifact(IMAGE_ID, str(destination))
         self.assertEqual(archive["artifact_id"], IMAGE_ID)
-        self.assertEqual(archive["archive_path"], str(destination))
+        self.assertEqual(os.path.normcase(archive["archive_path"]), os.path.normcase(str(destination)))
         self.assertEqual(archive["size_bytes"], len(b"fake-oci-archive"))
         self.assertEqual(
             archive["archive_sha256"],
             hashlib.sha256(b"fake-oci-archive").hexdigest(),
         )
         command, kwargs = self.runner.calls[-1]
-        self.assertEqual(command[1:4], ["save", "--output", str(destination)])
+        self.assertEqual(command[1:3], ["save", "--output"])
+        self.assertEqual(os.path.normcase(command[3]), os.path.normcase(str(destination)))
         self.assertTrue(kwargs["capture_output"])
         self.assertNotIn("shell", kwargs)
 

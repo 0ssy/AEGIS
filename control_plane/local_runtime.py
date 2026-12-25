@@ -317,6 +317,7 @@ class LocalControlPlaneRuntime:
             developer_source_provider=self.developer_source_provider,
             artifact_registry=self.artifact_registry,
             authorization_store=self.authorization_store,
+            artifact_admission_policy="require_sbom",
             api_principal_id="local-api",
             provider_catalog=self.provider_catalog,
             provider_operation_store=self.provider_operation_store,

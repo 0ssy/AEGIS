@@ -390,7 +390,7 @@ class DeploymentService:
                 continue
         return tuple(removed)
 
-    def deploy(self, request: DeploymentRequest) -> DeploymentResult:
+    def deploy(self, request: DeploymentRequest, *, prebuilt_build: Optional[BuildRecord] = None) -> DeploymentResult:
         if request.build.scope != request.build.scope.strip():
             raise ValueError("build scope must not contain surrounding whitespace")
         if request.config.get("network_mode") == "overlay":
@@ -455,7 +455,13 @@ class DeploymentService:
                 "remote nodes require configured OCI artifact export and trusted-node distribution"
             )
         remote_target = target_node_id != self.local_node_id
-        build = self.build_service.build(request.build)
+        build = self.build_service.build(request.build) if prebuilt_build is None else prebuilt_build
+        if prebuilt_build is not None and (
+            prebuilt_build.scope != request.build.scope
+            or prebuilt_build.status != BuildStatus.SUCCEEDED
+            or not prebuilt_build.artifact_id
+        ):
+            raise DeploymentError("prebuilt artifact is not a successful build for this scope")
         if build.status != BuildStatus.SUCCEEDED or not build.artifact_id:
             if new_reservation and placement_key and self.placement_scheduler is not None:
                 self.placement_scheduler.release(placement_key)

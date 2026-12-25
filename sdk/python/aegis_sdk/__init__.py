@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
@@ -99,8 +100,47 @@ class AegisClient:
         )
         return self.request("POST", path, {"target_node_id": target_node_id})
 
-    def artifacts(self):
-        return self.request("GET", "/v1/artifacts")
+    def artifacts(self, *, scope: Optional[str] = None):
+        suffix = "?" + urlencode({"scope": scope}) if scope else ""
+        return self.request("GET", "/v1/artifacts" + suffix)
+
+    def artifact(self, artifact_id: str):
+        if not isinstance(artifact_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id):
+            raise ValueError("artifact_id must be an immutable sha256 image ID")
+        return self.request("GET", "/v1/artifacts/" + quote(artifact_id, safe=""))
+
+    def sbom(self, artifact_id: str):
+        if not isinstance(artifact_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id):
+            raise ValueError("artifact_id must be an immutable sha256 image ID")
+        return self.request("GET", "/v1/artifacts/" + quote(artifact_id, safe="") + "/sbom")
+
+    def put_sbom(self, artifact_id: str, document: dict[str, Any]):
+        if not isinstance(artifact_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id):
+            raise ValueError("artifact_id must be an immutable sha256 image ID")
+        return self.request("PUT", "/v1/artifacts/" + quote(artifact_id, safe="") + "/sbom", {"document": document})
+
+    def tag_artifact(self, scope: str, tag: str, artifact_id: str):
+        return self.request("POST", "/v1/artifact-tags", {"scope": scope, "tag": tag, "artifact_id": artifact_id})
+
+    def artifact_tags(self, scope: str):
+        return self.request("GET", "/v1/artifact-tags?" + urlencode({"scope": scope}))
+
+    def prune_artifacts(self, scope: str, *, keep: int, older_than_seconds: int):
+        return self.request("POST", "/v1/artifact-retention", {"scope": scope, "keep": keep, "older_than_seconds": older_than_seconds})
+
+    def build(self, scope: str, context_path: str, *, dockerfile: str = "Dockerfile", build_id: Optional[str] = None, sbom_format: str = "CycloneDX"):
+        if sbom_format not in {"CycloneDX", "SPDX"}:
+            raise ValueError("sbom_format must be CycloneDX or SPDX")
+        body: dict[str, Any] = {"scope": scope, "context_path": context_path, "dockerfile": dockerfile, "sbom_format": sbom_format}
+        if build_id is not None:
+            body["build_id"] = build_id
+        return self.request("POST", "/v1/builds", body)
+
+    def builds(self, scope: str, *, limit: int = 100):
+        return self.request("GET", "/v1/builds?" + urlencode({"scope": scope, "limit": limit}))
+
+    def build_record(self, build_id: str):
+        return self.request("GET", "/v1/builds/" + quote(build_id, safe=""))
 
     def deployment_events(
         self, project_id: str, environment_id: str, service_id: str,

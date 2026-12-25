@@ -12,6 +12,7 @@ from control_plane.agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
 )
 from control_plane.node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError
+from tests.private_path_assertions import assert_private_path
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
 
@@ -699,7 +700,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 env_paths.append(env_path)
                 self.assertTrue(Path(env_path).exists())
                 self.assertEqual(Path(env_path).read_text(encoding="utf-8"),"DB_PASSWORD="+secret+"\n")
-                self.assertEqual(stat.S_IMODE(os.stat(env_path).st_mode),0o600)
+                assert_private_path(self, env_path)
                 self.assertNotIn(secret," ".join(command))
             if command[1:3]==["container","inspect"]:
                 return subprocess.CompletedProcess(command,1,stdout="",stderr="no such object")
@@ -833,6 +834,52 @@ class TestDockerCLIAdapter(unittest.TestCase):
 
 
 class TestNodeAgentLeaseFencing(unittest.TestCase):
+    def test_heartbeat_retry_does_not_block_command_poll_and_recovers(self):
+        import ssl
+        import threading
+        import time
+
+        heartbeat_started = threading.Event()
+        finish_failed_handshake = threading.Event()
+        heartbeat_recovered = threading.Event()
+        command_polled = threading.Event()
+        stop = threading.Event()
+        agent = Mock()
+        agent.run_once.side_effect = lambda **_kwargs: (command_polled.set() or ())
+        agent.send_heartbeat.side_effect = lambda sink, **kwargs: sink(object())
+        failures = {"remaining": 1}
+
+        def heartbeat_sink(_heartbeat):
+            if failures["remaining"]:
+                failures["remaining"] -= 1
+                heartbeat_started.set()
+                if not finish_failed_handshake.wait(1):
+                    raise AssertionError("test did not release simulated TLS handshake")
+                raise ssl.SSLCertVerificationError(
+                    23, "certificate revoked during temporary listener restart"
+                )
+            heartbeat_recovered.set()
+
+        service = NodeAgentService(
+            agent=agent,
+            heartbeat_sink=heartbeat_sink,
+            poll_interval_seconds=0.01,
+            heartbeat_interval_seconds=0.02,
+            max_retry_seconds=0.05,
+            lease_guard=lambda: None,
+        )
+        worker = threading.Thread(target=service.run_forever, args=(stop,))
+        worker.start()
+        self.assertTrue(heartbeat_started.wait(1))
+        self.assertTrue(command_polled.wait(1))
+        finish_failed_handshake.set()
+        self.assertTrue(heartbeat_recovered.wait(1))
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(service.heartbeat_failures, 0)
+        stop.set()
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+
     def test_expired_controller_lease_blocks_commands_until_renewed(self):
         state = {"live": False, "now": 0.0}
         agent = Mock()

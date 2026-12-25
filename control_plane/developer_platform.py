@@ -68,15 +68,23 @@ def validate_service_definition(value: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("service definition must be an object")
     allowed = {
         "context_path", "dockerfile", "workload_id", "node_id",
-        "generation", "config", "readiness_probe", "source",
+        "generation", "config", "readiness_probe", "source", "artifact_id",
     }
     if set(value) - allowed:
         raise ValueError("service definition contains unsupported fields")
-    required = {"context_path", "workload_id", "node_id", "generation", "config"}
+    required = {"workload_id", "node_id", "generation", "config"}
     if not required.issubset(value):
         raise ValueError("service definition is missing required fields")
     result = dict(value)
-    result["context_path"] = _text(result["context_path"], "context_path", 4096)
+    artifact_id = result.get("artifact_id")
+    if artifact_id is not None and (
+        not isinstance(artifact_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_id)
+    ):
+        raise ValueError("artifact_id must be an immutable sha256 image ID")
+    if "context_path" in result:
+        result["context_path"] = _text(result["context_path"], "context_path", 4096)
+    elif artifact_id is None:
+        raise ValueError("context_path is required unless an immutable artifact_id is pinned")
     result["dockerfile"] = _text(result.get("dockerfile", "Dockerfile"), "dockerfile", 256)
     if result["dockerfile"].startswith(("/", "\\")) or ".." in result["dockerfile"].replace("\\", "/").split("/"):
         raise ValueError("dockerfile must be a relative path without parent traversal")

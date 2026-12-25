@@ -22,6 +22,7 @@ from cryptography.x509 import (
 )
 
 from .nodes import NodeTrustState
+from .file_security import secure_private_path
 
 
 class PKIError(RuntimeError):
@@ -75,6 +76,7 @@ class NodeCertificateAuthority:
             raise ValueError("CA passphrase must contain at least 16 bytes")
         self.storage_dir = Path(storage_dir).expanduser().resolve()
         self.storage_dir.mkdir(parents=True, exist_ok=True)
+        secure_private_path(self.storage_dir, directory=True)
         try:
             os.chmod(self.storage_dir, 0o700)
         except OSError:
@@ -90,27 +92,28 @@ class NodeCertificateAuthority:
             str(self.storage_dir / "revocations.sqlite"),
             check_same_thread=False,
         )
-        self._db.execute(
+        try:
+            secure_private_path(self.storage_dir / "revocations.sqlite")
+            self._db.execute(
             """CREATE TABLE IF NOT EXISTS revoked_certificate (
                 serial_number TEXT PRIMARY KEY,
                 revoked_at TEXT NOT NULL,
                 reason TEXT NOT NULL
             )"""
-        )
-        self._db.commit()
-        if self.key_path.exists() != self.cert_path.exists():
-            raise PKIError("CA key/certificate pair is incomplete")
-        if self.key_path.exists():
-            self._key = serialization.load_pem_private_key(
-                self.key_path.read_bytes(), password=passphrase
             )
-            self._certificate = x509.load_pem_x509_certificate(
-                self.cert_path.read_bytes()
-            )
-            self._validate_ca()
-        else:
-            self._create_ca()
-        self.generate_crl()
+            self._db.commit()
+            if self.key_path.exists() != self.cert_path.exists():
+                raise PKIError("CA key/certificate pair is incomplete")
+            if self.key_path.exists():
+                self._key = serialization.load_pem_private_key(self.key_path.read_bytes(), password=passphrase)
+                self._certificate = x509.load_pem_x509_certificate(self.cert_path.read_bytes())
+                self._validate_ca()
+            else:
+                self._create_ca()
+            self.generate_crl()
+        except BaseException:
+            self._db.close()
+            raise
 
     @property
     def crl_reload_errors(self) -> tuple[Exception, ...]:
@@ -181,19 +184,18 @@ class NodeCertificateAuthority:
             )
             .sign(self._key, hashes.SHA384())
         )
-        self.key_path.write_bytes(self._key.private_bytes(
+        with self.key_path.open("xb") as key_stream:
+            secure_private_path(self.key_path)
+            key_stream.write(self._key.private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.PKCS8,
             serialization.BestAvailableEncryption(self._passphrase),
-        ))
+            ))
         self.cert_path.write_bytes(self._certificate.public_bytes(
             serialization.Encoding.PEM
         ))
-        try:
-            os.chmod(self.key_path, 0o600)
-            os.chmod(self.cert_path, 0o644)
-        except OSError:
-            pass
+        secure_private_path(self.key_path)
+        os.chmod(self.cert_path, 0o644)
 
     def _validate_ca(self) -> None:
         if self._certificate.subject != self._certificate.issuer:
@@ -413,20 +415,22 @@ class NodeEnrollmentService:
         database = requested_database.resolve()
         database.parent.mkdir(parents=True, exist_ok=True)
         self.database_path = str(database)
-        self._db = sqlite3.connect(str(database), check_same_thread=False)
         try:
-            os.chmod(database, 0o600)
-        except OSError:
-            pass
-        self._db.execute(
-            """CREATE TABLE IF NOT EXISTS enrollment_token (
-                token_hash TEXT PRIMARY KEY,
-                node_id TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                consumed_at TEXT
-            )"""
-        )
-        self._db.commit()
+            self._db = sqlite3.connect(str(database), check_same_thread=False)
+            secure_private_path(database)
+            self._db.execute(
+                """CREATE TABLE IF NOT EXISTS enrollment_token (
+                    token_hash TEXT PRIMARY KEY,
+                    node_id TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    consumed_at TEXT
+                )"""
+            )
+            self._db.commit()
+        except BaseException:
+            if hasattr(self, "_db"):
+                self._db.close()
+            raise
 
     def issue_bootstrap_token(self, node_id: str, *, ttl_seconds: int = 900) -> str:
         if not isinstance(ttl_seconds, int) or isinstance(ttl_seconds, bool) or not 60 <= ttl_seconds <= 3600:

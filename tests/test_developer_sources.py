@@ -1,14 +1,33 @@
 import subprocess
 import tempfile
 import unittest
+import os
 from pathlib import Path
 
 from control_plane.developer_sources import GitSourceError, GitSourceProvider
 
 
+def clean_git_environment():
+    environment = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+    }
+    environment.update({
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return environment
+
+
 class GitSourceProviderTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # Keep git's temporary repository beneath the writable workspace.
+        # Packaged Windows sandboxes can deny git.exe writes under the OS temp
+        # ACL even though the Python process can create the same directory.
+        self.temp = tempfile.TemporaryDirectory(
+            dir=Path(__file__).resolve().parents[1]
+        )
         self.root = Path(self.temp.name)
         self.repository = self.root / "repository"
         self.repository.mkdir()
@@ -27,8 +46,14 @@ class GitSourceProviderTests(unittest.TestCase):
     def run_git(self, *args):
         result = subprocess.run(
             ["git", "-C", str(self.repository), *args],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, check=False,
+            env=clean_git_environment(),
         )
+        if result.returncode:
+            self.fail(
+                f"git command failed ({result.returncode}): {args!r}; "
+                f"stderr={result.stderr.strip()!r}"
+            )
         return result.stdout.strip()
 
     def test_prepare_checks_out_exact_commit_and_cleans_worktree(self):
@@ -38,6 +63,7 @@ class GitSourceProviderTests(unittest.TestCase):
             actual = subprocess.run(
                 ["git", "-C", str(context_path), "rev-parse", "HEAD"],
                 capture_output=True, text=True, check=True,
+                env=clean_git_environment(),
             ).stdout.strip()
             self.assertEqual(actual, self.revision)
             self.assertTrue(context_path.is_dir())
@@ -55,7 +81,10 @@ class GitSourceProviderTests(unittest.TestCase):
         try:
             repo = Path(outside.name) / "repo"
             repo.mkdir()
-            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "init", "-q"], check=True,
+                env=clean_git_environment(),
+            )
             with self.assertRaisesRegex(GitSourceError, "outside configured build roots"):
                 with self.provider.prepare(str(repo), self.revision):
                     pass

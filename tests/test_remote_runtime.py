@@ -158,6 +158,11 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             node_tls_key_password=b"node-key-passphrase",
         )
         try:
+            acknowledgement_store = ack_cls.call_args.kwargs["sequence_store"]
+            heartbeat_store = heartbeat_cls.call_args.kwargs["sequence_store"]
+            self.assertIs(runtime.sequence_store, acknowledgement_store)
+            self.assertIs(runtime.heartbeat_sequence_store, heartbeat_store)
+            self.assertIsNot(acknowledgement_store, heartbeat_store)
             new_cert = identity_dir / "new-cert.pem"
             new_key = identity_dir / "new-key.pem"
             new_cert.write_bytes(b"replacement certificate")
@@ -186,6 +191,30 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
         with patch("control_plane.remote_runtime.NodeCommandHTTPServer"):
             with self.assertRaisesRegex(ValueError, "controller_secret"):
                 RemoteNodeAgentRuntime(**invalid, workload_runtime=Mock())
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_new_heartbeat_sequence_lane_migrates_legacy_high_water_mark(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        from control_plane.remote_agent_transport import SQLiteSequenceStore
+
+        Path(self.data_dir).mkdir(parents=True)
+        legacy = SQLiteSequenceStore(str(Path(self.data_dir) / "outbound-sequences.sqlite"))
+        for _ in range(7):
+            legacy.next("worker-1")
+        legacy.close()
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, workload_runtime=Mock()
+        )
+        try:
+            self.assertEqual(runtime.heartbeat_sequence_store.current("worker-1"), 7)
+            self.assertEqual(runtime.sequence_store.current("worker-1"), 7)
+        finally:
+            runtime.close()
 
     @patch("control_plane.remote_runtime.NodeAgentService")
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")

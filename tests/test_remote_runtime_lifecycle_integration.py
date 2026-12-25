@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import socket
 import tempfile
 import threading
+import sys
+import traceback
 import time
 from pathlib import Path
 import unittest
@@ -241,8 +243,6 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         NodeCertificateRenewalAgent.install_initial_identity(
             str(identity_dir), initial_certificate, encrypted_key
         )
-        certificate_path = str(identity_dir / "current" / "cert.pem")
-        private_key_path = str(identity_dir / "current" / "key.pem")
         self.renewal_port = unused_port()
         self.enrollment_port = unused_port()
 
@@ -255,9 +255,14 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
             renew_before_days=30,
             valid_days=90,
         )
+        certificate_path = str(renewal_agent.certificate_path)
+        private_key_path = str(renewal_agent.private_key_path)
         self.node_runtime = RemoteNodeAgentRuntime(
             node_id="node-a",
-            data_dir=str(self.root / "node-a-renewal-runtime"),
+            # Preserve the per-node outbound sequence database across the
+            # certificate-generation runtime replacement. The control plane's
+            # replay guard persists across this test's gateway restart.
+            data_dir=str(self.root / "node-a"),
             controller_id="controller-a",
             controller_key_id="controller-key",
             controller_secret=self.controller_credential.secret,
@@ -337,11 +342,15 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         old_certificate = initial_certificate
 
         self._wait_for(
-            lambda: (identity_dir / "current" / "cert.pem").read_bytes() != old_certificate,
+            lambda: renewal_agent.certificate_path.read_bytes() != old_certificate,
             "automatic node certificate renewal and atomic identity switch",
             timeout=15,
         )
-        new_certificate = (identity_dir / "current" / "cert.pem").read_bytes()
+        new_certificate = renewal_agent.certificate_path.read_bytes()
+        self._wait_for(
+            lambda: not renewal_agent.reload_marker.exists(),
+            "node TLS clients and listener to reload the new certificate",
+        )
         self.assertFalse(
             self.authority.verify_identity(old_certificate, "node", "node-a")
         )
@@ -349,6 +358,14 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
             self.authority.verify_identity(new_certificate, "node", "node-a")
         )
         self.assertEqual(self.authority.crl_reload_errors, ())
+        self.assertEqual(
+            Path(self.node_runtime.heartbeat_client.client_cert).read_bytes(),
+            new_certificate,
+        )
+        self.assertEqual(
+            Path(self.node_runtime.heartbeat_client.server_ca).read_bytes(),
+            self.ca_path.read_bytes(),
+        )
         self._wait_for(
             lambda: self.repository.node_heartbeats()[0]["received_at"]
             != heartbeat_before_rotation,
@@ -400,11 +417,32 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
                 now=now,
             )
             self.assertTrue(accepted.accepted)
-            self._wait_for(
-                lambda: len(self.repository.agent_acknowledgements(scope))
-                >= expected_ack_count,
-                f"durable acknowledgement {expected_ack_count}",
-            )
+            try:
+                self._wait_for(
+                    lambda: len(self.repository.agent_acknowledgements(scope))
+                    >= expected_ack_count,
+                    f"durable acknowledgement {expected_ack_count}",
+                )
+            except AssertionError as exc:
+                agent_threads = [
+                    thread for thread in self.node_runtime._threads
+                    if thread.name.startswith("aegis-node-agent-")
+                ]
+                agent_stacks = [
+                    "".join(traceback.format_stack(sys._current_frames()[thread.ident]))
+                    for thread in agent_threads if thread.ident in sys._current_frames()
+                ]
+                self.fail(
+                    f"{exc}; node inbox={self.node_runtime.inbox.get(command_id)!r}; "
+                    f"fence={self.node_runtime.fence_store.current()!r}; "
+                    f"agent_fenced={self.node_runtime.agent_service.is_fenced}; "
+                    f"last_heartbeat={self.node_runtime.agent_service.last_heartbeat_success!r}; "
+                    f"agent_worker_alive={[t.is_alive() for t in self.node_runtime._threads if t.name.startswith('aegis-node-agent-')]!r}; "
+                    f"stop_requested={self.node_runtime._stop.is_set()!r}; "
+                    f"last_fence={self.node_runtime.fence_store.last_accepted()!r}; "
+                    f"lease_now={datetime.now(timezone.utc).isoformat()!r}; "
+                    f"agent_stack={agent_stacks!r}"
+                )
             self.assertEqual(
                 self.node_runtime.inbox.get(command_id)["status"], "SUCCEEDED"
             )
@@ -419,6 +457,12 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         self.gateway.close()
         self.gateway = build_gateway()
         self.gateway.start()
+        reconnect_receipt = self.node_runtime._send_heartbeat(
+            self.node_runtime.agent.build_heartbeat(capabilities=("oci",))
+        )
+        self.assertTrue(reconnect_receipt.accepted)
+        self.assertEqual(self.node_runtime.fence_store.current(), ("controller-a", 1))
+        self.assertFalse(self.node_runtime.agent_service.is_fenced)
         self._wait_for(
             lambda: self.repository.node_heartbeats()[0]["received_at"]
             != heartbeat_before_restart,

@@ -53,6 +53,16 @@ execution. A transport failure is returned to the durable control-plane
 outbox for retry; the gateway does not silently convert remote delivery
 failures into success.
 
+Heartbeat and acknowledgement listeners use independent replay guards. Remote
+nodes keep independent persistent outbound sequence lanes for those endpoints,
+so a stalled heartbeat connection does not block command acknowledgement.
+During node certificate rotation, the gateway reload callback updates the node
+command listener and both outbound client identities after the new immutable
+generation is published. The gateway rejects revoked node certificates during
+TLS negotiation and verifies the authenticated node identity before accepting
+heartbeat or acknowledgement data. Restarting the gateway creates fresh TLS
+listeners from its configured controller identity and the current node CA/CRL.
+
 The liveness monitor reports failures through the optional on_error callback.
 An optional on_offline callback can notify a scheduler or operator workflow.
 The caller owns gateway lifecycle and must start/close it alongside the

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from control_plane.pki_backup_service import PKIBackupError, SFTPBackupDestination
+from tests.private_path_assertions import assert_private_path
 
 
 class TestOffhostRecoveryFetch(unittest.TestCase):
@@ -34,6 +35,10 @@ class TestOffhostRecoveryFetch(unittest.TestCase):
         calls = []
         def fake_run(command, **kwargs):
             calls.append((command, kwargs))
+            if command[0].lower().endswith("whoami.exe"):
+                return subprocess.CompletedProcess(command, 0, "User Name: TEST\\user\nSID: S-1-5-21-1\n", "")
+            if command[0].lower().endswith("icacls.exe"):
+                return subprocess.CompletedProcess(command, 0, "TEST\\user:(F)\n", "")
             if command[0] == "ssh" and "find --" in command[-1]:
                 return subprocess.CompletedProcess(command, 0, "1790000000 aegis-recovery-set-20261222T020000Z-abcd.backup\n", "")
             if command[0] == "ssh" and "sha256sum" in command[-1]:
@@ -51,9 +56,10 @@ class TestOffhostRecoveryFetch(unittest.TestCase):
         self.assertEqual(path.read_bytes(), self.payload)
         self.assertEqual(digest, self.digest)
         self.assertIn("aegis-recovery-set-20261222", remote)
-        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(len(calls), 3)
-        self.assertTrue(any("-oStrictHostKeyChecking=yes" in c[0] for c in calls))
+        assert_private_path(self, path)
+        transport_calls = [call for call in calls if call[0][0] in ("ssh", "sftp")]
+        self.assertEqual(len(transport_calls), 3)
+        self.assertTrue(any("-oStrictHostKeyChecking=yes" in c[0] for c in transport_calls))
 
     def test_rejects_empty_remote_directory(self):
         with patch(
@@ -73,6 +79,10 @@ class TestOffhostRecoveryFetch(unittest.TestCase):
 
     def test_download_hash_mismatch_never_publishes_file(self):
         def fake_run(command, **kwargs):
+            if command[0].lower().endswith("whoami.exe"):
+                return subprocess.CompletedProcess(command, 0, "User Name: TEST\\user\nSID: S-1-5-21-1\n", "")
+            if command[0].lower().endswith("icacls.exe"):
+                return subprocess.CompletedProcess(command, 0, "TEST\\user:(F)\n", "")
             if command[0] == "ssh" and "find --" in command[-1]:
                 return subprocess.CompletedProcess(command, 0, "1 aegis-recovery-set-latest.backup\n", "")
             if command[0] == "ssh":

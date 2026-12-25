@@ -13,6 +13,7 @@ import hmac
 import hashlib
 import ipaddress
 import json
+import re
 from pathlib import Path
 import secrets
 import time
@@ -22,7 +23,8 @@ from http.cookies import SimpleCookie
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .builds import BuildRequest
+from .builds import BuildConflictError, BuildRecord, BuildRequest, BuildStatus
+from .artifact_registry import ArtifactRegistryConflictError
 from .authorization import AuthorizationStore
 from .oidc import OIDCError
 from .oidc_browser import OIDCAuthorizationError
@@ -97,6 +99,96 @@ def _build_provenance(
     return manifest, hashlib.sha256(encoded).hexdigest()
 
 
+def _artifact_value(item: Any) -> dict[str, Any]:
+    metadata = dict(item.metadata)
+    provenance = metadata.get("provenance")
+    provenance_digest = metadata.get("provenance_sha256")
+    if provenance is not None:
+        if not isinstance(provenance, Mapping) or not isinstance(provenance_digest, str):
+            raise APIError(500, "registered artifact provenance is malformed")
+        encoded = json.dumps(dict(provenance), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if hashlib.sha256(encoded).hexdigest() != provenance_digest:
+            raise APIError(500, "registered artifact provenance integrity check failed")
+        if provenance.get("artifact_id") != item.artifact_id:
+            raise APIError(500, "registered artifact provenance names a different artifact")
+    return {
+        "artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
+        "size_bytes": item.size_bytes, "metadata": metadata,
+        "created_at": item.created_at,
+    }
+
+
+def _build_value(record: Any) -> dict[str, Any]:
+    value = _json_value(record)
+    if isinstance(value, dict):
+        value.pop("context_path", None)
+    return value
+
+
+def _publish_built_artifact(api: Any, request: BuildRequest, record: Any, *, project_id: Optional[str] = None, provenance_extra: Optional[Mapping[str, Any]] = None, sbom_format: str = "CycloneDX") -> Optional[dict[str, Any]]:
+    if api.artifact_registry is None:
+        return None
+    if not getattr(record, "artifact_id", None):
+        raise APIError(422, "successful build has no immutable artifact ID")
+    exporter = getattr(api.deployment_service, "artifact_exporter", None)
+    build_service = getattr(api.deployment_service, "build_service", None)
+    builder = getattr(build_service, "builder", None)
+    context_resolver = getattr(builder, "_context", None)
+    if not callable(exporter) or not callable(context_resolver):
+        raise APIError(503, "artifact publication or safe build-context inspection is unavailable")
+    try:
+        context = context_resolver(request)[0]
+        from .sbom import generate_sbom
+        document = generate_sbom(
+            str(context), artifact_id=record.artifact_id, build_id=record.build_id,
+            format_name=sbom_format,
+        )
+        provenance = {
+            "schema_version": 1, "platform": "AEGIS", "build_id": record.build_id,
+            "scope": record.scope, "build_fingerprint": record.fingerprint,
+            "worker_id": record.worker_id, "dockerfile": record.dockerfile,
+            "completed_at": record.completed_at, "artifact_id": record.artifact_id,
+            "sbom_format": sbom_format,
+        }
+        if provenance_extra:
+            provenance.update(dict(provenance_extra))
+        encoded = json.dumps(provenance, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        provenance_digest = hashlib.sha256(encoded).hexdigest()
+        api.artifact_registry.publish(record.artifact_id, exporter, metadata={
+            "project_id": project_id or record.scope, "build_id": record.build_id,
+            "provenance": provenance, "provenance_sha256": provenance_digest,
+        })
+        sbom = api.artifact_registry.put_sbom(record.artifact_id, document)
+        return {"artifact_id": record.artifact_id, "provenance": provenance,
+                "provenance_sha256": provenance_digest, "sbom_sha256": sbom["document_sha256"]}
+    except APIError:
+        raise
+    except Exception as exc:
+        raise APIError(422, "build artifact publication or SBOM generation failed: " + str(exc)[:300]) from exc
+
+
+def _admit_artifact(api: Any, artifact_id: str, project_id: str, actor: str) -> None:
+    resource = "project/" + project_id + "/artifact/" + artifact_id
+    try:
+        if api.artifact_registry is None:
+            raise ValueError("artifact registry is not configured")
+        artifact = api.artifact_registry.get(artifact_id, verify=True)
+        if artifact.metadata.get("project_id") != project_id:
+            raise ValueError("artifact belongs to a different project")
+        sbom = api.artifact_registry.get_sbom(artifact_id)
+        if sbom.get("artifact_id") != artifact_id:
+            raise ValueError("SBOM artifact binding does not match")
+        _artifact_value(artifact)
+    except Exception as exc:
+        if api.authorization_store is not None:
+            api.authorization_store.record_operation(actor, "artifact.admission", resource,
+                                                     "DENY", {"reason": str(exc)[:300]})
+        raise APIError(403, "artifact admission denied: SBOM or artifact integrity validation failed") from exc
+    if api.authorization_store is not None:
+        api.authorization_store.record_operation(actor, "artifact.admission", resource,
+                                                 "ALLOW", {"sbom_sha256": sbom["document_sha256"]})
+
+
 def _storage_value(value: Any) -> Any:
     """Serialize storage records without disclosing host filesystem paths."""
     result = _json_value(value)
@@ -164,6 +256,8 @@ class AegisHTTPAPI:
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
+        max_sbom_bytes: int = 8 * 1024 * 1024,
+        artifact_admission_policy: str = "disabled",
     ):
         try:
             address = ipaddress.ip_address(host)
@@ -177,6 +271,10 @@ class AegisHTTPAPI:
             raise ValueError("port must be an integer between 0 and 65535")
         if not isinstance(max_body_bytes, int) or isinstance(max_body_bytes, bool) or max_body_bytes < 1024:
             raise ValueError("max_body_bytes must be at least 1024")
+        if not isinstance(max_sbom_bytes, int) or isinstance(max_sbom_bytes, bool) or not max_body_bytes <= max_sbom_bytes <= 64 * 1024 * 1024:
+            raise ValueError("max_sbom_bytes must be between max_body_bytes and 64 MiB")
+        if artifact_admission_policy not in {"disabled", "require_sbom"}:
+            raise ValueError("artifact_admission_policy must be disabled or require_sbom")
         self.repository = repository
         self.deployment_service = deployment_service
         self.secret_store = secret_store
@@ -193,6 +291,8 @@ class AegisHTTPAPI:
         self.developer_platform_store = developer_platform_store
         self.developer_source_provider = developer_source_provider
         self.artifact_registry = artifact_registry
+        self.max_sbom_bytes = max_sbom_bytes
+        self.artifact_admission_policy = artifact_admission_policy
         self.authorization_store = authorization_store
         if oidc_verifier is not None:
             if authorization_store is None:
@@ -309,7 +409,7 @@ class AegisHTTPAPI:
                     return True
                 return False
 
-            def _body(self) -> Mapping[str, Any]:
+            def _body(self, *, max_bytes: Optional[int] = None) -> Mapping[str, Any]:
                 cached = getattr(self, "_cached_body", None)
                 if cached is not None:
                     return cached
@@ -317,7 +417,7 @@ class AegisHTTPAPI:
                 if raw_length is None or not raw_length.isdigit():
                     raise APIError(411, "Content-Length is required")
                 length = int(raw_length)
-                if length < 1 or length > api.max_body_bytes:
+                if length < 1 or length > (max_bytes if max_bytes is not None else api.max_body_bytes):
                     raise APIError(413, "request body is empty or exceeds the configured limit")
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                     raise APIError(415, "Content-Type must be application/json")
@@ -431,7 +531,7 @@ class AegisHTTPAPI:
                     elif scope is None and method == "POST" and path.startswith("/v1/providers/") and path.endswith("/reconcile"):
                         scope = query.get("scope", [None])[0]
                     elif scope is None and method in {"POST", "PUT"} and (
-                        path in {"/v1/deployments", "/v1/intelligence/evidence",
+                        path in {"/v1/deployments", "/v1/builds", "/v1/intelligence/evidence",
                                  "/v1/intelligence/assessments", "/v1/intelligence/dependencies",
                                  "/v1/intelligence/slo/evaluate",
                                  "/v1/intelligence/capacity/forecast",
@@ -452,15 +552,45 @@ class AegisHTTPAPI:
                         subject = query.get("subject", [None])[0]
                         if isinstance(subject, str) and subject.startswith("project/"):
                             scope = subject[len("project/"):]
+                    if scope is None and path == "/v1/builds" and method == "GET":
+                        scope = query.get("scope", [None])[0]
+                    if scope is None and path == "/v1/artifact-tags":
+                        scope = (self._body().get("scope") if method == "POST"
+                                 else query.get("scope", [None])[0])
+                    if scope is None and path.startswith("/v1/artifact-tags/"):
+                        scope = unquote(path[len("/v1/artifact-tags/"):].split("/", 1)[0])
+                    if scope is None and path == "/v1/artifact-retention":
+                        scope = self._body().get("scope") if method == "POST" else query.get("scope", [None])[0]
                     if scope is None and len(parts) >= 2 and parts[0] == "v1":
                         reserved = {"projects", "deployments", "builds", "providers", "intelligence",
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
+                        reserved.add("artifact-tags")
+                        reserved.add("artifact-retention")
                         scope = unquote(parts[1]) if parts[1] not in reserved else None
+                    if scope is None and path.startswith("/v1/artifacts/") and api.artifact_registry is not None:
+                        artifact_part = path[len("/v1/artifacts/"):].split("/", 1)[0]
+                        try:
+                            artifact = api.artifact_registry.get(unquote(artifact_part), verify=False)
+                        except (KeyError, ValueError):
+                            artifact = None
+                        if artifact is not None:
+                            owner = artifact.metadata.get("project_id")
+                            if isinstance(owner, str) and owner.strip():
+                                scope = owner
+                    if scope is None and path.startswith("/v1/builds/"):
+                        build_service = getattr(api.deployment_service, "build_service", None)
+                        if build_service is not None:
+                            build_id = unquote(path[len("/v1/builds/"):])
+                            try:
+                                scope = build_service.repository.get(build_id).scope
+                            except KeyError:
+                                pass
                     if api.authorization_store is not None and scope is None and (
                         path.startswith("/v1/rollouts")
                         or path.startswith("/v1/volume-replications")
                         or path.startswith("/v1/ingress/routes")
                         or path.startswith("/v1/nodes/")
+                        or (path == "/v1/artifacts" and method == "GET")
                     ):
                         self._send(400, {"error": "scope is required for this resource operation"})
                         return
@@ -480,6 +610,10 @@ class AegisHTTPAPI:
                     elif path.startswith("/v1/projects"):
                         permission = "telemetry.read" if method == "GET" else "projects.write"
                     elif path.startswith("/v1/deployments"):
+                        permission = "deployments.read" if method == "GET" else "deployments.write"
+                    elif path.startswith("/v1/builds"):
+                        permission = "deployments.read" if method == "GET" else "deployments.write"
+                    elif path.startswith("/v1/artifact-tags") or path.startswith("/v1/artifact-retention"):
                         permission = "deployments.read" if method == "GET" else "deployments.write"
                     elif path.startswith("/v1/secrets"):
                         permission = "telemetry.read" if method == "GET" else "secrets.manage"
@@ -872,17 +1006,100 @@ class AegisHTTPAPI:
                         if api.artifact_registry is None:
                             raise APIError(503, "local artifact registry is not configured")
                         query = parse_qs(urlsplit(self.path).query)
+                        artifact_scope = query.get("scope", [None])[0]
+                        if api.authorization_store is not None and not artifact_scope:
+                            raise APIError(400, "scope query parameter is required for artifact listing")
                         try:
                             limit = int(query.get("limit", ["100"])[0])
                         except ValueError as exc:
                             raise APIError(400, "limit must be an integer") from exc
                         records = api.artifact_registry.list(limit=limit)
+                        if artifact_scope:
+                            records = tuple(item for item in records if item.metadata.get("project_id") == artifact_scope)
                         self._send(200, {"artifacts": [
-                            {"artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
-                             "size_bytes": item.size_bytes, "metadata": item.metadata,
-                             "created_at": item.created_at}
-                            for item in records
+                            _artifact_value(item) for item in records
                         ]})
+                        return
+                    if path == "/v1/artifact-tags":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        query = parse_qs(urlsplit(self.path).query)
+                        project_id = query.get("scope", [None])[0]
+                        if method == "GET":
+                            if not project_id:
+                                raise APIError(400, "scope query parameter is required")
+                            self._send(200, {"tags": api.artifact_registry.list_tags(project_id)})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            if set(payload) != {"scope", "tag", "artifact_id"}:
+                                raise APIError(400, "tag creation requires scope, tag, and artifact_id")
+                            try:
+                                tag = api.artifact_registry.tag(payload["scope"], payload["tag"], payload["artifact_id"])
+                            except PermissionError as exc:
+                                raise APIError(403, str(exc)) from exc
+                            except ArtifactRegistryConflictError as exc:
+                                raise APIError(409, str(exc)) from exc
+                            self._send(201, {"tag": tag})
+                            return
+                    if path.startswith("/v1/artifact-tags/"):
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        parts = path[len("/v1/artifact-tags/"):].split("/", 1)
+                        if len(parts) != 2 or not all(parts):
+                            raise APIError(404, "artifact tag not found")
+                        project_id, tag_name = map(unquote, parts)
+                        try:
+                            if method == "GET":
+                                tag = api.artifact_registry.resolve_tag(project_id, tag_name)
+                                self._send(200, {"tag": tag})
+                                return
+                            if method == "DELETE":
+                                deleted = api.artifact_registry.delete_tag(project_id, tag_name)
+                                self._send(200 if deleted else 404, {"deleted": deleted})
+                                return
+                        except KeyError as exc:
+                            raise APIError(404, "artifact tag not found") from exc
+                    if path == "/v1/artifact-retention" and method == "POST":
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        payload = self._body()
+                        if set(payload) != {"scope", "keep", "older_than_seconds"}:
+                            raise APIError(400, "retention requires scope, keep, and older_than_seconds")
+                        try:
+                            removed = api.artifact_registry.prune(
+                                project_id=payload["scope"], keep=payload["keep"],
+                                older_than_seconds=payload["older_than_seconds"],
+                            )
+                        except (TypeError, ValueError) as exc:
+                            raise APIError(400, str(exc)) from exc
+                        if api.authorization_store is not None:
+                            api.authorization_store.record_operation(
+                                self._principal_id, "artifact.retention.prune",
+                                "project/" + payload["scope"] + "/artifacts", "SUCCESS",
+                                {"removed_artifact_ids": list(removed)},
+                            )
+                        self._send(200, {"removed": list(removed)})
+                        return
+                    if path.startswith("/v1/artifacts/") and path.endswith("/sbom") and method in {"GET", "PUT"}:
+                        if api.artifact_registry is None:
+                            raise APIError(503, "local artifact registry is not configured")
+                        artifact_id = unquote(path[len("/v1/artifacts/"):-len("/sbom")])
+                        try:
+                            if method == "GET":
+                                sbom = api.artifact_registry.get_sbom(artifact_id)
+                            else:
+                                payload = self._body(max_bytes=api.max_sbom_bytes)
+                                if set(payload) != {"document"}:
+                                    raise APIError(400, "SBOM request requires exactly document")
+                                sbom = api.artifact_registry.put_sbom(artifact_id, payload["document"])
+                        except KeyError as exc:
+                            raise APIError(404, "artifact or SBOM not found") from exc
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        except ArtifactRegistryConflictError as exc:
+                            raise APIError(409, str(exc)) from exc
+                        self._send(200, {"sbom": sbom})
                         return
                     if path.startswith("/v1/artifacts/") and method == "GET":
                         if api.artifact_registry is None:
@@ -892,11 +1109,7 @@ class AegisHTTPAPI:
                             item = api.artifact_registry.get(artifact_id, verify=True)
                         except KeyError as exc:
                             raise APIError(404, "artifact not found") from exc
-                        self._send(200, {"artifact": {
-                            "artifact_id": item.artifact_id, "archive_sha256": item.archive_sha256,
-                            "size_bytes": item.size_bytes, "metadata": item.metadata,
-                            "created_at": item.created_at,
-                        }})
+                        self._send(200, {"artifact": _artifact_value(item)})
                         return
                     store = api.developer_platform_store
                     if path == "/v1/projects":
@@ -1130,9 +1343,10 @@ class AegisHTTPAPI:
                                 definition = service.definition
                                 scope = project_id + "--" + environment_id
                                 build_id = "dev-" + uuid.uuid4().hex[:24]
+                                pinned_artifact_id = definition.get("artifact_id")
                                 source = definition.get("source")
-                                source_context = nullcontext(definition["context_path"])
-                                if source is not None:
+                                source_context = nullcontext(definition.get("context_path", "."))
+                                if source is not None and pinned_artifact_id is None:
                                     if api.developer_source_provider is None:
                                         raise APIError(503, "Git source integration is not configured")
                                     source_context = api.developer_source_provider.prepare(
@@ -1151,10 +1365,65 @@ class AegisHTTPAPI:
                                             config=definition["config"],
                                             readiness_probe=definition.get("readiness_probe"),
                                         )
-                                        result = api.deployment_service.deploy(request)
+                                        prebuilt = None
+                                        if pinned_artifact_id is not None:
+                                            if api.artifact_registry is None:
+                                                raise APIError(503, "artifact registry is required for pinned artifact deployment")
+                                            try:
+                                                artifact = api.artifact_registry.get(pinned_artifact_id, verify=True)
+                                            except KeyError as exc:
+                                                raise APIError(404, "pinned artifact is not registered") from exc
+                                            if artifact.metadata.get("project_id") != project_id:
+                                                raise APIError(403, "artifact is not owned by this project")
+                                            _artifact_value(artifact)
+                                            provenance = artifact.metadata.get("provenance", {})
+                                            recorded_build_id = artifact.metadata.get("build_id")
+                                            if not isinstance(recorded_build_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", recorded_build_id):
+                                                recorded_build_id = "artifact-" + pinned_artifact_id[7:31]
+                                            build_id = recorded_build_id
+                                            prebuilt = BuildRecord(
+                                                build_id=build_id, scope=scope,
+                                                context_path=definition.get("context_path", "."),
+                                                dockerfile=definition.get("dockerfile", "Dockerfile"),
+                                                status=BuildStatus.SUCCEEDED,
+                                                artifact_id=pinned_artifact_id, error=None,
+                                                created_at=artifact.created_at, started_at=artifact.created_at,
+                                                completed_at=artifact.created_at,
+                                                fingerprint=str(provenance.get("build_fingerprint", pinned_artifact_id[7:])),
+                                                attempts=1, worker_id=provenance.get("worker_id"),
+                                            )
+                                            if api.artifact_admission_policy == "require_sbom":
+                                                _admit_artifact(api, pinned_artifact_id, project_id, self._principal_id)
+                                            result = api.deployment_service.deploy(request, prebuilt_build=prebuilt)
+                                        elif api.artifact_admission_policy == "require_sbom":
+                                            build_service = getattr(api.deployment_service, "build_service", None)
+                                            if build_service is None:
+                                                raise APIError(503, "configured build service is unavailable")
+                                            prebuilt = build_service.build(build)
+                                            if getattr(prebuilt.status, "value", prebuilt.status) != "SUCCEEDED":
+                                                raise APIError(422, "build failed before artifact admission")
+                                            _publish_built_artifact(
+                                                api, build, prebuilt, project_id=project_id,
+                                                provenance_extra={
+                                                    "environment_id": environment_id,
+                                                    "service_id": service_id,
+                                                    "service_revision": service.revision,
+                                                    "source_revision": source.get("revision") if source else None,
+                                                },
+                                            )
+                                            _admit_artifact(api, prebuilt.artifact_id, project_id, self._principal_id)
+                                            result = api.deployment_service.deploy(request, prebuilt_build=prebuilt)
+                                        else:
+                                            result = api.deployment_service.deploy(request)
                                     build_record = getattr(result, "build", None)
                                     deployment_status = getattr(getattr(result, "status", None), "value", "UNKNOWN")
                                     artifact_id = getattr(build_record, "artifact_id", None)
+                                    manifest, manifest_digest = _build_provenance(
+                                        project_id=project_id, environment_id=environment_id,
+                                        service_id=service_id, service_revision=service.revision,
+                                        build_id=build_id, definition=definition,
+                                        status=deployment_status, artifact_id=artifact_id,
+                                    )
                                     registry_warning = None
                                     if artifact_id and api.artifact_registry is not None:
                                         exporter = getattr(api.deployment_service, "artifact_exporter", None)
@@ -1168,16 +1437,12 @@ class AegisHTTPAPI:
                                                         "service_id": service_id,
                                                         "service_revision": service.revision,
                                                         "build_id": build_id,
+                                                        "provenance": manifest,
+                                                        "provenance_sha256": manifest_digest,
                                                     },
                                                 )
                                             except Exception as registry_exc:
                                                 registry_warning = "artifact registry publication failed: " + str(registry_exc)[:500]
-                                    manifest, manifest_digest = _build_provenance(
-                                        project_id=project_id, environment_id=environment_id,
-                                        service_id=service_id, service_revision=service.revision,
-                                        build_id=build_id, definition=definition,
-                                        status=deployment_status, artifact_id=artifact_id,
-                                    )
                                     store.record_deployment(
                                         project_id=project_id, environment_id=environment_id,
                                         service_id=service_id, service_revision=service.revision,
@@ -1724,6 +1989,59 @@ class AegisHTTPAPI:
                             } for item in drift],
                         })
                         return
+                    if path == "/v1/builds":
+                        build_service = getattr(api.deployment_service, "build_service", None)
+                        if build_service is None:
+                            raise APIError(503, "local build service is not configured")
+                        if method == "GET":
+                            query = parse_qs(urlsplit(self.path).query)
+                            scope = query.get("scope", [None])[0]
+                            if not scope:
+                                raise APIError(400, "scope query parameter is required")
+                            try:
+                                limit = int(query.get("limit", ["100"])[0])
+                            except ValueError as exc:
+                                raise APIError(400, "limit must be an integer") from exc
+                            self._send(200, {"builds": [_build_value(item) for item in build_service.repository.list(scope, limit=limit)]})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            if set(payload) - {"scope", "context_path", "dockerfile", "build_id", "sbom_format"} or not {"scope", "context_path"}.issubset(payload):
+                                raise APIError(400, "build request requires scope, context_path, and optional dockerfile/build_id/sbom_format")
+                            if payload.get("sbom_format", "CycloneDX") not in {"CycloneDX", "SPDX"}:
+                                raise APIError(400, "sbom_format must be CycloneDX or SPDX")
+                            try:
+                                request = BuildRequest(
+                                    scope=payload["scope"], context_path=payload["context_path"],
+                                    dockerfile=payload.get("dockerfile", "Dockerfile"),
+                                    build_id=payload.get("build_id", ""),
+                                )
+                                record = build_service.build(request)
+                            except (TypeError, ValueError) as exc:
+                                raise APIError(400, str(exc)) from exc
+                            supply_chain = None
+                            if record.status.value == "SUCCEEDED":
+                                supply_chain = _publish_built_artifact(
+                                    api, request, record, sbom_format=payload.get("sbom_format", "CycloneDX"),
+                                )
+                            self._send(201 if record.status.value == "SUCCEEDED" else 422, {
+                                "build": _build_value(record), "supply_chain": supply_chain,
+                            })
+                            return
+                    if path.startswith("/v1/builds/") and method == "GET":
+                        build_service = getattr(api.deployment_service, "build_service", None)
+                        if build_service is None:
+                            raise APIError(503, "local build service is not configured")
+                        build_id = unquote(path[len("/v1/builds/"):])
+                        build_query = parse_qs(urlsplit(self.path).query)
+                        try:
+                            record = build_service.repository.get(build_id)
+                        except KeyError as exc:
+                            raise APIError(404, "build not found") from exc
+                        if record.scope != build_query.get("scope", [record.scope])[0]:
+                            raise APIError(404, "build not found")
+                        self._send(200, {"build": _build_value(record)})
+                        return
                     if method == "POST" and path == "/v1/deployments":
                         payload = self._body()
                         allowed = {
@@ -1792,6 +2110,8 @@ class AegisHTTPAPI:
                 except IngressError as exc:
                     self._send(422, {"error": str(exc)})
                 except DeploymentConflictError as exc:
+                    self._send(409, {"error": str(exc)})
+                except BuildConflictError as exc:
                     self._send(409, {"error": str(exc)})
                 except VolumeNotFoundError as exc:
                     self._send(404, {"error": str(exc)})

@@ -155,6 +155,15 @@ class TestAegisCLIClient(unittest.TestCase):
             ["service-events","sample","dev","web","--after-id","4"],
             ["service-rollout","sample","dev","web","node-b"],
             ["artifact-list"],
+            ["artifact-get", "sha256:" + "a" * 64],
+            ["artifact-sbom", "sha256:" + "a" * 64],
+            ["artifact-sbom-put", "sha256:" + "a" * 64, "sbom.json"],
+            ["artifact-tag", "sample", "release-1", "sha256:" + "a" * 64],
+            ["artifact-tags", "sample"],
+            ["artifact-prune", "sample", "--keep", "5", "--older-than-seconds", "86400"],
+            ["build", "project-a", "C:/src"],
+            ["build-list", "project-a", "--limit", "5"],
+            ["build-get", "build-1"],
         ):
             with self.subTest(argv=argv):
                 self.assertEqual(build_parser().parse_args(argv).command,argv[0])

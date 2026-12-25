@@ -9,7 +9,7 @@ class AuditIntegrityError(AuthorizationError): pass
 
 ROLE_PERMISSIONS = {
  "viewer": frozenset({"telemetry.read","incidents.read","deployments.read","providers.read"}),
- "developer": frozenset({"telemetry.read","incidents.read","deployments.read","projects.write","builds.run","deployments.write"}),
+ "developer": frozenset({"telemetry.read","incidents.read","deployments.read","projects.write","builds.run","deployments.write","providers.read"}),
  "operator": frozenset({"telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","providers.read","providers.manage","telemetry.write"}),
  "security_admin": frozenset({"iam.manage","audit.read","policy.manage","credentials.revoke","secrets.manage"}),
  "organization_admin": frozenset({"iam.manage","audit.read","policy.manage","telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","providers.read","providers.manage","projects.write","builds.run","secrets.manage","telemetry.write"}),
@@ -88,6 +88,15 @@ class AuthorizationStore:
   result=self.authorize(principal_id,permission,resource)
   if not result.allowed: raise AuthorizationError(f"principal {principal_id!r} is not authorized for {permission!r} on {resource!r}")
   return result
+ def record_operation(self,actor,action,resource,outcome,details=None):
+  """Append an operational decision/result to the same tamper-evident audit chain."""
+  if not all(isinstance(v,str) and v.strip() for v in (actor,action,resource,outcome)):
+   raise ValueError("actor, action, resource, and outcome are required")
+  if details is not None and not isinstance(details,dict):
+   raise ValueError("details must be an object")
+  with self._lock,self._connect() as db:
+   db.execute("BEGIN IMMEDIATE")
+   return self._append(db,actor,action,resource,outcome,details)
  def register_token(self,actor,principal_id,token,label="local bootstrap"):
   if not all(isinstance(v,str) and v.strip() for v in (actor,principal_id,token,label)): raise ValueError("actor, principal, token, and label are required")
   if len(token)<32: raise ValueError("API token must contain at least 32 characters")

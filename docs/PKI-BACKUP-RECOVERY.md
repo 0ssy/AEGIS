@@ -83,6 +83,29 @@ Before publishing the restored directory, AEGIS:
 
 The CA key, revocation database, and version 2 enrollment database are restored with owner-only permissions (0600); the directory is 0700. A version 2 restore places `enrollment.sqlite` inside the restored CA directory; configure `NodeEnrollmentService.database_path` to that file before restarting the controller.
 
+## Private path permissions on Windows and POSIX
+
+Sensitive local files use the shared `control_plane.file_security.secure_private_path` helper. On POSIX it applies mode `0600` to private files and `0700` to private directories. On Windows it discovers the current account SID with `whoami.exe`, removes inherited and broad/system-wide grants with `icacls.exe`, and grants full control to that SID. Directory grants inherit to files and subdirectories. A failed ACL command raises an error and stops the operation.
+
+Restore staging directories are private before archive entries are written. The CA key and both SQLite databases are hardened before their bytes are written; the final restore directory is hardened before publication completes. Scheduled backups, temporary off-host downloads, published backup files, lock files, and Docker secret environment files use the same helper. Atomic rename and digest verification remain in place. The documented POSIX mode bits do not describe Windows security; verify Windows ACLs with `icacls.exe <path>` or the platform-aware test assertions in `tests/private_path_assertions.py`.
+
+Windows deployments need `whoami.exe` and `icacls.exe` available under `%WINDIR%\System32`, and the task account must have permission to change ACLs on the selected state, secret, and backup paths. Windows does not provide POSIX symlink creation to an unprivileged process by default; symlink-only tests are skipped when Developer Mode or elevation is unavailable. The application does not silently continue when a required ACL operation fails.
+
+Run the focused Windows checks from the repository root:
+
+```powershell
+python -m unittest -v `
+  tests.test_pki_backup `
+  tests.test_remote_gateway `
+  tests.test_controller_security_backup `
+  tests.test_node_agent `
+  tests.test_offhost_recovery_fetch `
+  tests.test_pki_backup_service
+
+python -m unittest discover -s tests -v 2>&1 |
+    Tee-Object -FilePath .\full-suite-windows-final.txt
+```
+
 ## Scheduled and off-host backups
 
 The automated service is implemented in `control_plane.pki_backup_service`. For full controller recovery, configure the active `NodeEnrollmentService` database path with `--enrollment-db`; the CLI JSON output reports `enrollment_database_included` so CA-only backups are distinguishable.

@@ -24,6 +24,7 @@ from .state import ActualState, ResourceState
 from .remote_agent_transport import NodeHeartbeat
 from .networking import DockerSwarmOverlayNetworkProvider, OverlayNetworkError
 from .image_gc import ManagedImage
+from .file_security import secure_private_path
 
 class RuntimeExecutionError(RuntimeError):
     pass
@@ -92,10 +93,7 @@ class DockerCLIAdapter:
             if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
                 raise ValueError("secret_tmp_dir must be a non-empty path")
             os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
-            try:
-                os.chmod(secret_tmp_dir, 0o700)
-            except OSError:
-                pass
+            secure_private_path(secret_tmp_dir, directory=True)
         self.secret_tmp_dir = secret_tmp_dir
         self._storage_root_cache: Optional[str] = None
         self.overlay_network_provider = overlay_network_provider or DockerSwarmOverlayNetworkProvider(
@@ -673,6 +671,7 @@ class DockerCLIAdapter:
             if environment:
                 descriptor, env_file = tempfile.mkstemp(prefix="aegis-env-", dir=self.secret_tmp_dir)
                 try:
+                    secure_private_path(env_file)
                     if hasattr(os, "fchmod"):
                         os.fchmod(descriptor, 0o600)
                     with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
@@ -1498,11 +1497,13 @@ class NodeAgentService:
         self.on_error = on_error
         self.max_retry_seconds = float(max_retry_seconds)
         self.lease_guard = lease_guard
-        self._fenced = False
+        self._fenced = lease_guard is not None
+        self._lease_error_reported = False
         self._last_heartbeat_success: Optional[float] = None
         self._next_heartbeat_attempt = 0.0
         self._heartbeat_failures = 0
         self._tick_lock = threading.Lock()
+        self._heartbeat_lock = threading.Lock()
         self._stopped = threading.Event()
         self._active_stop_event = self._stopped
 
@@ -1565,10 +1566,13 @@ class NodeAgentService:
             self._tick_lock.release()
 
 
-    def _tick_with_lease(self) -> tuple[AgentRunResult, ...]:
-        """Renew controller authority and block new commands after lease expiry."""
-        now = self.monotonic()
-        if now >= self._next_heartbeat_attempt:
+    def _send_heartbeat_if_due(self) -> None:
+        if not self._heartbeat_lock.acquire(blocking=False):
+            return
+        try:
+            now = self.monotonic()
+            if now < self._next_heartbeat_attempt:
+                return
             try:
                 health = self.health_provider()
                 if not isinstance(health, Mapping):
@@ -1592,24 +1596,79 @@ class NodeAgentService:
                 )
                 self._next_heartbeat_attempt = now + delay
                 self._report("heartbeat", exc)
+        finally:
+            self._heartbeat_lock.release()
+
+    def _tick_with_lease(self, *, heartbeat_inline: bool = True) -> tuple[AgentRunResult, ...]:
+        """Renew controller authority and block new commands after lease expiry."""
+        # On first startup no lease exists yet; the first heartbeat is how the
+        # node obtains one. Avoid recording that expected bootstrap state as a
+        # controller lease error. Existing leases are checked before command
+        # execution and heartbeat I/O follows the command poll.
+        guard_owner = getattr(self.lease_guard, "__self__", None)
+        last_accepted = getattr(guard_owner, "last_accepted", None)
+        if callable(last_accepted) and last_accepted() is None:
+            if heartbeat_inline:
+                self._send_heartbeat_if_due()
         try:
             self.lease_guard()
         except Exception as exc:
-            if not self._fenced:
-                self._fenced = True
+            self._fenced = True
+            # An empty fence store is normal before the bootstrap heartbeat
+            # obtains the first authenticated lease. All other lease failures
+            # are reported once per outage, even if the worker starts fenced.
+            bootstrap_without_fence = (
+                callable(last_accepted) and last_accepted() is None
+                and self._last_heartbeat_success is None
+            )
+            if not bootstrap_without_fence and not self._lease_error_reported:
                 self._report("controller-lease", exc)
+                self._lease_error_reported = True
+            # A fenced node cannot process commands, but can still heartbeat
+            # to acquire a fresh authenticated lease.
+            if heartbeat_inline:
+                self._send_heartbeat_if_due()
             return ()
         self._fenced = False
+        self._lease_error_reported = False
         try:
-            return self.agent.run_once(limit=self.batch_size)
+            results = self.agent.run_once(limit=self.batch_size)
         except Exception as exc:
             self._report("command-poll", exc)
-            return ()
+            results = ()
+
+        if heartbeat_inline:
+            self._send_heartbeat_if_due()
+        return results
+
+    def _heartbeat_forever(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            self._send_heartbeat_if_due()
+            stop.wait(min(self.poll_interval_seconds, max(0.05, self.heartbeat_interval_seconds / 4)))
 
     def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
         """Run until the owner requests shutdown; errors do not kill the loop."""
         stop = stop_event or self._stopped
         self._active_stop_event = stop
+        if self.lease_guard is not None:
+            heartbeat_thread = threading.Thread(
+                target=self._heartbeat_forever,
+                args=(stop,),
+                name="aegis-node-heartbeat",
+                daemon=True,
+            )
+            heartbeat_thread.start()
+            try:
+                while not stop.is_set():
+                    if self._tick_lock.acquire(blocking=False):
+                        try:
+                            self._tick_with_lease(heartbeat_inline=False)
+                        finally:
+                            self._tick_lock.release()
+                    stop.wait(self.poll_interval_seconds)
+            finally:
+                heartbeat_thread.join(timeout=15)
+            return
         while not stop.is_set():
             self.tick()
             stop.wait(self.poll_interval_seconds)

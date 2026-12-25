@@ -29,10 +29,19 @@ def _environment_config():
         port = int(os.environ.get("AEGIS_API_PORT", "8765"))
     except ValueError as exc:
         raise ValueError("AEGIS_API_PORT must be an integer") from exc
+    configured_data_dir = os.environ.get("AEGIS_DATA_DIR", "").strip()
+    if configured_data_dir:
+        data_dir = Path(configured_data_dir).expanduser().resolve()
+    else:
+        try:
+            default_data_root = Path.home()
+        except RuntimeError:
+            # A service or test runner may intentionally have no HOME or
+            # USERPROFILE. Keep the fallback deterministic and local.
+            default_data_root = Path.cwd()
+        data_dir = (default_data_root / ".local" / "share" / "aegis").resolve()
     return {
-        "data_dir": os.environ.get(
-            "AEGIS_DATA_DIR", str(Path.home() / ".local" / "share" / "aegis")
-        ),
+        "data_dir": str(data_dir),
         "node_id": node_id,
         "build_roots": roots,
         "api_token": token,

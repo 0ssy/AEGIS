@@ -18,12 +18,17 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 
 
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 class ArtifactRegistryError(RuntimeError):
+    pass
+
+
+class ArtifactRegistryConflictError(ArtifactRegistryError):
     pass
 
 
@@ -74,6 +79,20 @@ class LocalArtifactRegistry:
             archive_name TEXT NOT NULL UNIQUE,
             metadata_json TEXT NOT NULL,
             created_at TEXT NOT NULL
+        )""")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS artifact_sboms(
+            artifact_id TEXT PRIMARY KEY REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+            format TEXT NOT NULL,
+            document_json TEXT NOT NULL,
+            document_sha256 TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )""")
+        self._db.execute("""CREATE TABLE IF NOT EXISTS artifact_tags(
+            project_id TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            artifact_id TEXT NOT NULL REFERENCES artifacts(artifact_id) ON DELETE RESTRICT,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(project_id,tag)
         )""")
 
     def close(self) -> None:
@@ -180,3 +199,117 @@ class LocalArtifactRegistry:
                 "SELECT * FROM artifacts ORDER BY created_at DESC,artifact_id LIMIT ?", (limit,)
             ).fetchall()
         return tuple(self._record(row) for row in rows)
+
+    def tag(self, project_id: str, tag: str, artifact_id: str) -> dict[str, Any]:
+        if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", project_id):
+            raise ValueError("project_id is invalid")
+        if not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", tag):
+            raise ValueError("tag is invalid")
+        artifact = self.get(artifact_id, verify=True)
+        if artifact.metadata.get("project_id") != project_id:
+            raise PermissionError("artifact is not owned by this project")
+        with self._lock:
+            existing = self._db.execute("SELECT artifact_id FROM artifact_tags WHERE project_id=? AND tag=?", (project_id, tag)).fetchone()
+            if existing is not None:
+                if existing["artifact_id"] != artifact_id:
+                    raise ArtifactRegistryConflictError("artifact tag is immutable once assigned")
+                return {"project_id": project_id, "tag": tag, "artifact_id": artifact_id}
+            self._db.execute("INSERT INTO artifact_tags VALUES(?,?,?,?)", (project_id, tag, artifact_id, self.clock().astimezone(timezone.utc).isoformat()))
+        return {"project_id": project_id, "tag": tag, "artifact_id": artifact_id}
+
+    def resolve_tag(self, project_id: str, tag: str) -> dict[str, Any]:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM artifact_tags WHERE project_id=? AND tag=?", (project_id, tag)).fetchone()
+        if row is None:
+            raise KeyError((project_id, tag))
+        self.get(row["artifact_id"], verify=True)
+        return {"project_id": row["project_id"], "tag": row["tag"], "artifact_id": row["artifact_id"], "created_at": row["created_at"]}
+
+    def list_tags(self, project_id: str) -> tuple[dict[str, Any], ...]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM artifact_tags WHERE project_id=? ORDER BY tag", (project_id,)).fetchall()
+        return tuple({"project_id": row["project_id"], "tag": row["tag"], "artifact_id": row["artifact_id"], "created_at": row["created_at"]} for row in rows)
+
+    def delete_tag(self, project_id: str, tag: str) -> bool:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM artifact_tags WHERE project_id=? AND tag=?", (project_id, tag))
+            return cursor.rowcount == 1
+
+    def prune(self, *, project_id: str, keep: int, older_than_seconds: int) -> tuple[str, ...]:
+        if not isinstance(keep, int) or isinstance(keep, bool) or keep < 0:
+            raise ValueError("keep must be a non-negative integer")
+        if not isinstance(older_than_seconds, int) or isinstance(older_than_seconds, bool) or older_than_seconds < 0:
+            raise ValueError("older_than_seconds must be non-negative")
+        cutoff = (self.clock().timestamp() - older_than_seconds)
+        with self._lock:
+            rows = self._db.execute("SELECT artifact_id,created_at,metadata_json FROM artifacts ORDER BY created_at DESC,artifact_id").fetchall()
+            owned = [row for row in rows if json.loads(row["metadata_json"]).get("project_id") == project_id]
+            candidates = []
+            for row in owned[keep:]:
+                if datetime.fromisoformat(row["created_at"]).timestamp() <= cutoff:
+                    candidates.append(row["artifact_id"])
+            removed = []
+            for artifact_id in candidates:
+                tagged = self._db.execute("SELECT 1 FROM artifact_tags WHERE artifact_id=?", (artifact_id,)).fetchone()
+                if tagged:
+                    continue
+                archive_name = artifact_id.replace(":", "-") + ".tar"
+                self._db.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,))
+                path = self.root / archive_name
+                if path.exists() and not path.is_symlink():
+                    path.unlink()
+                removed.append(artifact_id)
+        return tuple(removed)
+
+    def put_sbom(self, artifact_id: str, document: Mapping[str, Any]) -> dict[str, Any]:
+        """Attach one validated, immutable SBOM document to an existing artifact."""
+        self.get(artifact_id, verify=True)
+        from .sbom import validate_sbom
+        format_name, normalized = validate_sbom(document)
+        if format_name == "CycloneDX":
+            metadata = normalized.get("metadata", {})
+            component = metadata.get("component", {}) if isinstance(metadata, Mapping) else {}
+            properties = component.get("properties", []) if isinstance(component, Mapping) else []
+            declared = next((item.get("value") for item in properties if isinstance(item, Mapping) and item.get("name") == "aegis:artifactId"), None)
+            if declared is not None and declared != artifact_id:
+                raise ValueError("SBOM artifact binding does not match the registry artifact")
+        elif format_name == "SPDX":
+            declared_ids = [package.get("versionInfo") for package in normalized.get("packages", [])
+                            if isinstance(package, Mapping) and package.get("SPDXID") == "SPDXRef-Artifact"]
+            if declared_ids and declared_ids != [artifact_id]:
+                raise ValueError("SBOM artifact binding does not match the registry artifact")
+        encoded = json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        now = self.clock()
+        if now.tzinfo is None:
+            raise ValueError("artifact registry clock must be timezone-aware")
+        with self._lock:
+            row = self._db.execute("SELECT * FROM artifact_sboms WHERE artifact_id=?", (artifact_id,)).fetchone()
+            if row is not None:
+                if row["document_sha256"] != digest:
+                    raise ArtifactRegistryConflictError("an artifact SBOM is immutable once published")
+                return self._sbom_record(row)
+            self._db.execute(
+                "INSERT INTO artifact_sboms VALUES(?,?,?,?,?)",
+                (artifact_id, format_name, encoded, digest, now.astimezone(timezone.utc).isoformat()),
+            )
+            row = self._db.execute("SELECT * FROM artifact_sboms WHERE artifact_id=?", (artifact_id,)).fetchone()
+            return self._sbom_record(row)
+
+    @staticmethod
+    def _sbom_record(row: sqlite3.Row) -> dict[str, Any]:
+        encoded = row["document_json"]
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        if digest != row["document_sha256"]:
+            raise ArtifactRegistryError("registered SBOM integrity check failed")
+        return {"artifact_id": row["artifact_id"], "format": row["format"],
+                "document": json.loads(encoded), "document_sha256": digest,
+                "created_at": row["created_at"]}
+
+    def get_sbom(self, artifact_id: str) -> dict[str, Any]:
+        self.get(artifact_id, verify=True)
+        with self._lock:
+            row = self._db.execute("SELECT * FROM artifact_sboms WHERE artifact_id=?", (artifact_id,)).fetchone()
+        if row is None:
+            raise KeyError((artifact_id, "sbom"))
+        return self._sbom_record(row)
