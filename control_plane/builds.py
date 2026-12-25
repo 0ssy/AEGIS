@@ -467,7 +467,6 @@ class LocalOCIBuilder:
 
     def build(self, request: BuildRequest) -> str:
         context, dockerfile = self._context(request)
-        relative_dockerfile = dockerfile.relative_to(context)
         tag = f"aegis-build:{request.build_id}"
         with tempfile.TemporaryDirectory(prefix="aegis-build-") as directory:
             iidfile = str(Path(directory) / "image-id")
@@ -479,7 +478,10 @@ class LocalOCIBuilder:
                 "--label", "io.aegis.managed=true",
                 "--label", f"io.aegis.build-id={request.build_id}",
                 "--iidfile", iidfile,
-                "--file", str(relative_dockerfile),
+                # The Docker CLI resolves an explicit relative --file from
+                # its process working directory, which may differ from the
+                # validated build context. Pass the validated absolute path.
+                "--file", str(dockerfile),
                 "--tag", tag,
                 str(context),
             ]

@@ -84,6 +84,10 @@ class TestLocalBuildPipeline(unittest.TestCase):
         self.assertIn("io.aegis.managed=true", command)
         self.assertIn("io.aegis.build-id=build-001", command)
         self.assertIn("--iidfile", command)
+        self.assertEqual(
+            os.path.normcase(command[command.index("--file") + 1]),
+            os.path.normcase(str(self.context / "Dockerfile")),
+        )
         self.assertIn(os.path.normcase(str(self.context)), [os.path.normcase(item) for item in command])
         self.assertTrue(kwargs["capture_output"])
         self.assertTrue(kwargs["text"])
