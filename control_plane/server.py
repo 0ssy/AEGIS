@@ -9,6 +9,8 @@ import signal
 import threading
 
 from .local_runtime import LocalControlPlaneRuntime
+from .oidc import OIDCVerifier
+from .oidc_browser import OIDCAuthorizationCodeFlow, SQLiteOIDCBrowserStore
 
 
 def _environment_config():
@@ -40,7 +42,55 @@ def _environment_config():
             # USERPROFILE. Keep the fallback deterministic and local.
             default_data_root = Path.cwd()
         data_dir = (default_data_root / ".local" / "share" / "aegis").resolve()
-    return {
+    oidc_values = {
+        "issuer": os.environ.get("AEGIS_OIDC_ISSUER", "").strip(),
+        "audience": os.environ.get("AEGIS_OIDC_AUDIENCE", "").strip(),
+        "jwks_uri": os.environ.get("AEGIS_OIDC_JWKS_URI", "").strip(),
+    }
+    browser_names = {
+        "authorization_endpoint": os.environ.get("AEGIS_OIDC_AUTHORIZATION_ENDPOINT", "").strip(),
+        "token_endpoint": os.environ.get("AEGIS_OIDC_TOKEN_ENDPOINT", "").strip(),
+        "redirect_uri": os.environ.get("AEGIS_OIDC_REDIRECT_URI", "").strip(),
+        "public_origin": os.environ.get("AEGIS_OIDC_PUBLIC_ORIGIN", "").strip(),
+    }
+    browser_configured = any(browser_names.values())
+    oidc_configured = any(oidc_values.values())
+    if browser_configured and not oidc_configured:
+        raise ValueError("browser OIDC configuration requires the issuer, audience and JWKS settings")
+    verifier = None
+    browser_flow = None
+    browser_store = None
+    public_origin = None
+    if oidc_configured:
+        missing = [key for key, value in oidc_values.items() if not value]
+        if missing:
+            raise ValueError("OIDC bearer authentication requires AEGIS_OIDC_ISSUER, AEGIS_OIDC_AUDIENCE and AEGIS_OIDC_JWKS_URI")
+        require_mfa_value = os.environ.get("AEGIS_OIDC_REQUIRE_MFA", "false").strip().lower()
+        if require_mfa_value not in {"true", "false"}:
+            raise ValueError("AEGIS_OIDC_REQUIRE_MFA must be true or false")
+        acr_values = tuple(value.strip() for value in os.environ.get("AEGIS_OIDC_MFA_ACR_VALUES", "").split(",") if value.strip())
+        verifier = OIDCVerifier(
+            issuer=oidc_values["issuer"], audience=oidc_values["audience"],
+            jwks_uri=oidc_values["jwks_uri"],
+            require_mfa=require_mfa_value == "true", mfa_acr_values=acr_values,
+        )
+        if browser_configured:
+            missing = [key for key, value in browser_names.items() if not value]
+            if missing:
+                raise ValueError("browser OIDC requires AEGIS_OIDC_AUTHORIZATION_ENDPOINT, AEGIS_OIDC_TOKEN_ENDPOINT, AEGIS_OIDC_REDIRECT_URI and AEGIS_OIDC_PUBLIC_ORIGIN")
+            data_dir.mkdir(parents=True, exist_ok=True)
+            browser_store = SQLiteOIDCBrowserStore(str(data_dir / "oidc-browser.sqlite"))
+            browser_flow = OIDCAuthorizationCodeFlow(
+                client_id=oidc_values["audience"],
+                authorization_endpoint=browser_names["authorization_endpoint"],
+                token_endpoint=browser_names["token_endpoint"],
+                redirect_uri=browser_names["redirect_uri"],
+                verifier=verifier,
+                client_secret=os.environ.get("AEGIS_OIDC_CLIENT_SECRET") or None,
+                transaction_store=browser_store,
+            )
+            public_origin = browser_names["public_origin"]
+    config = {
         "data_dir": str(data_dir),
         "node_id": node_id,
         "build_roots": roots,
@@ -50,6 +100,15 @@ def _environment_config():
         "oci_executable": os.environ.get("AEGIS_OCI_RUNTIME", "docker"),
         "controller_id": os.environ.get("AEGIS_CONTROLLER_ID") or None,
     }
+    if verifier is not None:
+        config["oidc_verifier"] = verifier
+    if browser_flow is not None:
+        config.update({
+            "oidc_browser_flow": browser_flow,
+            "oidc_browser_store": browser_store,
+            "oidc_public_origin": public_origin,
+        })
+    return config
 
 
 def build_parser():

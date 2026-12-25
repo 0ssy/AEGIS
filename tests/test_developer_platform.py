@@ -297,7 +297,7 @@ class TestDeveloperPlatformAPI(unittest.TestCase):
         with urlopen(self.base + "/dashboard", timeout=3) as response:
             self.assertEqual(response.status, 200)
             content = response.read()
-            self.assertIn(b"AEGIS / Developer Console", content)
+            self.assertIn(b"<title>AEGIS | Deployment Console</title>", content)
             for operation in (b"/v1/builds", b"/v1/artifact-tags", b"/v1/artifact-retention",
                               b"artifact-inspect", b"artifact-prune"):
                 self.assertIn(operation, content)
