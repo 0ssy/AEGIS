@@ -63,6 +63,7 @@ class DockerCLIAdapter:
         secret_tmp_dir: Optional[str] = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
+        ingress_relay_provider: Any = None,
         readiness_timeout_seconds: float = 120.0,
         readiness_poll_interval_seconds: float = 1.0,
         monotonic: Callable[[], float] = time.monotonic,
@@ -100,6 +101,15 @@ class DockerCLIAdapter:
             executable=self.executable, timeout_seconds=timeout_seconds, runner=runner
         )
         self.volume_provider = volume_provider
+        if ingress_relay_provider is not None and not callable(
+            getattr(ingress_relay_provider, "ensure_workload_relays", None)
+        ):
+            raise ValueError("ingress_relay_provider must expose ensure_workload_relays")
+        if ingress_relay_provider is not None and not callable(
+            getattr(ingress_relay_provider, "remove_workload_relays", None)
+        ):
+            raise ValueError("ingress_relay_provider must expose remove_workload_relays")
+        self.ingress_relay_provider = ingress_relay_provider
 
     def storage_root(self) -> str:
         """Return the OCI daemon's storage root for accurate disk admission."""
@@ -360,6 +370,8 @@ class DockerCLIAdapter:
             labels = config.get("Labels") or {}
             if labels.get("io.aegis.managed") != "true":
                 continue
+            if labels.get("io.aegis.component") == "ingress-relay":
+                continue
             node_id = labels.get("io.aegis.node")
             workload_id = labels.get("io.aegis.workload")
             generation = labels.get("io.aegis.generation")
@@ -502,6 +514,10 @@ class DockerCLIAdapter:
             labels["io.aegis.volume-mounts"] = json.dumps(
                 volume_mounts, sort_keys=True, separators=(",", ":")
             )
+        if ports and self.ingress_relay_provider is not None:
+            labels["io.aegis.ports"] = json.dumps(
+                ports, sort_keys=True, separators=(",", ":")
+            )
         secret_refs = config.get("secret_refs", {})
         secret_values = payload.get("secret_values", {})
         if not isinstance(secret_refs, Mapping) or not isinstance(secret_values, Mapping):
@@ -592,6 +608,10 @@ class DockerCLIAdapter:
                     raise
             if not existing.get("State", {}).get("Running"):
                 self._run(["start", name])
+            if ports and self.ingress_relay_provider is not None:
+                self.ingress_relay_provider.ensure_workload_relays(
+                    node_id, scope, workload_id, generation, project_network, ports
+                )
             if readiness_probe == "oci_healthcheck":
                 try:
                     self._wait_until_healthy(name, workload_id, generation, scope)
@@ -615,11 +635,12 @@ class DockerCLIAdapter:
             "--pids-limit=128", "--restart",
             self.RESTART.get(config.get("restart_policy", "never"), "no"),
         ]
-        for port in ports:
-            args.extend([
-                "--publish",
-                f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
-            ])
+        if self.ingress_relay_provider is None:
+            for port in ports:
+                args.extend([
+                    "--publish",
+                    f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
+                ])
         for mount in volume_mounts:
             mount_arg = (
                 f"type=bind,source={volume_paths[mount['volume_id']]},"
@@ -696,7 +717,15 @@ class DockerCLIAdapter:
                 self._run(["start", name])
                 if readiness_probe == "oci_healthcheck":
                     self._wait_until_healthy(name, workload_id, generation, scope)
+                if ports and self.ingress_relay_provider is not None:
+                    self.ingress_relay_provider.ensure_workload_relays(
+                        node_id, scope, workload_id, generation, project_network, ports
+                    )
             except Exception:
+                if ports and self.ingress_relay_provider is not None and scope is not None:
+                    self.ingress_relay_provider.remove_workload_relays(
+                        node_id, scope, workload_id, generation
+                    )
                 self._run(["rm", "-f", name], check=False)
                 if volume_mounts:
                     self.volume_provider.detach_workload(
@@ -854,6 +883,10 @@ class DockerCLIAdapter:
         self, node_id: str, scope: Optional[str], workload_id: str, generation: int
     ) -> None:
         name, item = self._owned(node_id, workload_id, generation, scope)
+        if self.ingress_relay_provider is not None:
+            self.ingress_relay_provider.remove_workload_relays(
+                node_id, scope, workload_id, generation
+            )
         if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
         if self.volume_provider is not None and isinstance(scope, str):
@@ -874,6 +907,20 @@ class DockerCLIAdapter:
             self._run(["restart", "--time", "10", name])
         else:
             self._run(["start", name])
+        if self.ingress_relay_provider is not None:
+            labels = (item.get("Config") or {}).get("Labels") or {}
+            raw_ports = labels.get("io.aegis.ports")
+            if raw_ports:
+                try:
+                    ports = json.loads(raw_ports)
+                except (ValueError, TypeError) as exc:
+                    raise RuntimeExecutionError("workload ingress port metadata is malformed") from exc
+                network = ((item.get("HostConfig") or {}).get("NetworkMode"))
+                if not isinstance(scope, str) or not isinstance(network, str) or network in {"none", "bridge"}:
+                    raise RuntimeExecutionError("cannot restore ingress relay without a project network")
+                self.ingress_relay_provider.ensure_workload_relays(
+                    node_id, scope, workload_id, generation, network, ports
+                )
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
         return self.inspect_scoped(node_id, None, workload_id, generation)
@@ -913,6 +960,8 @@ class DockerCLIAdapter:
         for item in containers:
             labels = item.get("Config", {}).get("Labels") or {}
             if labels.get("io.aegis.managed") != "true" or labels.get("io.aegis.node") != node_id:
+                continue
+            if labels.get("io.aegis.component") == "ingress-relay":
                 continue
             scope = labels.get("io.aegis.scope")
             workload_id = labels.get("io.aegis.workload")
@@ -974,6 +1023,14 @@ class DockerCLIAdapter:
                     item["container_port"], item["host_port"], item["protocol"]
                 )
             )
+            relay_ports = labels.get("io.aegis.ports")
+            if relay_ports is not None:
+                try:
+                    actual_ports = self._validated_port_mappings(
+                        {"ports": json.loads(relay_ports)}
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeExecutionError("Malformed AEGIS ingress port labels") from exc
             actual_config = {
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
