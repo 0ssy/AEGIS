@@ -435,6 +435,9 @@ class AegisHTTPAPI:
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
                     return
+                if method == "GET" and path == "/auth/oidc/status":
+                    self._send(200, {"enabled": api.oidc_browser_flow is not None})
+                    return
                 if method == "GET" and path == "/auth/oidc/start":
                     if api.oidc_browser_flow is None:
                         self._send(404, {"error": "browser OIDC is not configured"})
@@ -512,7 +515,7 @@ class AegisHTTPAPI:
                         self._send(401, {"error": "browser session required"})
                         return
                     api.oidc_browser_store.revoke_session(self._session_token)
-                    self._redirect(api.oidc_public_origin + "/login", (
+                    self._redirect(api.oidc_public_origin + "/dashboard", (
                         "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
                         "aegis_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0",
                     ))
