@@ -117,6 +117,36 @@ class AuthorizationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.issue_token("root", "service/bad", expires_in_seconds=30)
 
+    def test_api_token_project_scopes_are_persisted_and_revocation_aware(self):
+        issued=self.store.issue_token(
+            "root","alice","deployment tool",3600,["project-a","project-b"]
+        )
+        self.assertEqual(self.store.token_scopes(issued["token"]),
+                         ("project-a","project-b"))
+        metadata=self.store.list_tokens("alice")
+        self.assertEqual(metadata[0]["scopes"],["project-a","project-b"])
+        self.assertTrue(self.store.revoke_own_token(
+            "alice","alice",issued["token_id"]
+        ))
+        self.assertIsNone(self.store.token_scopes(issued["token"]))
+        self.assertFalse(self.store.revoke_own_token(
+            "bob","bob",issued["token_id"]
+        ))
+
+    def test_api_token_scope_validation_rejects_empty_or_duplicate_scopes(self):
+        with self.assertRaisesRegex(ValueError,"scopes"):
+            self.store.issue_token("root","alice",scopes=[])
+        with self.assertRaisesRegex(ValueError,"scopes"):
+            self.store.issue_token("root","alice",scopes=["project-a","project-a"])
+
+    def test_self_rotation_revokes_old_token_and_keeps_scope(self):
+        old=self.store.issue_token("alice","alice",scopes=["project-a"],expires_in_seconds=3600)
+        replacement=self.store.rotate_own_token("alice","alice",old["token_id"],expires_in_seconds=7200)
+        self.assertIsNone(self.store.authenticate_token(old["token"]))
+        self.assertEqual(self.store.authenticate_token(replacement["token"]),"alice")
+        self.assertEqual(self.store.token_scopes(replacement["token"]),("project-a",))
+        self.assertIsNone(self.store.rotate_own_token("bob","bob",replacement["token_id"]))
+
     def test_concurrent_writers_preserve_a_single_audit_chain(self):
         second = AuthorizationStore(self.store.database)
         self.store.bind_role("root", "alice", "viewer", "*")

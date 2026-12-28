@@ -401,6 +401,7 @@ class AegisHTTPAPI:
                     if not isinstance(principal_id, str) or not principal_id.strip():
                         return False
                     self._principal_id = principal_id
+                    self._token_scopes = api.authorization_store.token_scopes(supplied)
                     return True
                 if hmac.compare_digest(
                     supplied.encode("utf-8"), api._token.encode("utf-8")
@@ -525,7 +526,11 @@ class AegisHTTPAPI:
                     scope_values = query.get("scope", [])
                     scope = scope_values[0] if len(scope_values) == 1 else None
                     parts = [part for part in path.split("/") if part]
-                    if scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "projects"]:
+                    if scope is None and len(parts) == 2 and parts == ["v1", "workspaces"]:
+                        scope = None
+                    elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "workspaces"]:
+                        scope = unquote(parts[2])
+                    elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "projects"]:
                         scope = unquote(parts[2])
                     elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "scopes"]:
                         scope = unquote(parts[2])
@@ -565,7 +570,7 @@ class AegisHTTPAPI:
                     if scope is None and path == "/v1/artifact-retention":
                         scope = self._body().get("scope") if method == "POST" else query.get("scope", [None])[0]
                     if scope is None and len(parts) >= 2 and parts[0] == "v1":
-                        reserved = {"projects", "deployments", "builds", "providers", "intelligence",
+                        reserved = {"projects", "workspaces", "deployments", "builds", "providers", "intelligence",
                                     "audit", "artifacts", "nodes", "rollouts", "volume-replications", "secrets"}
                         reserved.add("artifact-tags")
                         reserved.add("artifact-retention")
@@ -598,7 +603,25 @@ class AegisHTTPAPI:
                         self._send(400, {"error": "scope is required for this resource operation"})
                         return
                     resource = "project/" + scope + "/api" if scope else "org/default/api"
-                    if path.startswith("/v1/iam"):
+                    self_service_iam = path == "/v1/iam/me"
+                    self_service_workspace = path == "/v1/workspaces" and method in {"GET", "POST"}
+                    if path == "/v1/iam/tokens" and method == "GET":
+                        requested = query.get("principal_id", [None])[0]
+                        self_service_iam = requested in {None, self._principal_id}
+                    elif path == "/v1/iam/tokens" and method == "POST":
+                        requested = self._body().get("principal_id")
+                        self_service_iam = requested in {None, self._principal_id}
+                    elif path == "/v1/iam/tokens/revoke" and method == "POST":
+                        self_service_iam = "principal_id" not in self._body()
+                    elif path == "/v1/iam/tokens/rotate" and method == "POST":
+                        self_service_iam = "principal_id" not in self._body()
+                    if path.startswith("/v1/iam") and not self_service_iam:
+                        permission = "iam.manage"
+                    elif path.startswith("/v1/iam"):
+                        permission = None
+                    elif self_service_workspace:
+                        permission = None
+                    elif path.startswith("/v1/workspaces/") and path.endswith("/members"):
                         permission = "iam.manage"
                     elif path.startswith("/v1/providers"):
                         permission = "providers.read" if method == "GET" else "providers.manage"
@@ -622,10 +645,17 @@ class AegisHTTPAPI:
                         permission = "telemetry.read" if method == "GET" else "secrets.manage"
                     else:
                         permission = "telemetry.read" if method == "GET" else "deployments.write"
-                    decision = api.authorization_store.authorize(self._principal_id, permission, resource)
-                    if not decision.allowed:
-                        self._send(403, {"error": "forbidden", "permission": permission,
-                                         "resource": resource, "decision_id": decision.decision_id})
+                    if permission is not None:
+                        decision = api.authorization_store.authorize(self._principal_id, permission, resource)
+                        if not decision.allowed:
+                            self._send(403, {"error": "forbidden", "permission": permission,
+                                             "resource": resource, "decision_id": decision.decision_id})
+                            return
+                    token_scopes = getattr(self, "_token_scopes", None)
+                    if token_scopes is not None and "*" not in token_scopes and (
+                        scope is None or scope not in token_scopes
+                    ):
+                        self._send(403, {"error": "token_scope_forbidden"})
                         return
                 if method == "GET" and path == "/openapi.json":
                     contract = Path(__file__).resolve().parent.parent / "api" / "openapi.json"
@@ -698,6 +728,62 @@ class AegisHTTPAPI:
                     })
                     return
                 try:
+                    if path == "/v1/workspaces" and method == "GET":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        self._send(200, {"workspaces": api.authorization_store.list_workspaces(self._principal_id)})
+                        return
+                    if path == "/v1/workspaces" and method == "POST":
+                        if api.authorization_store is None or api.developer_platform_store is None:
+                            raise APIError(503, "workspace services are not configured")
+                        payload = self._body()
+                        if set(payload) != {"name", "workspace_type"}:
+                            raise APIError(400, "workspace creation requires name and workspace_type")
+                        if payload["workspace_type"] not in {"individual", "organization"}:
+                            raise APIError(400, "workspace_type must be individual or organization")
+                        workspace_id = "ws-" + uuid.uuid4().hex[:16]
+                        try:
+                            api.developer_platform_store.create_project(workspace_id, payload["name"])
+                            workspace = api.authorization_store.create_workspace(
+                                self._principal_id, workspace_id, payload["name"],
+                                payload["workspace_type"], self._principal_id)
+                        except (ValueError, KeyError, DeveloperPlatformError) as exc:
+                            api.developer_platform_store.delete_project(workspace_id)
+                            raise APIError(400, str(exc)) from exc
+                        self._send(201, {"workspace": workspace})
+                        return
+                    if path.startswith("/v1/workspaces/") and path.endswith("/members"):
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        workspace_id = unquote(path[len("/v1/workspaces/"):-len("/members")].strip("/"))
+                        if not workspace_id or "/" in workspace_id:
+                            raise APIError(400, "workspace ID is invalid")
+                        if method == "GET":
+                            self._send(200, {"members": api.authorization_store.list_workspace_members(workspace_id)})
+                            return
+                        if method == "POST":
+                            payload = self._body()
+                            if set(payload) != {"principal_id", "role"}:
+                                raise APIError(400, "member invitation requires principal_id and role")
+                            try:
+                                member = api.authorization_store.add_workspace_member(
+                                    self._principal_id, workspace_id, payload["principal_id"], payload["role"])
+                            except ValueError as exc:
+                                raise APIError(400, str(exc)) from exc
+                            self._send(201, {"member": member})
+                            return
+                        if method == "DELETE":
+                            query = parse_qs(urlsplit(self.path).query)
+                            principal_id = query.get("principal_id", [None])[0]
+                            if not principal_id:
+                                raise APIError(400, "principal_id is required")
+                            try:
+                                removed = api.authorization_store.remove_workspace_member(
+                                    self._principal_id, workspace_id, principal_id)
+                            except ValueError as exc:
+                                raise APIError(400, str(exc)) from exc
+                            self._send(200 if removed else 404, {"removed": removed})
+                            return
                     if path == "/v1/iam/roles" and method == "GET":
                         if api.authorization_store is None:
                             raise APIError(503, "authorization store is not configured")
@@ -709,6 +795,9 @@ class AegisHTTPAPI:
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
                         self._send(200, {"bindings": bindings})
+                        return
+                    if path == "/v1/iam/me" and method == "GET":
+                        self._send(200, {"principal_id": self._principal_id})
                         return
                     if path == "/v1/iam/roles" and method == "POST":
                         if api.authorization_store is None:
@@ -740,7 +829,7 @@ class AegisHTTPAPI:
                         if api.authorization_store is None:
                             raise APIError(503, "authorization store is not configured")
                         query = parse_qs(urlsplit(self.path).query)
-                        principal_id = query.get("principal_id", [None])[0]
+                        principal_id = query.get("principal_id", [self._principal_id])[0]
                         try:
                             tokens = api.authorization_store.list_tokens(principal_id)
                         except ValueError as exc:
@@ -751,13 +840,19 @@ class AegisHTTPAPI:
                         if api.authorization_store is None:
                             raise APIError(503, "authorization store is not configured")
                         payload = self._body()
-                        if set(payload) - {"principal_id", "label", "expires_in_seconds"} or "principal_id" not in payload:
-                            raise APIError(400, "token issuance requires principal_id and optional label/expiry")
+                        if set(payload) - {"principal_id", "label", "expires_in_seconds", "scopes"}:
+                            raise APIError(400, "token issuance has unsupported fields")
+                        principal_id = payload.get("principal_id", self._principal_id)
+                        if not isinstance(principal_id, str) or not principal_id.strip():
+                            raise APIError(400, "token principal_id is invalid")
+                        if "principal_id" not in payload and "scopes" not in payload:
+                            raise APIError(400, "self-service API tokens require explicit project scopes")
                         try:
                             issued = api.authorization_store.issue_token(
-                                self._principal_id, payload["principal_id"],
+                                self._principal_id, principal_id,
                                 payload.get("label", "API token"),
                                 payload.get("expires_in_seconds"),
+                                payload.get("scopes"),
                             )
                         except ValueError as exc:
                             raise APIError(400, str(exc)) from exc
@@ -767,12 +862,41 @@ class AegisHTTPAPI:
                         if api.authorization_store is None:
                             raise APIError(503, "authorization store is not configured")
                         payload = self._body()
-                        if set(payload) != {"token_id"}:
-                            raise APIError(400, "token revocation requires token_id")
-                        revoked = api.authorization_store.revoke_token(
-                            self._principal_id, payload["token_id"]
-                        )
+                        if set(payload) not in ({"token_id"}, {"token_id", "principal_id"}):
+                            raise APIError(400, "token revocation requires token_id and optional principal_id")
+                        if "principal_id" in payload:
+                            revoked = api.authorization_store.revoke_token(
+                                self._principal_id, payload["token_id"]
+                            )
+                        else:
+                            revoked = api.authorization_store.revoke_own_token(
+                                self._principal_id, self._principal_id, payload["token_id"]
+                            )
+                            if not revoked:
+                                admin = api.authorization_store.authorize(
+                                    self._principal_id, "iam.manage", "org/default/api"
+                                )
+                                if admin.allowed:
+                                    revoked = api.authorization_store.revoke_token(
+                                        self._principal_id, payload["token_id"]
+                                    )
                         self._send(200 if revoked else 404, {"revoked": revoked})
+                        return
+                    if path == "/v1/iam/tokens/rotate" and method == "POST":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization store is not configured")
+                        payload = self._body()
+                        if set(payload) - {"token_id", "expires_in_seconds"} or not isinstance(payload.get("token_id"), str):
+                            raise APIError(400, "token rotation requires token_id and optional expires_in_seconds")
+                        try:
+                            rotated = api.authorization_store.rotate_own_token(
+                                self._principal_id, self._principal_id, payload["token_id"],
+                                payload.get("expires_in_seconds"))
+                        except ValueError as exc:
+                            raise APIError(400, str(exc)) from exc
+                        if rotated is None:
+                            raise APIError(404, "active token not found")
+                        self._send(201, {"token": rotated})
                         return
                     if path == "/v1/audit" and method == "GET":
                         if api.authorization_store is None:
@@ -1119,7 +1243,11 @@ class AegisHTTPAPI:
                         if store is None:
                             raise APIError(503, "developer platform catalogue is not configured")
                         if method == "GET":
-                            self._send(200, {"projects": _json_value(store.list_projects())})
+                            listed = store.list_projects()
+                            if getattr(self, "_auth_method", None) == "session" and api.authorization_store is not None:
+                                permitted = {w["workspace_id"] for w in api.authorization_store.list_workspaces(self._principal_id)}
+                                listed = tuple(project for project in listed if project.project_id in permitted)
+                            self._send(200, {"projects": _json_value(listed)})
                             return
                         if method == "POST":
                             payload = self._body()
