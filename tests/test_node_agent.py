@@ -11,6 +11,7 @@ from unittest.mock import Mock
 from control_plane.agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
 )
+from control_plane.docker_ingress_relay import DockerIngressRelayProvider
 from control_plane.node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError
 from tests.private_path_assertions import assert_private_path
 
@@ -692,6 +693,340 @@ class TestDockerCLIAdapter(unittest.TestCase):
         )
         self.assertEqual(self.runner.call_args.args[0][-3:],
                          ["--time","10","aegis-workload"])
+
+    def test_multiple_host_ports_for_one_container_port_are_forwarded_to_relay(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        network_name=adapter._network_name("node-a","project-a")
+        adapter._ensure_project_network=Mock(return_value=network_name)
+        adapter._inspect=Mock(return_value=None)
+        ports=[
+            {"container_port":8080,"host_port":18080,"protocol":"tcp"},
+            {"container_port":8080,"host_port":18081,"protocol":"tcp"},
+        ]
+        adapter.start_scoped(
+            "node-a","project-a","web",3,
+            {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+             "config":{"network_mode":"project","ports":ports}},
+        )
+        self.assertEqual(relay.ensure_workload_relays.call_args.args[5], [
+            {"container_port":8080,"host_port":18080,"protocol":"tcp","host_ip":"127.0.0.1"},
+            {"container_port":8080,"host_port":18081,"protocol":"tcp","host_ip":"127.0.0.1"},
+        ])
+        commands=[call.args[0] for call in self.runner.call_args_list]
+        create=next(command for command in commands if "create" in command)
+        self.assertNotIn("--publish",create)
+
+    def test_udp_mapping_is_rejected_before_workload_creation_or_restart(self):
+        provider=DockerIngressRelayProvider(
+            "/usr/bin/docker",context_path="deploy/ingress-relay",runner=self.runner,
+        )
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=provider,
+        )
+        adapter._ensure_project_network=Mock(return_value="aegis-net-test")
+        with self.assertRaisesRegex(RuntimeExecutionError,"TCP port mappings only"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":[
+                     {"container_port":8080,"host_port":18080,"protocol":"udp"}
+                 ]}},
+            )
+        self.runner.assert_not_called()
+        adapter._ensure_project_network.assert_not_called()
+
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"udp"}]
+        item={
+            "State":{"Running":True},
+            "Config":{"Labels":{"io.aegis.ports":json.dumps(ports)}},
+            "HostConfig":{"NetworkMode":"aegis-net-test"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        with self.assertRaisesRegex(RuntimeExecutionError,"TCP port mappings only"):
+            adapter.restart_scoped("node-a","project-a","web",3)
+        self.runner.assert_not_called()
+
+    def test_existing_generation_readiness_failure_removes_relays(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        network=adapter._network_name("node-a","project-a")
+        adapter._ensure_project_network=Mock(return_value=network)
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        image="sha256:"+"a"*64
+        labels={
+            "io.aegis.managed":"true","io.aegis.node":"node-a",
+            "io.aegis.scope":"project-a","io.aegis.workload":"web",
+            "io.aegis.generation":"3","io.aegis.resource-contract":"1.0",
+            "io.aegis.ports":json.dumps(ports,sort_keys=True,separators=(",",":")),
+            "io.aegis.readiness_probe":"oci_healthcheck",
+        }
+        item={
+            "Config":{"Labels":labels,"Image":image,"Healthcheck":{"Test":["CMD","true"]}},
+            "HostConfig":{"NetworkMode":network,"PortBindings":{},
+                          "StorageOpt":{},"RestartPolicy":{"Name":"no"},
+                          "NanoCpus":1_000_000_000,"Memory":536_870_912},
+            "Mounts":[],
+            "State":{"Running":True,"Status":"running","Health":{"Status":"unhealthy"}},
+        }
+        adapter._inspect=Mock(return_value=item)
+        with self.assertRaisesRegex(RuntimeExecutionError,"failed its OCI healthcheck"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":image,"runtime":"oci",
+                 "readiness_probe":"oci_healthcheck",
+                 "config":{"network_mode":"project","ports":ports}},
+            )
+        relay.ensure_workload_relays.assert_called_once()
+        relay.remove_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3
+        )
+        self.assertEqual(self.runner.call_args_list[-1].args[0][-3:],
+                         ["rm","-f",adapter._name("node-a","web",3,"project-a")])
+
+    def test_failed_relay_cleanup_is_reported_without_skipping_workload_removal(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        relay.remove_workload_relays.side_effect=RuntimeExecutionError("relay cleanup exploded")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        adapter._ensure_project_network=Mock(return_value="aegis-net-test")
+        adapter._inspect=Mock(return_value=None)
+        with self.assertRaises(RuntimeExecutionError) as raised:
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":[
+                     {"container_port":8080,"host_port":18080,"protocol":"tcp"}
+                 ]}},
+            )
+        message=str(raised.exception)
+        self.assertIn("relay failed",message)
+        self.assertIn("cleanup failed",message)
+        self.assertIn("relay cleanup exploded",message)
+        self.assertEqual(self.runner.call_args_list[-1].args[0][-3:],
+                         ["rm","-f",adapter._name("node-a","web",3,"project-a")])
+
+    def test_udp_mapping_is_rejected_before_side_effects_with_generic_provider(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        adapter._ensure_project_network=Mock(return_value="aegis-net-test")
+        with self.assertRaisesRegex(RuntimeExecutionError,"TCP port mappings only"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":"sha256:"+"a"*64,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":[
+                     {"container_port":8080,"host_port":18080,"protocol":"udp"}
+                 ]}},
+            )
+        self.runner.assert_not_called()
+        adapter._ensure_project_network.assert_not_called()
+        relay.ensure_workload_relays.assert_not_called()
+
+    def test_existing_stopped_generation_relay_failure_restores_stopped_state(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        network=adapter._network_name("node-a","project-a")
+        adapter._ensure_project_network=Mock(return_value=network)
+        image="sha256:"+"a"*64
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        labels={
+            "io.aegis.managed":"true","io.aegis.node":"node-a",
+            "io.aegis.scope":"project-a","io.aegis.workload":"web",
+            "io.aegis.generation":"3","io.aegis.resource-contract":"1.0",
+            "io.aegis.ports":json.dumps(ports,sort_keys=True,separators=(",",":")),
+        }
+        item={
+            "Config":{"Labels":labels,"Image":image},
+            "HostConfig":{"NetworkMode":network,"PortBindings":{},
+                          "StorageOpt":{},"RestartPolicy":{"Name":"no"},
+                          "NanoCpus":1_000_000_000,"Memory":536_870_912},
+            "Mounts":[],
+            "State":{"Running":False,"Status":"exited"},
+        }
+        adapter._inspect=Mock(return_value=item)
+        with self.assertRaisesRegex(RuntimeExecutionError,"relay failed"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":image,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":ports}},
+            )
+        commands=[call.args[0][1:] for call in self.runner.call_args_list]
+        self.assertEqual(commands[0][0],"start")
+        self.assertEqual(commands[1][:2],["stop","--time"])
+        relay.remove_workload_relays.assert_not_called()
+
+    def test_existing_running_generation_relay_failure_leaves_workload_running(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        network=adapter._network_name("node-a","project-a")
+        adapter._ensure_project_network=Mock(return_value=network)
+        image="sha256:"+"a"*64
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        labels={
+            "io.aegis.managed":"true","io.aegis.node":"node-a",
+            "io.aegis.scope":"project-a","io.aegis.workload":"web",
+            "io.aegis.generation":"3","io.aegis.resource-contract":"1.0",
+            "io.aegis.ports":json.dumps(ports,sort_keys=True,separators=(",",":")),
+        }
+        item={
+            "Config":{"Labels":labels,"Image":image},
+            "HostConfig":{"NetworkMode":network,"PortBindings":{},
+                          "StorageOpt":{},"RestartPolicy":{"Name":"no"},
+                          "NanoCpus":1_000_000_000,"Memory":536_870_912},
+            "Mounts":[],
+            "State":{"Running":True,"Status":"running"},
+        }
+        adapter._inspect=Mock(return_value=item)
+        with self.assertRaisesRegex(RuntimeExecutionError,"relay failed"):
+            adapter.start_scoped(
+                "node-a","project-a","web",3,
+                {"artifact_id":image,"runtime":"oci",
+                 "config":{"network_mode":"project","ports":ports}},
+            )
+        self.runner.assert_not_called()
+        relay.remove_workload_relays.assert_not_called()
+
+    def test_restart_rejects_malformed_port_metadata_before_restarting(self):
+        relay=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        item={
+            "State":{"Running":True},
+            "Config":{"Labels":{"io.aegis.ports":"not-json"}},
+            "HostConfig":{"NetworkMode":"aegis-net-test"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        with self.assertRaisesRegex(RuntimeExecutionError,"port metadata is malformed"):
+            adapter.restart_scoped("node-a","project-a","web",3)
+        self.runner.assert_not_called()
+        relay.ensure_workload_relays.assert_not_called()
+
+    def test_restart_relay_failure_restores_previously_stopped_workload(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        item={
+            "State":{"Running":False},
+            "Config":{"Labels":{"io.aegis.ports":json.dumps(ports)}},
+            "HostConfig":{"NetworkMode":"aegis-net-project"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        with self.assertRaisesRegex(RuntimeExecutionError,"relay failed"):
+            adapter.restart_scoped("node-a","project-a","web",3)
+        commands=[call.args[0][1:] for call in self.runner.call_args_list]
+        self.assertEqual(commands[0][0],"start")
+        self.assertEqual(commands[1][:2],["stop","--time"])
+        relay.remove_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3
+        )
+
+    def test_restart_of_running_workload_relay_failure_keeps_relays(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        item={
+            "State":{"Running":True},
+            "Config":{"Labels":{"io.aegis.ports":json.dumps(ports)}},
+            "HostConfig":{"NetworkMode":"aegis-net-project"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        with self.assertRaisesRegex(RuntimeExecutionError,"relay failed"):
+            adapter.restart_scoped("node-a","project-a","web",3)
+        commands=[call.args[0][1:] for call in self.runner.call_args_list]
+        self.assertEqual(commands,[["restart","--time","10","aegis-workload"]])
+        relay.remove_workload_relays.assert_not_called()
+
+    def test_restart_relay_rollback_reports_stop_and_cleanup_failures(self):
+        relay=Mock()
+        relay.ensure_workload_relays.side_effect=RuntimeExecutionError("relay failed")
+        relay.remove_workload_relays.side_effect=RuntimeExecutionError("relay cleanup exploded")
+        self.runner.side_effect=[
+            subprocess.CompletedProcess([],0,stdout="started",stderr=""),
+            subprocess.CompletedProcess([],1,stdout="",stderr="stop denied"),
+        ]
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,
+        )
+        ports=[{"container_port":8080,"host_port":18080,
+                "host_ip":"127.0.0.1","protocol":"tcp"}]
+        item={
+            "State":{"Running":False},
+            "Config":{"Labels":{"io.aegis.ports":json.dumps(ports)}},
+            "HostConfig":{"NetworkMode":"aegis-net-project"},
+        }
+        adapter._owned=Mock(return_value=("aegis-workload",item))
+        with self.assertRaises(RuntimeExecutionError) as raised:
+            adapter.restart_scoped("node-a","project-a","web",3)
+        message=str(raised.exception)
+        self.assertIn("relay failed",message)
+        self.assertIn("restore stopped workload failed",message)
+        self.assertIn("stop denied",message)
+        self.assertIn("ingress relay cleanup failed",message)
+        self.assertIn("relay cleanup exploded",message)
+        commands=[call.args[0][1:] for call in self.runner.call_args_list]
+        self.assertEqual(commands[0][0],"start")
+        self.assertEqual(commands[1][:2],["stop","--time"])
+        relay.remove_workload_relays.assert_called_once_with(
+            "node-a","project-a","web",3
+        )
+
+    def test_failed_generation_cleanup_continues_after_docker_rm_exception(self):
+        relay=Mock()
+        relay.remove_workload_relays.side_effect=RuntimeExecutionError("relay cleanup exploded")
+        volume_provider=Mock()
+        adapter=DockerCLIAdapter(
+            executable="/usr/bin/docker",runner=self.runner,
+            ingress_relay_provider=relay,volume_provider=volume_provider,
+        )
+        self.runner.side_effect=RuntimeExecutionError("docker rm crashed")
+        errors=adapter._cleanup_failed_generation(
+            "node-a","project-a","web",3,"aegis-workload",
+            [{"volume_id":"data","mount_path":"/data"}],
+            remove_relays=True,
+        )
+        self.assertTrue(any("relay cleanup exploded" in error for error in errors))
+        self.assertTrue(any("docker rm crashed" in error for error in errors))
+        volume_provider.detach_workload.assert_called_once_with(
+            "project-a","web",generation=3
+        )
 
     def test_managed_workload_observation_includes_project_network_and_ports(self):
         item={

@@ -304,6 +304,57 @@ class DockerCLIAdapter:
         except (ValueError, IndexError, TypeError) as exc:
             raise RuntimeExecutionError("Malformed OCI inspect response") from exc
 
+    def _validate_relay_ports(self, ports: list[dict[str, Any]]) -> None:
+        if not ports or self.ingress_relay_provider is None:
+            return
+        for port in ports:
+            protocol = port.get("protocol", "tcp") if isinstance(port, Mapping) else None
+            if protocol != "tcp":
+                container_port = port.get("container_port") if isinstance(port, Mapping) else None
+                host_port = port.get("host_port") if isinstance(port, Mapping) else None
+                raise RuntimeExecutionError(
+                    "Docker ingress relay supports TCP port mappings only; "
+                    f"unsupported protocol {protocol!r} for host port {host_port!r} "
+                    f"to container port {container_port!r}. Remove the mapping or use TCP."
+                )
+        validator = getattr(self.ingress_relay_provider, "validate_workload_ports", None)
+        if callable(validator):
+            validator(ports)
+
+    def _cleanup_failed_generation(
+        self, node_id: str, scope: Optional[str], workload_id: str,
+        generation: int, name: str, volume_mounts: list[dict[str, Any]],
+        *, remove_relays: bool,
+    ) -> list[str]:
+        errors: list[str] = []
+        if remove_relays and self.ingress_relay_provider is not None:
+            try:
+                self.ingress_relay_provider.remove_workload_relays(
+                    node_id, scope, workload_id, generation
+                )
+            except Exception as exc:
+                errors.append(f"ingress relay cleanup failed: {exc}")
+        try:
+            result = self._run(["rm", "-f", name], check=False)
+        except Exception as exc:
+            errors.append(f"workload removal failed: {exc}")
+        else:
+            if result.returncode:
+                detail = ((result.stderr or "") + " " + (result.stdout or "")).lower()
+                if "no such object" not in detail and "no such container" not in detail:
+                    errors.append(
+                        "workload removal failed: "
+                        + (result.stderr or result.stdout or "container removal failed")[:2000]
+                    )
+        if volume_mounts and isinstance(scope, str) and self.volume_provider is not None:
+            try:
+                self.volume_provider.detach_workload(
+                    scope, workload_id, generation=generation
+                )
+            except Exception as exc:
+                errors.append(f"volume detach failed: {exc}")
+        return errors
+
     @staticmethod
     def _parse_size_bytes(value: str) -> int:
         match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*", str(value))
@@ -457,6 +508,7 @@ class DockerCLIAdapter:
             raise ValueError("port mappings require project or overlay networking")
         if network_mode in {"project", "overlay"} and scope is None:
             raise ValueError("project or overlay network mode requires a project scope")
+        self._validate_relay_ports(ports)
         volume_mounts = self._validated_volume_mounts(config)
         volume_paths: dict[str, str] = {}
         if volume_mounts:
@@ -606,21 +658,47 @@ class DockerCLIAdapter:
                         scope, workload_id, generation=generation
                     )
                     raise
-            if not existing.get("State", {}).get("Running"):
+            existing_running = bool((existing.get("State") or {}).get("Running"))
+            if not existing_running:
                 self._run(["start", name])
             if ports and self.ingress_relay_provider is not None:
-                self.ingress_relay_provider.ensure_workload_relays(
-                    node_id, scope, workload_id, generation, project_network, ports
-                )
+                try:
+                    self.ingress_relay_provider.ensure_workload_relays(
+                        node_id, scope, workload_id, generation, project_network, ports
+                    )
+                except Exception as exc:
+                    if not existing_running:
+                        try:
+                            stopped = self._run(["stop", "--time", "10", name], check=False)
+                        except Exception as stop_exc:
+                            raise RuntimeExecutionError(
+                                f"{exc}; failed to restore stopped workload state: {stop_exc}"
+                            ) from exc
+                        if stopped.returncode:
+                            detail = ((stopped.stderr or "") + " " + (stopped.stdout or "")).lower()
+                            if "no such object" not in detail and "no such container" not in detail:
+                                raise RuntimeExecutionError(
+                                    f"{exc}; failed to restore stopped workload state: "
+                                    + (stopped.stderr or stopped.stdout or "stop failed")[:2000]
+                                ) from exc
+                    raise
             if readiness_probe == "oci_healthcheck":
                 try:
                     self._wait_until_healthy(name, workload_id, generation, scope)
-                except Exception:
-                    self._run(["rm", "-f", name], check=False)
-                    if volume_mounts:
-                        self.volume_provider.detach_workload(
-                            scope, workload_id, generation=generation
-                        )
+                except Exception as exc:
+                    cleanup_errors = self._cleanup_failed_generation(
+                        node_id, scope, workload_id, generation, name,
+                        volume_mounts,
+                        remove_relays=(
+                            self.ingress_relay_provider is not None
+                            and scope is not None
+                            and (bool(ports) or bool(actual.get("io.aegis.ports")))
+                        ),
+                    )
+                    if cleanup_errors:
+                        raise RuntimeExecutionError(
+                            f"{exc}; cleanup failed: {'; '.join(cleanup_errors)}"
+                        ) from exc
                     raise
                 self._retire_older_generations(node_id, scope, workload_id, generation)
             return
@@ -721,16 +799,18 @@ class DockerCLIAdapter:
                     self.ingress_relay_provider.ensure_workload_relays(
                         node_id, scope, workload_id, generation, project_network, ports
                     )
-            except Exception:
-                if ports and self.ingress_relay_provider is not None and scope is not None:
-                    self.ingress_relay_provider.remove_workload_relays(
-                        node_id, scope, workload_id, generation
-                    )
-                self._run(["rm", "-f", name], check=False)
-                if volume_mounts:
-                    self.volume_provider.detach_workload(
-                        scope, workload_id, generation=generation
-                    )
+            except Exception as exc:
+                cleanup_errors = self._cleanup_failed_generation(
+                    node_id, scope, workload_id, generation, name, volume_mounts,
+                    remove_relays=(
+                        bool(ports) and self.ingress_relay_provider is not None
+                        and scope is not None
+                    ),
+                )
+                if cleanup_errors:
+                    raise RuntimeExecutionError(
+                        f"{exc}; cleanup failed: {'; '.join(cleanup_errors)}"
+                    ) from exc
                 raise
             if readiness_probe == "oci_healthcheck":
                 # Promotion is node-local and happens only after the candidate
@@ -903,24 +983,57 @@ class DockerCLIAdapter:
         name, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
-        if item.get("State", {}).get("Running"):
-            self._run(["restart", "--time", "10", name])
-        else:
-            self._run(["start", name])
+        labels = (item.get("Config") or {}).get("Labels") or {}
+        was_running = bool((item.get("State") or {}).get("Running"))
+        ports: list[dict[str, Any]] = []
+        network = None
         if self.ingress_relay_provider is not None:
-            labels = (item.get("Config") or {}).get("Labels") or {}
             raw_ports = labels.get("io.aegis.ports")
             if raw_ports:
                 try:
-                    ports = json.loads(raw_ports)
-                except (ValueError, TypeError) as exc:
+                    parsed_ports = json.loads(raw_ports)
+                    ports = self._validated_port_mappings({"ports": parsed_ports})
+                except (ValueError, TypeError, AttributeError) as exc:
                     raise RuntimeExecutionError("workload ingress port metadata is malformed") from exc
                 network = ((item.get("HostConfig") or {}).get("NetworkMode"))
                 if not isinstance(scope, str) or not isinstance(network, str) or network in {"none", "bridge"}:
                     raise RuntimeExecutionError("cannot restore ingress relay without a project network")
+                self._validate_relay_ports(ports)
+        if was_running:
+            self._run(["restart", "--time", "10", name])
+        else:
+            self._run(["start", name])
+        if ports and self.ingress_relay_provider is not None:
+            try:
                 self.ingress_relay_provider.ensure_workload_relays(
                     node_id, scope, workload_id, generation, network, ports
                 )
+            except Exception as exc:
+                if not was_running:
+                    errors = []
+                    try:
+                        stopped = self._run(["stop", "--time", "10", name], check=False)
+                    except Exception as stop_exc:
+                        errors.append(f"restore stopped workload failed: {stop_exc}")
+                    else:
+                        if stopped.returncode:
+                            detail = ((stopped.stderr or "") + " " + (stopped.stdout or "")).lower()
+                            if "no such object" not in detail and "no such container" not in detail:
+                                errors.append(
+                                    "restore stopped workload failed: "
+                                    + (stopped.stderr or stopped.stdout or "stop failed")[:2000]
+                                )
+                    try:
+                        self.ingress_relay_provider.remove_workload_relays(
+                            node_id, scope, workload_id, generation
+                        )
+                    except Exception as cleanup_exc:
+                        errors.append(f"ingress relay cleanup failed: {cleanup_exc}")
+                    if errors:
+                        raise RuntimeExecutionError(
+                            f"{exc}; restart rollback failed: {'; '.join(errors)}"
+                        ) from exc
+                raise
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
         return self.inspect_scoped(node_id, None, workload_id, generation)

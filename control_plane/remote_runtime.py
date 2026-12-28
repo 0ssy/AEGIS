@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from .agent_commands import AgentCommandInbox
 from .artifact_transfer import NodeArtifactReceiver
+from .docker_ingress_relay import DockerIngressRelayProvider
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
 from .resource_monitor import HostResourceMonitor, collect_resource_usage
 from .remote_agent_transport import (
@@ -70,6 +71,8 @@ class RemoteNodeAgentRuntime:
         max_artifact_bytes: int = 10 * 1024 * 1024 * 1024,
         capabilities: tuple[str, ...] = ("oci",),
         workload_runtime: Any = None,
+        ingress_relay_provider: Any = None,
+        ingress_relay_context_path: Optional[str] = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
         storage_keyring: Optional[Mapping[str, bytes]] = None,
@@ -117,6 +120,19 @@ class RemoteNodeAgentRuntime:
             raise ValueError("capabilities must be a tuple of non-empty strings")
         if on_error is not None and not callable(on_error):
             raise ValueError("on_error must be callable")
+        if workload_runtime is not None and ingress_relay_provider is not None:
+            raise ValueError("ingress_relay_provider cannot be combined with workload_runtime")
+        if workload_runtime is not None and ingress_relay_context_path is not None:
+            raise ValueError("ingress_relay_context_path cannot be combined with workload_runtime")
+        if ingress_relay_provider is not None and ingress_relay_context_path is not None:
+            raise ValueError(
+                "specify either ingress_relay_provider or ingress_relay_context_path, not both"
+            )
+        if ingress_relay_context_path is not None and (
+            not isinstance(ingress_relay_context_path, str)
+            or not ingress_relay_context_path.strip()
+        ):
+            raise ValueError("ingress_relay_context_path must be a non-empty path")
         if certificate_renewal_agent is not None and (
             getattr(certificate_renewal_agent, "node_id", None) != node_id
             or not callable(getattr(certificate_renewal_agent, "run_forever", None))
@@ -175,12 +191,24 @@ class RemoteNodeAgentRuntime:
         self.credentials.put(
             AgentCredential(controller_id, controller_key_id, controller_secret)
         )
-        self.workload_runtime = workload_runtime or DockerCLIAdapter(
-            executable=oci_executable,
-            secret_tmp_dir=str(self.data_dir / "tmp"),
-            overlay_network_provider=overlay_network_provider,
-            volume_provider=self.volume_provider,
-        )
+        if workload_runtime is None:
+            relay_context = ingress_relay_context_path or str(
+                Path(__file__).resolve().parent.parent / "deploy" / "ingress-relay"
+            )
+            relay_provider = ingress_relay_provider or DockerIngressRelayProvider(
+                oci_executable, context_path=relay_context,
+            )
+            self.ingress_relay_provider = relay_provider
+            self.workload_runtime = DockerCLIAdapter(
+                executable=oci_executable,
+                secret_tmp_dir=str(self.data_dir / "tmp"),
+                overlay_network_provider=overlay_network_provider,
+                volume_provider=self.volume_provider,
+                ingress_relay_provider=relay_provider,
+            )
+        else:
+            self.ingress_relay_provider = None
+            self.workload_runtime = workload_runtime
         self.artifact_replay_guard = SQLiteReplayGuard(
             str(self.data_dir / "artifact-replay.sqlite")
         )

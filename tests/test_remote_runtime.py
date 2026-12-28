@@ -4,6 +4,7 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
 
+from control_plane.docker_ingress_relay import DockerIngressRelayProvider
 from control_plane.remote_runtime import RemoteNodeAgentRuntime, RemoteNodeRuntimeError
 from control_plane.remote_agent_transport import HeartbeatReceipt
 
@@ -230,6 +231,115 @@ class TestRemoteNodeAgentRuntime(unittest.TestCase):
             runtime.start()
         server.server.server_close.assert_called_once()
 
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_default_docker_runtime_wires_ingress_relay_provider(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, oci_executable="/usr/bin/docker",
+        )
+        try:
+            provider = runtime.workload_runtime.ingress_relay_provider
+            self.assertIs(provider, runtime.ingress_relay_provider)
+            self.assertIsInstance(provider, DockerIngressRelayProvider)
+            self.assertEqual(
+                provider.context_path,
+                (
+                    Path(__file__).resolve().parent.parent
+                    / "deploy" / "ingress-relay"
+                ).resolve(),
+            )
+        finally:
+            runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_remote_runtime_accepts_configurable_relay_context_and_provider(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        context = Path(self.temp.name) / "relay-context"
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, oci_executable="/usr/bin/docker",
+            ingress_relay_context_path=str(context),
+        )
+        try:
+            self.assertEqual(
+                runtime.workload_runtime.ingress_relay_provider.context_path,
+                context.resolve(),
+            )
+        finally:
+            runtime.close()
+
+        class FakeRelayProvider:
+            def ensure_workload_relays(self, *args, **kwargs):
+                return None
+            def remove_workload_relays(self, *args, **kwargs):
+                return None
+
+        provider = FakeRelayProvider()
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, oci_executable="/usr/bin/docker",
+            ingress_relay_provider=provider,
+        )
+        try:
+            self.assertIs(runtime.ingress_relay_provider, provider)
+            self.assertIs(runtime.workload_runtime.ingress_relay_provider, provider)
+        finally:
+            runtime.close()
+
+    @patch("control_plane.remote_runtime.NodeAgentService")
+    @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
+    @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
+    @patch("control_plane.remote_runtime.NodeCommandHTTPServer")
+    def test_remote_docker_relay_failure_never_falls_back_to_direct_publish(
+        self, server_cls, ack_cls, heartbeat_cls, service_cls,
+    ):
+        import subprocess
+        from control_plane.node_agent import RuntimeExecutionError
+        server_cls.return_value.address = ("0.0.0.0", 9443)
+        provider = Mock()
+        provider.ensure_workload_relays.side_effect = RuntimeExecutionError("relay failed")
+        runtime = RemoteNodeAgentRuntime(
+            **self.config, oci_executable="/usr/bin/docker",
+            ingress_relay_provider=provider,
+        )
+        try:
+            adapter = runtime.workload_runtime
+            network = adapter._network_name("worker-1", "project-a")
+            adapter._ensure_project_network = Mock(return_value=network)
+            adapter._inspect = Mock(return_value=None)
+            runner = Mock(return_value=subprocess.CompletedProcess(
+                [], 0, stdout="ok", stderr=""
+            ))
+            adapter.runner = runner
+            with self.assertRaisesRegex(RuntimeExecutionError, "relay failed"):
+                adapter.start_scoped(
+                    "worker-1", "project-a", "web", 1,
+                    {"artifact_id": "sha256:" + "a" * 64, "runtime": "oci",
+                     "config": {"network_mode": "project", "ports": [
+                         {"container_port": 8080, "host_port": 18080, "protocol": "tcp"}
+                     ]}},
+                )
+            commands = [call.args[0] for call in runner.call_args_list]
+            create = next(command for command in commands if "create" in command)
+            self.assertNotIn("--publish", create)
+            provider.ensure_workload_relays.assert_called_once()
+            provider.remove_workload_relays.assert_called_once_with(
+                "worker-1", "project-a", "web", 1
+            )
+            self.assertEqual(commands[-1][-3:], [
+                "rm", "-f", adapter._name("worker-1", "web", 1, "project-a"),
+            ])
+        finally:
+            runtime.close()
 
     @patch("control_plane.remote_runtime.NodeHeartbeatHTTPClient")
     @patch("control_plane.remote_runtime.NodeAcknowledgementHTTPClient")
