@@ -50,8 +50,7 @@
 - Local image build: VALIDATED (egress-proxy builds)
 - Docker integration tests: VALIDATED — `tests.test_docker_ingress_relay_integration` 3 tests OK with `AEGIS_RUN_DOCKER_INTEGRATION=1` against running Docker Desktop daemon
 - Lab environment: VALIDATED — QEMU VMs running (PID 984 node A, PID 4664 node B), Docker daemons reachable at 23761/23762 (29.10.2), Caddy v2.11.9 installed at C:\tools\caddy\caddy.exe
-- E2E multi-node acceptance: verify_phase14.py ATTEMPTED — ran for 4h10m, hung during egress proxy testing (after TLS/certificate checks passed), process PID 9908 stopped. **FIX APPLIED**: global watchdog (default 30 min, env `AEGIS_PHASE14_GLOBAL_TIMEOUT`) + `[phase14]` diagnostics in `Runner.docker`/`Runner.wait_for` + DNS resolution timeout in `egress_proxy.py.connect()`. Full suite green: 1001 tests, 0 failures, 9 skipped.
-- E2E re-run: pending lab stability; watchdog now caps any future run at 30 min max instead of hanging indefinitely.
+- E2E multi-node acceptance: verify_phase14.py RERUN with watchdog fix — progressed through all acceptance checks up to node A failure/recovery stage, then FAILED: "node B egress was impacted by node A outage" (genuine acceptance criterion failure indicating coupling between node A and node B during node A VM stop). 40+ checks passed before failure. Watchdog (30 min default) prevented silent hang — test failed fast with clear error. Evidence summary.txt/evidence.json not written (process terminated during cleanup at shell tool 200s limit; watchdog did not fire). QEMU VMs restarted successfully; both Docker daemons healthy (29.10.2).
 
 **Evidence references:** `full-suite-baseline.txt`, `tools/multinode-lab/evidence/`
 

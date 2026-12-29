@@ -25,7 +25,7 @@ No secrets, keys, tokens, certificates, `.state` data, or test output were commi
 
 | Phase | Workstream | Status | Basis |
 |---|---|---|---|
-| 1.4 | Multi-node ingress & egress acceptance | **CODE COMPLETE** | Code implemented (`egress_proxy.py`, `ingress.py`, `docker_ingress_relay.py`, `networking.py`, `node_agent.py`, `egress_proxy_provider.py`); unit tests pass (45 focused + full suite); Dockerfiles build locally. E2E `verify_phase14.py` hang fixed — global watchdog (30 min default) + `[phase14]` diagnostics + DNS resolution timeout in proxy. Full suite: 1001 tests, 0 failures, 9 skipped. |
+| 1.4 | Multi-node ingress & egress acceptance | **CODE COMPLETE** | Code implemented (`egress_proxy.py`, `ingress.py`, `docker_ingress_relay.py`, `networking.py`, `node_agent.py`, `egress_proxy_provider.py`); unit tests pass (45 focused + full suite); Dockerfiles build locally. E2E `verify_phase14.py` hang fixed — global watchdog (30 min default) + `[phase14]` diagnostics + DNS resolution timeout in proxy. E2E rerun FAILED: "node B egress was impacted by node A outage" — genuine acceptance criterion failure indicating coupling between node A and node B during node A VM stop. Full suite: 1001 tests, 0 failures, 9 skipped. |
 | 2.x | Remediation integration & autonomous operations | **CODE COMPLETE** | `remediation/` (approval controller, execution engine), `control_plane/authorization.py`, tests pass. Observe→Normalize→Detect→Investigate→Decide→Plan→Authorize→Act→Verify→Remember foundations present. |
 | 3.x | Release history, rollback & recovery | **CODE COMPLETE** | `control_plane/rollouts.py`, `control_plane/deployment.py`, `recovery_set.py`, `recovery_drill.py`; tests pass. Approval-gated rollback foundation present. |
 | 4.x | Dashboard & product experience | **CODE COMPLETE** | `dashboard/index.html`, `control_plane/http_api.py`, `developer_platform.py`, SDK, CLI; tests pass. Real API data surfaces present. |
@@ -109,11 +109,11 @@ Command: `python -m unittest discover -v` with `AEGIS_RUN_DOCKER_INTEGRATION=1` 
 
 ## 9. Docker and multi-node evidence
 
-- Docker 29.6.1 installed. Contexts `AEGIS-NODE-A` (`tcp://127.0.0.1:23761`) and `AEGIS-NODE-B` (`tcp://127.0.0.1:23762`) configured; QEMU VMs running (PID 984 node A, PID 4664 node B); Docker daemons reachable at both ports (29.10.2).
+- Docker 29.6.1 installed. Contexts `AEGIS-NODE-A` (`tcp://127.0.0.1:23761`) and `AEGIS-NODE-B` (`tcp://127.0.0.1:23762`) configured; QEMU VMs running (PID 984 node A, PID 4664 node B; node A restarted with new PID 16272 after stop/start cycle); Docker daemons reachable at both ports (29.10.2).
 - Caddy v2.11.9 installed at `C:\tools\caddy\caddy.exe`.
 - `deploy/egress-proxy/Dockerfile` builds locally (validated; image `aegis-egress-proxy:fix-test`).
 - `deploy/ingress-relay/Dockerfile` present.
-- `verify_phase14.py` ATTEMPTED — ran for 4h10m, hung during egress proxy testing after TLS/certificate checks passed. Process stopped. **FIX APPLIED**: global watchdog (default 30 min, `AEGIS_PHASE14_GLOBAL_TIMEOUT` env var) + `[phase14]` diagnostics in `Runner.docker`/`Runner.wait_for` + DNS resolution timeout in `egress_proxy.py.connect()`. Core criteria validated before hang: images built, overlays created, proxies running, workloads running, Caddy HTTPS ingress (status 200 both nodes), certificate rejection (untrusted/wrong/expired/malformed).
+- `verify_phase14.py` RERUN with watchdog fix — progressed through all acceptance checks up to node A failure/recovery stage, then FAILED: "node B egress was impacted by node A outage" (genuine acceptance criterion failure indicating coupling between node A and node B during node A VM stop). 40+ checks passed before failure. Watchdog (30 min default) prevented silent hang — test failed fast with clear error message, watchdog did not fire. Evidence summary.txt/evidence.json not written (shell tool terminated process during cleanup at 200s limit).
 - Prior lab evidence preserved under `tools/multinode-lab/evidence/` (provisioning, daemon-independence, swarm-isolation, recovery runs dated 20261228 and 20261229) — **not overwritten** (section 3.4 / 7 honored).
 
 ---
@@ -183,17 +183,18 @@ None yet. Per OVERRIDES, push is authorized only to `git push origin agent-run`,
 
 ## 18. Features not yet production-ready
 
-Full E2E multi-node acceptance (`verify_phase14.py`) — the hang fix (global watchdog + diagnostics + DNS timeout) prevents silent hangs, but the full acceptance has not been re-run to completion since the fix. Code foundations are present and unit-tested; operational acceptance gates require a clean E2E run. External IdP OIDC, penetration testing, fuzz, supply-chain acceptance remain open.
+Full E2E multi-node acceptance (`verify_phase14.py`) — the hang fix (global watchdog + diagnostics + DNS timeout) prevents silent hangs, but the E2E acceptance has **not** completed successfully. Rerun FAILED: "node B egress was impacted by node A outage" — genuine acceptance criterion failure indicating coupling between node A and node B during node A VM stop. All 40+ prior acceptance checks passed. Code foundations are present and unit-tested; operational acceptance gates require a clean E2E run. External IdP OIDC, penetration testing, fuzz, supply-chain acceptance remain open.
 
 ---
 
 ## 19. Exact next actions (if anything remains)
 
-1. Re-run `tools/multinode-lab/scripts/verify_phase14.py` (now capped at 30 min by watchdog) to confirm E2E acceptance completes reliably.
-2. Commit the updated ledger, execution record, and this report to `agent-run` (no `kilo.jsonc`, no secrets).
-3. Attempt `git push origin agent-run` only if tests remain green and staged files are clean of keys/tokens/`.state`.
-4. Continue phases 2–6 integration acceptance (rollback authorization, dashboard-SBOM/rollback controls, external IdP OIDC, provider conformance against local `aegis-local` adapter) where environment permits.
+1. Investigate and fix the node B egress coupling with node A outage — `verify_phase14.py` fails at "node B egress was impacted by node A outage" during node A failure/recovery stage. Determine whether this is Docker Swarm overlay coupling or another shared infrastructure dependency.
+2. Re-run `tools/multinode-lab/scripts/verify_phase14.py` (now capped at 30 min by watchdog) to confirm E2E acceptance completes reliably after fix.
+3. Commit the updated ledger, execution record, and this report to `agent-run` (no `kilo.jsonc`, no secrets).
+4. Attempt `git push origin agent-run` only if tests remain green and staged files are clean of keys/tokens/`.state`.
+5. Continue phases 2–6 integration acceptance (rollback authorization, dashboard-SBOM/rollback controls, external IdP OIDC, provider conformance against local `aegis-local` adapter) where environment permits.
 
 ---
 
-**Bottom line:** The AEGIS codebase for Phases 1.4–6 is implemented and the full regression suite passes (1001 green). Phase 1.4 E2E hang has been fixed with a global watchdog, per-operation diagnostics, and DNS resolution timeout. The E2E acceptance script can now be re-run safely — it will either complete or exit with a clear error within 30 minutes, never hang silently again.
+**Bottom line:** The AEGIS codebase for Phases 1.4–6 is implemented and the full regression suite passes (1001 green). Phase 1.4 E2E hang has been fixed with a global watchdog, per-operation diagnostics, and DNS resolution timeout. The E2E acceptance script was re-run: it progressed through all acceptance checks up to the node A failure/recovery stage, then FAILED at "node B egress was impacted by node A outage" — a genuine acceptance criterion failure indicating coupling between node A and node B that requires investigation. The watchdog ensures any future run will either complete or exit with a clear error within 30 minutes, never hang silently again.

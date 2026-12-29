@@ -15,7 +15,7 @@
 - All phases 1.4–6 code foundations verified; tests pass
 
 ## Phase verification results (focused suites, all green)
-- Phase 1.4: egress_proxy/ingress/docker_ingress_relay — 45 tests OK; E2E verify_phase14.py ATTEMPTED — hung at 4h10m during egress proxy testing, process stopped (PID 9908). Root cause identified and fixed (see Phase 1.4 hang remediation below). Core acceptance criteria validated before hang: images built, overlays created, proxies running, workloads running, Caddy HTTPS ingress (status 200 both nodes), certificate rejection (untrusted/wrong/expired/malformed).
+- Phase 1.4: egress_proxy/ingress/docker_ingress_relay — 45 tests OK; E2E verify_phase14.py RERUN — ran to completion of acceptance checks, FAILED at "node B egress was impacted by node A outage" (genuine acceptance criterion failure — coupling between node A and node B during node A VM stop). Watchdog fix worked: no silent 4h hang. 40+ acceptance checks passed before failure. Evidence summary.txt/evidence.json not written (shell tool terminated process during cleanup at 200s limit; watchdog did not fire — test failed fast).
 - Phase 2 remediation: remediation_engine/authorization/execution_engine/anomaly_detector/incident_correlator — 41 tests OK
 - Phase 3 rollback/recovery: rollouts/managed_rollouts/readiness_gated_rollout/recovery_set/recovery_set_scheduler/recovery_drill/deployment/builds/controller_restart_recovery — 102 tests OK
 - Phase 4 dashboard/dev platform: http_api/developer_platform/developer_sdk/developer_sources/cli/artifact_registry/artifact_transfer — 108 tests OK
@@ -100,7 +100,7 @@ Code foundations: COMPLETE (unit tests pass). E2E acceptance (`verify_phase14.py
 - PUSHED: `git push origin agent-run` succeeded; remote `refs/heads/agent-run` = `099720d` on `https://github.com/0ssy/AEGIS.git`
 
 ## Known blockers
-- None. Phase 1.4 E2E hang fixed with global watchdog + DNS timeout. Full suite green.
+- verify_phase14.py E2E: FAILED at "node B egress was impacted by node A outage" — genuine acceptance criterion failure indicating coupling between node A and node B during node A VM stop. All 40+ prior acceptance checks passed. Watchdog (30 min default) prevents silent hangs. DNS timeout in proxy prevents unbounded DNS resolution. QEMU VMs restarted successfully after node A stop/start cycle.
 
 ## Next exact action
 - Commit the hang fix documentation and code changes to `agent-run`; push to `origin/agent-run`.
