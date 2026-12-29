@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from remediation import execution_engine as engine
+from remediation import approval_controller
 from control_plane.authorization import AuthorizationStore
 
 
@@ -27,9 +28,18 @@ class TestExecutionEngine(unittest.TestCase):
         )
         self.addCleanup(self.restore_engine_paths)
 
+        # Save original approval_controller paths
+        self._original_approval_plan_file = approval_controller.PLAN_FILE
+        self._original_approval_approval_file = approval_controller.APPROVAL_FILE
+
         engine.PLAN_FILE = self.plan_file
         engine.APPROVAL_FILE = self.approval_file
         engine.EXECUTION_FILE = self.execution_file
+
+        # Align approval_controller paths so record_approval writes to the
+        # same files that execute_plan reads.
+        approval_controller.PLAN_FILE = self.plan_file
+        approval_controller.APPROVAL_FILE = self.approval_file
 
         # Set up authorization store with an operator who can approve and execute
         self.auth_store = AuthorizationStore(str(self.auth_db))
@@ -41,6 +51,7 @@ class TestExecutionEngine(unittest.TestCase):
             "machine": "IGGY",
             "execution_status": "NOT_EXECUTED",
             "approval_required": True,
+            "generated_by_principal_id": "system",
             "recommendations": [
                 {"action": "INSPECT_MEMORY_CONSUMING_PROCESSES"}
             ]
@@ -56,7 +67,13 @@ class TestExecutionEngine(unittest.TestCase):
         }
 
         self.write_jsonl(self.plan_file, [self.plan])
-        self.write_jsonl(self.approval_file, [self.approval])
+
+        self.approval_record = approval_controller.record_approval(
+            self.plan,
+            approver_principal_id="operator-alice",
+            authorization_store=self.auth_store,
+            resource_scope="project/proj-a/*",
+        )
 
     def restore_engine_paths(self):
         (
@@ -64,6 +81,8 @@ class TestExecutionEngine(unittest.TestCase):
             engine.APPROVAL_FILE,
             engine.EXECUTION_FILE
         ) = self.original_paths
+        approval_controller.PLAN_FILE = self._original_approval_plan_file
+        approval_controller.APPROVAL_FILE = self._original_approval_approval_file
 
     @staticmethod
     def write_jsonl(path, records):
@@ -87,7 +106,8 @@ class TestExecutionEngine(unittest.TestCase):
         self.assertEqual(updated_plans[0]["execution_status"], "EXECUTED")
 
     def test_unapproved_plan_is_rejected(self):
-        self.write_jsonl(self.approval_file, [])
+        # Clear the approvals file
+        self.approval_file.write_text("")
 
         with self.assertRaises(PermissionError):
             engine.execute_plan(
@@ -145,7 +165,7 @@ class TestExecutionEngine(unittest.TestCase):
 
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["plan_id"], "plan-001")
-        self.assertEqual(records[0]["approval_id"], "approval-001")
+        self.assertEqual(records[0]["approval_id"], self.approval_record["approval_id"])
 
     def test_successful_audit_reconciles_plan_status(self):
         execution = {

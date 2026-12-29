@@ -224,6 +224,21 @@ def execute_plan(plan_id, principal_id, authorization_store, resource_scope):
         if not approval:
             raise PermissionError("No valid approval found.")
 
+        # Bypass prevention: verify the approval was authorized through the
+        # control plane by checking the tamper-evident audit chain. Approvals
+        # written directly to the JSONL file (bypassing record_approval())
+        # will not have a corresponding audit record.
+        approval_authorized = any(
+            event.get("action") == "remediation.approve"
+            and event.get("details", {}).get("approval_id") == approval["approval_id"]
+            for event in authorization_store.audit_events(limit=10000)
+        )
+        if not approval_authorized:
+            raise AuthorizationError(
+                f"Approval for plan {plan_id} bypassed control-plane "
+                "authorization; execution rejected."
+            )
+
         if any(
             item.get("plan_id") == plan_id
             for item in executions

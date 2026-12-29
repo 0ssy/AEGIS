@@ -80,7 +80,11 @@ def record_approval(plan, approver_principal_id, authorization_store, resource_s
         "remediation.approve",
         f"{resource_scope}/plan/{plan['plan_id']}",
         "ALLOW",
-        {"plan_id": plan["plan_id"], "incident_id": plan["incident_id"]},
+        {
+            "plan_id": plan["plan_id"],
+            "incident_id": plan["incident_id"],
+            "approval_id": approval["approval_id"],
+        },
     )
 
     return approval
