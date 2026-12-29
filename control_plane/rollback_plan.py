@@ -7,9 +7,11 @@ recorded in the tamper-evident audit chain.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from datetime import datetime, timezone
 from typing import Any, Optional
+import hashlib
+import json
 import threading
 import uuid
 
@@ -50,6 +52,7 @@ class RollbackPlan:
     approval_required: bool = True
     generated_by_principal_id: Optional[str] = None
     generated_at: Optional[str] = None
+    plan_hash: Optional[str] = None
 
 
 # Module-level plan and approval stores for convenience functions.
@@ -112,6 +115,10 @@ def create_rollback_plan(
         generated_by_principal_id=generated_by_principal_id,
         generated_at=generated_at.astimezone(timezone.utc).isoformat(),
     )
+
+    # Compute and pin the plan hash.
+    plan_hash = compute_rollback_plan_hash(plan)
+    plan = dc_replace(plan, plan_hash=plan_hash)
 
     with _store_lock:
         _plans[plan.plan_id] = plan
@@ -295,3 +302,61 @@ def reset_default_store() -> None:
         _plans = {}
         _approvals = {}
         _executions = {}
+
+
+def _plan_to_dict(plan: RollbackPlan) -> dict[str, Any]:
+    """Convert a RollbackPlan to a plain dict for hashing.
+
+    The snapshot is flattened into the plan dict so that the hash covers
+    the complete plan including the pinned artifact and configuration.
+    """
+    snapshot_dict = {
+        "scope": plan.snapshot.scope,
+        "workload_id": plan.snapshot.workload_id,
+        "artifact_id": plan.snapshot.artifact_id,
+        "config": plan.snapshot.config,
+        "config_hash": plan.snapshot.config_hash,
+        "target_generation": plan.snapshot.target_generation,
+        "created_at": plan.snapshot.created_at,
+        "status": plan.snapshot.status,
+        "health_status": plan.snapshot.health_status,
+    }
+
+    return {
+        "plan_id": plan.plan_id,
+        "scope": plan.scope,
+        "workload_id": plan.workload_id,
+        "snapshot": snapshot_dict,
+        "target_generation": plan.target_generation,
+        "target_node_id": plan.target_node_id,
+        "reason": plan.reason,
+        "execution_status": plan.execution_status,
+        "approval_required": plan.approval_required,
+        "generated_by_principal_id": plan.generated_by_principal_id,
+        "generated_at": plan.generated_at,
+    }
+
+
+def compute_rollback_plan_hash(plan: RollbackPlan) -> str:
+    """Compute the canonical SHA-256 hash of a rollback plan.
+
+    The hash is computed over the plan with the ``plan_hash`` field removed,
+    so that adding or updating the hash does not change the result.
+    """
+    plan_dict = _plan_to_dict(plan)
+    plan_dict.pop("plan_hash", None)
+    canonical = json.dumps(plan_dict, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_rollback_plan_hash(plan: RollbackPlan) -> bool:
+    """Verify that the ``plan_hash`` field matches the canonical hash.
+
+    Returns False if the hash is missing, empty, or does not match.
+    """
+    if not plan.plan_hash or not isinstance(plan.plan_hash, str):
+        return False
+    if len(plan.plan_hash) != 64:
+        return False
+    return compute_rollback_plan_hash(plan) == plan.plan_hash
+
