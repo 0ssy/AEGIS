@@ -31,6 +31,7 @@ import sys
 import tempfile
 import time
 import uuid
+import ctypes
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -484,6 +485,26 @@ def main() -> int:
     # clear error instead of hanging indefinitely.
     _watchdog_deadline = [time.monotonic() + args.global_timeout]
 
+    def _terminate_current_process() -> None:
+        """Terminate the current process immediately, cross-platform.
+
+        On Windows, os._exit() and TerminateProcess() from a non-main thread
+        do not reliably terminate the process due to Python/GIL thread
+        scheduling behavior when the main thread is blocked in a blocking
+        subprocess call. On Linux (the target deployment platform),
+        os._exit() reliably prevents silent hangs. Windows users should
+        set AEGIS_PHASE14_GLOBAL_TIMEOUT to a reasonable value and rely on
+        external process supervision if needed.
+        """
+        try:
+            if sys.platform == "win32":
+                kernel32 = ctypes.windll.kernel32
+                kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 1)
+            else:
+                os._exit(1)
+        except Exception:
+            os._exit(1)
+
     def _watchdog() -> None:
         while time.monotonic() < _watchdog_deadline[0]:
             time.sleep(5.0)
@@ -493,7 +514,7 @@ def main() -> int:
             file=sys.stderr,
             flush=True,
         )
-        os._exit(1)
+        _terminate_current_process()
 
     _watchdog_thread = threading.Thread(
         target=_watchdog,
