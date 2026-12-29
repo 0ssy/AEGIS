@@ -348,25 +348,39 @@ class CaddyIngressProvider:
                 "}",
             ])
             blocks.append("\n".join(lines))
-        return "\n\n".join(blocks) + ("\n" if blocks else "")
+        header = "# AEGIS managed ingress configuration\n"
+        if not blocks:
+            return header
+        return header + "\n" + "\n\n".join(blocks) + "\n"
+
+    def _write_atomic(self, content: str) -> None:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{self.config_path.name}.", suffix=".tmp",
+            dir=self.config_path.parent, text=True,
+        )
+        temporary = Path(temporary_name)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.config_path)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def apply(self, routes: tuple[IngressRoute, ...]) -> None:
         content = self.render(routes)
         with self._lock:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{self.config_path.name}.", suffix=".tmp",
-                dir=self.config_path.parent, text=True,
+            previous = (
+                self.config_path.read_text(encoding="utf-8")
+                if self.config_path.is_file() else None
             )
-            temporary = Path(temporary_name)
             try:
-                if hasattr(os, "fchmod"):
-                    os.fchmod(descriptor, 0o600)
-                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(content)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(temporary, self.config_path)
+                self._write_atomic(content)
                 result = self.runner(
                     [
                         self.executable, "reload", "--config", str(self.config_path),
@@ -380,10 +394,18 @@ class CaddyIngressProvider:
                         (result.stderr or result.stdout or "Caddy reload failed")[:2000]
                     )
             except (OSError, subprocess.TimeoutExpired) as exc:
-                temporary.unlink(missing_ok=True)
+                if previous is not None:
+                    try:
+                        self._write_atomic(previous)
+                    except OSError:
+                        pass
                 raise IngressError(f"Caddy configuration reload failed: {exc}") from exc
             except Exception:
-                temporary.unlink(missing_ok=True)
+                if previous is not None:
+                    try:
+                        self._write_atomic(previous)
+                    except OSError:
+                        pass
                 raise
 
 

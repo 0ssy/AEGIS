@@ -1,0 +1,13 @@
+# Generated machine state, VM disks, credentials, and runtime logs.
+# Never commit secrets, certificates, private keys, images, or VM disks.
+.state/
+*.qcow2
+*.img
+*.iso
+*.key
+*.pem
+*.crt
+*.log
+*_rsa
+*_ed25519
+known_hosts*

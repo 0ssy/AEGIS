@@ -764,7 +764,6 @@ class DockerCLIAdapter:
                 or any(char in value for char in ("\\x00", "\\r", "\\n"))
             ):
                 raise ValueError("environment values must be valid single-line strings")
-        args.append(image)
         env_file = None
         try:
             if environment:
@@ -783,6 +782,7 @@ class DockerCLIAdapter:
                         pass
                     raise
                 args.extend(["--env-file", env_file])
+            args.append(image)
             try:
                 if volume_mounts:
                     for mount in volume_mounts:

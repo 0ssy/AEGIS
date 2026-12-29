@@ -90,7 +90,7 @@ Focused relay, adapter, and remote-runtime regression tests:
 
 ```text
 python -m unittest tests.test_docker_ingress_relay tests.test_node_agent tests.test_remote_runtime -v
-Ran 102 tests in 7.506s
+Ran 102 tests in 7.831s
 OK
 ```
 
@@ -98,9 +98,53 @@ Repository-required full test suite:
 
 ```text
 python -m unittest discover -v
-Ran 992 tests in 249.808s
-OK (skipped=12)
+Ran 995 tests in 253.604s
+OK (skipped=15)
 ```
 
-Both commands exited with status 0. The relay provider tests use a mocked Docker
-CLI and do not replace real Docker daemon acceptance coverage.
+Both commands exited with status 0. The three skipped tests are the opt-in
+real-Docker integration tests below. The relay provider tests use a mocked
+Docker CLI and do not replace real Docker daemon acceptance coverage.
+
+### Real-Docker integration acceptance
+
+The opt-in integration suite exercises a real local Docker daemon and is skipped
+unless `AEGIS_RUN_DOCKER_INTEGRATION=1` is set. Preconditions are a reachable
+Docker daemon and locally present `python:3.13-slim` and
+`aegis-ingress-relay:1` images; the suite uses `--pull=false` and does not pull
+images. It creates uniquely prefixed disposable containers, a network, and a
+fixture workload image, then removes exactly those resources and verifies
+cleanup.
+
+Verified on Docker client/server `29.6.1` (`linux/amd64`) with local
+`python:3.13-slim` (`sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534`)
+and `aegis-ingress-relay:1` (`sha256:7d2f3476cf5b818bc0d363a515eb51125e4094fd831379478b3fd7c5df969907`):
+
+```text
+$env:AEGIS_RUN_DOCKER_INTEGRATION="1"
+python -m unittest tests.test_docker_ingress_relay_integration -v
+Ran 3 tests in 39.134s
+OK
+```
+
+The command exited with status 0. Verified behaviors:
+
+- Two host ports mapped to one workload container port are served through two
+  separate relay containers while the workload container has no host port
+  bindings and remains attached only to its project network.
+- Relay ownership labels, immutable image ID, host bindings, project-network
+  attachment, read-only root filesystem, dropped capabilities,
+  no-new-privileges, process limit, and CPU/memory limits match expectations.
+- Re-ensuring healthy relays is idempotent and does not recreate or restart
+  them.
+- A legacy-named relay is adopted in place with the same container ID when its
+  labels, image ID, command, and binding match, and is removed by scoped stop.
+- A UDP mapping is rejected with zero Docker commands issued and no containers
+  or network created.
+
+Independent post-test Docker queries found no integration containers, networks,
+or `aegis-it-workload:*` fixture images remaining; only pre-existing
+`node-local` resources were present.
+
+This is local single-daemon acceptance coverage only. It does not replace the
+separate two-node networking, egress, and ingress acceptance checks.

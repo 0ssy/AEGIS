@@ -1111,6 +1111,10 @@ class TestDockerCLIAdapter(unittest.TestCase):
         def runner(command,**kwargs):
             calls.append(command)
             if "create" in command:
+                self.assertLess(
+                    command.index("--env-file"),
+                    command.index("sha256:"+"a"*64),
+                )
                 index=command.index("--env-file")+1
                 env_path=command[index]
                 env_paths.append(env_path)

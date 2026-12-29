@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,6 +85,30 @@ class TestIngressRoutes(unittest.TestCase):
         self.assertIn("reverse_proxy 10.0.0.11:8080", rendered)
         self.assertIn("health_uri /healthz", rendered)
         self.assertNotIn("    tls ", rendered)
+
+    def test_empty_caddy_config_is_still_a_valid_nonempty_file(self):
+        rendered = CaddyIngressProvider.render(())
+        self.assertTrue(rendered.startswith("# AEGIS managed ingress configuration"))
+        self.assertTrue(rendered.endswith("\n"))
+
+    def test_caddy_apply_failure_restores_previous_config_file(self):
+        config = Path(self.temp.name) / "Caddyfile"
+        config.write_text("# previous configuration\n", encoding="utf-8")
+        calls = []
+
+        def runner(args, **kwargs):
+            calls.append(args)
+            return SimpleNamespace(returncode=1, stdout="", stderr="invalid certificate")
+
+        provider = CaddyIngressProvider(
+            str(config), executable=sys.executable, runner=runner,
+        )
+        with self.assertRaisesRegex(IngressError, "invalid certificate"):
+            provider.apply((self.route,))
+        self.assertEqual(
+            config.read_text(encoding="utf-8"), "# previous configuration\n",
+        )
+        self.assertEqual(calls[0][1:3], ["reload", "--config"])
 
     def test_disabled_route_fails_closed_with_503(self):
         disabled = self.controller.publish(self.route)

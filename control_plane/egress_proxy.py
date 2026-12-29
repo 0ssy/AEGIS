@@ -136,14 +136,56 @@ class ProjectEgressPolicy:
 class _ProxyTCPServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
-    def __init__(self, address, handler, *, policy, client_networks, idle_timeout):
+    def __init__(
+        self, address, handler, *, policy, client_networks, idle_timeout,
+        max_connections=128,
+    ):
         self.policy = policy
         self.client_networks = tuple(ipaddress.ip_network(item, strict=False) for item in client_networks)
         self.idle_timeout = idle_timeout
         if not self.client_networks:
             raise ValueError("egress proxy requires at least one allowed client network")
+        if (
+            not isinstance(max_connections, int)
+            or isinstance(max_connections, bool)
+            or not 1 <= max_connections <= 4096
+        ):
+            raise ValueError("max_connections must be an integer from 1 to 4096")
+        self._slots = threading.BoundedSemaphore(max_connections)
         super().__init__(address, handler)
+
+    def _reject_overload(self, request):
+        try:
+            request.sendall(
+                b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n"
+                b"Content-Length: 17\r\n\r\nproxy overloaded\n"
+            )
+        except OSError:
+            pass
+        try:
+            self.shutdown_request(request)
+        except OSError:
+            pass
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self._reject_overload(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            # Thread creation can fail when a container's pids limit is reached;
+            # fail closed with an explicit 503 instead of an empty connection.
+            self._reject_overload(request)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class _ProxyHandler(socketserver.BaseRequestHandler):
@@ -284,6 +326,7 @@ class EgressProxyServer:
         host: str = "0.0.0.0", port: int = 3128,
         client_networks: tuple[str, ...],
         idle_timeout: float = 120.0,
+        max_connections: int = 128,
     ):
         if not isinstance(policy, ProjectEgressPolicy):
             raise TypeError("policy must be a ProjectEgressPolicy")
@@ -294,6 +337,7 @@ class EgressProxyServer:
         self.server = _ProxyTCPServer(
             (host, port), _ProxyHandler, policy=policy,
             client_networks=client_networks, idle_timeout=idle_timeout,
+            max_connections=max_connections,
         )
         self._thread = None
 
@@ -331,9 +375,13 @@ class EgressProxyServer:
             scope = value.pop("scope")
             policy = ProjectEgressPolicy.from_config(scope, value)
             port = int(os.environ.get("AEGIS_EGRESS_PORT", "3128"))
+            max_connections = int(os.environ.get("AEGIS_EGRESS_MAX_CONNECTIONS", "128"))
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
             raise RuntimeError("invalid egress proxy environment configuration") from exc
-        return cls(policy, port=port, client_networks=client_networks)
+        return cls(
+            policy, port=port, client_networks=client_networks,
+            max_connections=max_connections,
+        )
 
 
 def main():

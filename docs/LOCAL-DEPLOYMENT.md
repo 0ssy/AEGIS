@@ -104,7 +104,7 @@ Workloads are network-isolated by default. The normalized deployment config acce
 
 - isolated (default) uses Docker network=none.
 - project creates or reuses an AEGIS-owned internal bridge network unique to the node and project scope. Containers on that network receive their workload ID as a network alias.
-- ports are optional, limited to 32 explicit mappings, and published only on host loopback (127.0.0.1). Host ports must be unique per protocol in one workload declaration.
+- ports are optional, limited to 32 explicit TCP mappings, and published only on host loopback (127.0.0.1) through the managed ingress relay. UDP mappings are rejected before container side effects. Host ports must be unique per protocol in one workload declaration.
 - Port mappings require network_mode=project. Public/LAN binding, arbitrary network names, host networking, privileged mode, and external network attachment are not supported.
 - Project networks are persistent and are not automatically deleted when the last workload is removed.
 
