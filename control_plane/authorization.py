@@ -8,11 +8,11 @@ class AuthorizationError(RuntimeError): pass
 class AuditIntegrityError(AuthorizationError): pass
 
 ROLE_PERMISSIONS = {
- "viewer": frozenset({"telemetry.read","incidents.read","deployments.read","providers.read"}),
- "developer": frozenset({"telemetry.read","incidents.read","deployments.read","projects.write","builds.run","deployments.write","providers.read"}),
- "operator": frozenset({"telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","providers.read","providers.manage","telemetry.write"}),
- "security_admin": frozenset({"iam.manage","audit.read","policy.manage","credentials.revoke","secrets.manage"}),
- "organization_admin": frozenset({"iam.manage","audit.read","policy.manage","telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","providers.read","providers.manage","projects.write","builds.run","secrets.manage","telemetry.write"}),
+  "viewer": frozenset({"telemetry.read","incidents.read","deployments.read","providers.read"}),
+  "developer": frozenset({"telemetry.read","incidents.read","deployments.read","projects.write","builds.run","deployments.write","providers.read"}),
+  "operator": frozenset({"telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","remediation.execute","providers.read","providers.manage","telemetry.write"}),
+  "security_admin": frozenset({"iam.manage","audit.read","policy.manage","credentials.revoke","secrets.manage"}),
+  "organization_admin": frozenset({"iam.manage","audit.read","policy.manage","telemetry.read","incidents.read","deployments.read","deployments.write","nodes.manage","remediation.approve","remediation.execute","providers.read","providers.manage","projects.write","builds.run","secrets.manage","telemetry.write"}),
 }
 
 @dataclass(frozen=True)
