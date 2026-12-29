@@ -43,6 +43,12 @@ from .ingress import IngressConflictError, IngressError, IngressRoute
 from .storage import (
     StorageCapacityError, StorageError, VolumeConflictError, VolumeNotFoundError,
 )
+from remediation.execution_engine import (
+    APPROVAL_FILE as REMEDIATION_APPROVAL_FILE,
+    EXECUTION_FILE as REMEDIATION_EXECUTION_FILE,
+    PLAN_FILE as REMEDIATION_PLAN_FILE,
+    read_jsonl as remediation_read_jsonl,
+)
 
 
 class APIError(RuntimeError):
@@ -726,6 +732,18 @@ class AegisHTTPAPI:
                         "rollout": _json_value(record),
                         "events": _json_value(api.rollout_store.events(rollout_id)),
                     })
+                    return
+                if method == "GET" and path == "/v1/remediation/plans":
+                    plans = remediation_read_jsonl(REMEDIATION_PLAN_FILE)
+                    self._send(200, {"plans": plans})
+                    return
+                if method == "GET" and path == "/v1/remediation/approvals":
+                    approvals = remediation_read_jsonl(REMEDIATION_APPROVAL_FILE)
+                    self._send(200, {"approvals": approvals})
+                    return
+                if method == "GET" and path == "/v1/remediation/executions":
+                    executions = remediation_read_jsonl(REMEDIATION_EXECUTION_FILE)
+                    self._send(200, {"executions": executions})
                     return
                 try:
                     if path == "/v1/workspaces" and method == "GET":
