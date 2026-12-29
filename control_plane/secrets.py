@@ -28,6 +28,10 @@ class SecretVersionConflictError(SecretStoreError):
     pass
 
 
+class SecretKeyError(SecretStoreError):
+    """Secret key rotation or validation failed."""
+
+
 @dataclass(frozen=True)
 class SecretMetadata:
     secret_id: str
@@ -59,9 +63,11 @@ class SQLiteSecretStore:
             raise ValueError("clock must be callable")
         try:
             key = encryption_key.encode("ascii") if isinstance(encryption_key, str) else encryption_key
-            self._fernet = Fernet(key)
+            Fernet(key)  # validate
         except (TypeError, ValueError) as exc:
             raise ValueError("encryption_key must be a valid Fernet key") from exc
+        self._fernet_keys: dict[str, Fernet] = {}
+        self._active_key_id: Optional[str] = None
         self._clock = clock
         self._lock = threading.RLock()
         self._db = sqlite3.connect(
@@ -107,6 +113,19 @@ class SQLiteSecretStore:
             "INSERT OR IGNORE INTO aegis_secret_version(secret_id,version,ciphertext,created_at) "
             "SELECT secret_id,version,ciphertext,updated_at FROM aegis_secret"
         )
+        self._add_key(key)
+
+    def _add_key(self, key: bytes | str) -> str:
+        """Add a Fernet key and make it the active key. Returns the key ID."""
+        key_bytes = key.encode("ascii") if isinstance(key, str) else key
+        try:
+            fernet = Fernet(key_bytes)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("encryption_key must be a valid Fernet key") from exc
+        key_id = str(uuid.uuid4())
+        self._fernet_keys[key_id] = fernet
+        self._active_key_id = key_id
+        return key_id
 
     @staticmethod
     def _validate_scope(scope: str) -> None:
@@ -160,7 +179,7 @@ class SQLiteSecretStore:
             not isinstance(secret_id, str) or not secret_id.strip() or len(secret_id) > 128
         ):
             raise ValueError("secret_id is invalid")
-        ciphertext = self._fernet.encrypt(encoded)
+        ciphertext = self._fernet_keys[self._active_key_id].encrypt(encoded)
         stamp = self._now(now)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -200,6 +219,14 @@ class SQLiteSecretStore:
             except Exception:
                 self._db.execute("ROLLBACK")
                 raise
+
+    def rotate_encryption_key(self, encryption_key: str | bytes) -> str:
+        """Add a new encryption key and make it the active key.
+
+        Existing ciphertext remains decryptable because resolve() tries all
+        known keys. New writes use the newly active key.
+        """
+        return self._add_key(encryption_key)
 
     def list_metadata(self, scope: str) -> tuple[SecretMetadata, ...]:
         self._validate_scope(scope)
@@ -250,10 +277,14 @@ class SQLiteSecretStore:
             ).fetchone()
         if row is None:
             raise SecretNotFoundError("requested secret version was not found")
-        try:
-            return self._fernet.decrypt(row["ciphertext"]).decode("utf-8")
-        except (InvalidToken, UnicodeDecodeError) as exc:
-            raise SecretStoreError("secret ciphertext could not be authenticated or decoded") from exc
+        ciphertext = row["ciphertext"]
+        last_error: Optional[Exception] = None
+        for key_id, fernet in self._fernet_keys.items():
+            try:
+                return fernet.decrypt(ciphertext).decode("utf-8")
+            except (InvalidToken, UnicodeDecodeError) as exc:
+                last_error = exc
+        raise SecretStoreError("secret ciphertext could not be authenticated or decoded with any key") from last_error
 
     def delete(self, scope: str, secret_id: str) -> bool:
         self._validate_scope(scope)
