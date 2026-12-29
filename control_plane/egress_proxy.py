@@ -18,6 +18,33 @@ import threading
 from typing import Optional
 
 
+def _getaddrinfo_with_timeout(host: str, port: int, *, timeout: float = 5.0):
+    """Resolve host:port with a finite timeout.
+
+    socket.getaddrinfo accepts no timeout parameter; on some platforms it can
+    block indefinitely if the DNS server is unreachable. Run it in a worker
+    thread and join with a deadline so DNS resolution can never hang the
+    proxy.
+    """
+    result: list = []
+    error: list[BaseException | None] = [None]
+
+    def _resolve() -> None:
+        try:
+            result.extend(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except OSError as exc:  # captured and re-raised in the caller
+            error[0] = exc
+
+    worker = threading.Thread(target=_resolve, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise EgressPolicyError(f"DNS resolution timed out for {host}:{port}")
+    if error[0] is not None:
+        raise error[0]
+    return result
+
+
 class EgressPolicyError(RuntimeError):
     """An egress request is malformed, disallowed, or unsafe."""
 
@@ -112,7 +139,7 @@ class ProjectEgressPolicy:
         if not self.allows(host, port):
             raise EgressPolicyError("destination is not allow-listed by project policy")
         try:
-            answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            answers = _getaddrinfo_with_timeout(host, port, timeout=min(timeout, 5.0))
         except OSError as exc:
             raise EgressPolicyError("destination DNS resolution failed") from exc
         addresses = []

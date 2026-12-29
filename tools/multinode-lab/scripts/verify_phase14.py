@@ -14,6 +14,7 @@ and never overwrites an earlier run.
 from __future__ import annotations
 
 import argparse
+import threading
 from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
@@ -86,6 +87,8 @@ class Runner:
         return runner
 
     def docker(self, context: str, *args: str, check: bool = True, timeout: int = 120):
+        cmd_display = f"docker --context {context} {' '.join(args[:3])}{' ...' if len(args) > 3 else ''}"
+        print(f"[phase14] {cmd_display} (timeout={timeout}s)", flush=True)
         result = subprocess.run(
             [self._docker, "--context", context, *args],
             capture_output=True, text=True, timeout=timeout, check=False,
@@ -185,6 +188,7 @@ class Runner:
         print(f"[PASS] {name}" + (f": {detail[:240]}" if detail else ""), flush=True)
 
     def wait_for(self, name: str, predicate, timeout: float = 45.0, interval: float = 0.5):
+        print(f"[phase14] waiting for: {name} (timeout={timeout}s)", flush=True)
         deadline = time.monotonic() + timeout
         last = None
         while time.monotonic() < deadline:
@@ -462,7 +466,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--caddy", default=os.environ.get("AEGIS_CADDY_EXE", ""),
-        help="path to the Caddy executable (or set AEGIS_CADDY_EXE)",
+        help="path to the Caddy executable (--caddy or AEGIS_CADDY_EXE).",
+    )
+    parser.add_argument(
+        "--global-timeout", type=float,
+        default=float(os.environ.get("AEGIS_PHASE14_GLOBAL_TIMEOUT", "1800")),
+        help="Maximum wall-clock seconds for the entire acceptance run (default 1800s / 30 min).",
     )
     parser.add_argument("--keep-temp", action="store_true")
     args = parser.parse_args()
@@ -470,6 +479,24 @@ def main() -> int:
     if not caddy or not Path(caddy).is_file():
         print("Caddy executable is required (--caddy or AEGIS_CADDY_EXE).", file=sys.stderr)
         return 2
+
+    # Global watchdog: if the acceptance run exceeds the budget, exit with a
+    # clear error instead of hanging indefinitely.
+    _watchdog_deadline = [time.monotonic() + args.global_timeout]
+
+    def _watchdog() -> None:
+        while time.monotonic() < _watchdog_deadline[0]:
+            time.sleep(5.0)
+        print(
+            f"FATAL: phase 1.4 acceptance exceeded global timeout of "
+            f"{args.global_timeout:.0f}s; aborting to prevent silent hang",
+            file=sys.stderr,
+            flush=True,
+        )
+        os._exit(1)
+
+    _watchdog_thread = threading.Thread(target=_watchdog, daemon=True, name="phase14-watchdog")
+    _watchdog_thread.start()
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     evidence_dir = LAB_ROOT / "evidence" / f"{stamp}-phase14"
