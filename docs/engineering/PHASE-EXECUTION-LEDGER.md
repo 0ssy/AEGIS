@@ -50,6 +50,7 @@
 **Completion status:**
 - Code: IMPLEMENTED (unit tests pass as part of 1001-test suite)
 - Local image build: VALIDATED (egress-proxy builds)
+- Docker integration tests: VALIDATED — `tests.test_docker_ingress_relay_integration` 3 tests OK with `AEGIS_RUN_DOCKER_INTEGRATION=1` against running Docker Desktop daemon
 - E2E multi-node acceptance: **BLOCKED** — QEMU VMs not running (Docker daemons refuse 23761/23762); Caddy not installed (required by verify_phase14.py); preflight expects absent contexts/`.state` but both exist from prior provisioning
 
 **Evidence references:** `full-suite-baseline.txt`, `tools/multinode-lab/evidence/`

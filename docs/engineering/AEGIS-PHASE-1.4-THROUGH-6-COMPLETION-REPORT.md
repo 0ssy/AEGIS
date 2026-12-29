@@ -97,13 +97,13 @@ No test was deleted, weakened, skipped silently, or replaced with a mock (sectio
 ## 8. Exact test counts
 
 - Total: 1001
-- Passed: 989
+- Passed: 992
 - Failed: 0
 - Errors: 0
-- Skipped: 12
-- Duration: ~221.7s
+- Skipped: 9
+- Duration: ~243.7s
 
-Command: `python -m unittest discover -v`
+Command: `python -m unittest discover -v` with `AEGIS_RUN_DOCKER_INTEGRATION=1` (baseline without Docker integration: 1001 tests, 989 passed, 0 failed, 0 errors, 12 skipped)
 
 ---
 

@@ -62,6 +62,7 @@
 
 ## Tests executed
 - `python -m unittest discover -v` — 1001 tests, 0 failures, 0 errors, 12 skipped — ALL PASS (baseline)
+- `python -m unittest discover -v` with `AEGIS_RUN_DOCKER_INTEGRATION=1` — **1001 tests, 0 failures, 0 errors, 9 skipped — ALL PASS** (includes 3 Docker ingress relay integration tests against the running Docker Desktop daemon)
 - Phase 1.4 focused: egress_proxy/ingress/docker_ingress_relay — 45 tests OK
 - Phase 2 focused: remediation_engine/authorization/execution_engine/anomaly_detector/incident_correlator — 41 tests OK
 - Phase 3 focused: rollouts/managed_rollouts/recovery_set/recovery_drill/deployment/builds/controller_restart_recovery — 102 tests OK
