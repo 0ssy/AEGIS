@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 import uuid
 
@@ -110,6 +111,29 @@ def generate_plan(incident, analysis):
         "execution_status": "NOT_EXECUTED",
         "generated_at": datetime.now(timezone.utc).isoformat()
     }
+
+
+def compute_plan_hash(plan):
+    """Compute the canonical SHA-256 hash of a remediation plan.
+
+    The hash is computed over the plan with the ``plan_hash`` field removed,
+    so that adding or updating the hash does not change the result.
+    """
+    plan_copy = json.loads(json.dumps(plan))
+    plan_copy.pop("plan_hash", None)
+    canonical = json.dumps(plan_copy, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_plan_hash(plan):
+    """Verify that the ``plan_hash`` field matches the canonical hash.
+
+    Returns False if the hash is missing, empty, or does not match.
+    """
+    stored_hash = plan.get("plan_hash")
+    if not stored_hash or not isinstance(stored_hash, str):
+        return False
+    return compute_plan_hash(plan) == stored_hash
 
 
 def save_plan(plan):
