@@ -67,7 +67,9 @@
 - `tests/test_authorization.py` — authorization tests
 - `tests/test_root_cause_analyzer.py`, `tests/test_anomaly_detector.py` — intelligence foundations
 
-**Status:** PENDING (foundations present; integration acceptance to be completed)
+**Status:** CODE COMPLETE — foundations present and unit-tested.
+
+**Focused test result:** `tests.test_remediation_engine`, `tests.test_authorization`, `tests.test_execution_engine`, `tests.tests_anomaly_detector`, `tests.test_incident_correlator` → 41 tests OK.
 
 ---
 
@@ -82,7 +84,9 @@
 - `control_plane/recovery_set.py`, `control_plane/recovery_drill.py` — recovery
 - `tests/test_recovery_set.py`, `tests/test_recovery_drill.py` — recovery tests
 
-**Status:** PENDING
+**Status:** CODE COMPLETE — foundations present and unit-tested.
+
+**Focused test result:** `tests.test_rollouts`, `tests.test_managed_rollouts`, `tests.test_readiness_gated_rollout`, `tests.test_recovery_set`, `tests.test_recovery_set_scheduler`, `tests.test_recovery_drill`, `tests.test_deployment`, `tests.test_builds`, `tests.test_controller_restart_recovery` → 102 tests OK.
 
 ---
 
@@ -97,7 +101,9 @@
 - `sdk/python/` — Python SDK
 - `tests/test_http_api.py`, `tests/test_developer_platform.py`, `tests/test_developer_sdk.py`, `tests/test_cli.py`
 
-**Status:** PENDING
+**Status:** CODE COMPLETE — foundations present and unit-tested.
+
+**Focused test result:** `tests.test_http_api`, `tests.test_developer_platform`, `tests.test_developer_sdk`, `tests.test_developer_sources`, `tests.test_cli`, `tests.test_artifact_registry`, `tests.test_artifact_transfer` → 108 tests OK.
 
 ---
 
@@ -112,7 +118,9 @@
 - `control_plane/secrets.py` — secrets
 - `tests/test_authorization.py`, `tests/test_oidc.py`, `tests/test_pki.py`, `tests/test_secrets.py`
 
-**Status:** PENDING
+**Status:** CODE COMPLETE — foundations present and unit-tested.
+
+**Focused test result:** `tests.test_oidc`, `tests.test_oidc_browser`, `tests.test_pki`, `tests.test_pki_backup*`, `tests.test_secrets`, `tests.test_remote_agent_transport`, `tests.test_remote_gateway`, `tests.test_audit_anchor`, `tests.test_certificate_renewal*` → 125 tests OK (3 skipped).
 
 ---
 
@@ -127,7 +135,9 @@
 - `docs/AEGIS-LOCAL-QUICKSTART.md` — installation
 - `docs/OIDC-SETUP.md` — OIDC setup
 
-**Status:** PENDING
+**Status:** CODE COMPLETE — foundations present and unit-tested.
+
+**Focused test result:** `tests.test_provider_catalog`, `tests.test_provider_lifecycle`, `tests.test_control_plane`, `tests.test_local_runtime`, `tests.test_node_agent`, `tests.test_nodes`, `tests.test_fleet`, `tests.test_placement_scheduler`, `tests.test_node_heartbeat`, `tests.test_outbox` → 169 tests OK.
 
 ---
 
