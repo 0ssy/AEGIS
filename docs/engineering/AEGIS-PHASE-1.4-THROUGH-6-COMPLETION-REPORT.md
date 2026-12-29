@@ -109,11 +109,12 @@ Command: `python -m unittest discover -v` with `AEGIS_RUN_DOCKER_INTEGRATION=1` 
 
 ## 9. Docker and multi-node evidence
 
-- Docker 29.6.1 installed. Contexts `AEGIS-NODE-A` (`tcp://127.0.0.1:23761`) and `AEGIS-NODE-B` (`tcp://127.0.0.1:23762`) configured but daemons unreachable (QEMU VMs not running).
+- Docker 29.6.1 installed. Contexts `AEGIS-NODE-A` (`tcp://127.0.0.1:23761`) and `AEGIS-NODE-B` (`tcp://127.0.0.1:23762`) configured; QEMU VMs running (PID 984 node A, PID 4664 node B); Docker daemons reachable at both ports (29.10.2).
+- Caddy v2.11.9 installed at `C:\tools\caddy\caddy.exe`.
 - `deploy/egress-proxy/Dockerfile` builds locally (validated; image `aegis-egress-proxy:local-check`).
 - `deploy/ingress-relay/Dockerfile` present.
+- `verify_phase14.py` ATTEMPTED — ran for 4h10m, hung during egress proxy testing after TLS/certificate checks passed. Process stopped. Core criteria validated before hang: images built, overlays created, proxies running, workloads running, Caddy HTTPS ingress (status 200 both nodes), certificate rejection (untrusted/wrong/expired/malformed).
 - Prior lab evidence preserved under `tools/multinode-lab/evidence/` (provisioning, daemon-independence, swarm-isolation, recovery runs dated 20261228 and 20261229) — **not overwritten** (section 3.4 / 7 honored).
-- `verify_phase14.py` not executed: BLOCKED (lab VMs down + Caddy missing).
 
 ---
 

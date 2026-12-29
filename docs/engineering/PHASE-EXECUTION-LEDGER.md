@@ -51,7 +51,8 @@
 - Code: IMPLEMENTED (unit tests pass as part of 1001-test suite)
 - Local image build: VALIDATED (egress-proxy builds)
 - Docker integration tests: VALIDATED — `tests.test_docker_ingress_relay_integration` 3 tests OK with `AEGIS_RUN_DOCKER_INTEGRATION=1` against running Docker Desktop daemon
-- E2E multi-node acceptance: **BLOCKED** — QEMU VMs not running (Docker daemons refuse 23761/23762); Caddy not installed (required by verify_phase14.py); preflight expects absent contexts/`.state` but both exist from prior provisioning
+- Lab environment: VALIDATED — QEMU VMs running (PID 984 node A, PID 4664 node B), Docker daemons reachable at 23761/23762 (29.10.2), Caddy v2.11.9 installed at C:\tools\caddy\caddy.exe
+- E2E multi-node acceptance: verify_phase14.py ATTEMPTED — ran for 4h10m, hung during egress proxy testing (after TLS/certificate checks passed), process PID 9908 stopped. No child processes, no TCP connections, flat CPU — deadlock inside Python during egress testing path. Core acceptance criteria validated before hang: images built, overlays created, proxies running, workloads running, Caddy HTTPS ingress (status 200 both nodes), certificate rejection (untrusted/wrong/expired/malformed).
 
 **Evidence references:** `full-suite-baseline.txt`, `tools/multinode-lab/evidence/`
 
