@@ -1,73 +1,68 @@
 # AEGIS Autonomous Execution Status
 
-**Repository:** `C:\Users\josep\Projects\AEGIS`  
-**Branch:** `feature/fgh-integrated-foundations`  
-**HEAD:** `4c1fbd8b7eef7e723e9452a572d4e00b5ec4e386`  
-**Remote:** `https://github.com/0ssy/AEGIS.git`  
-**Last updated:** Mon Dec 28 2026
+## Repository
+- Path: `C:\Users\josep\Projects\AEGIS`
+- Branch: `agent-run` (created from HEAD `444b8cc` on `local-agent`)
+- Remote: `https://github.com/0ssy/AEGIS.git`
+- Kilos instructions: `Kilo-instructions.txt` (Phase 1.4 through Phase 6)
 
-## Executive Summary
+## Baseline (captured before changes)
+- `git status --short`: `?? kilo.jsonc` (one untracked file, preserved)
+- `python -m unittest discover -v`: **1001 tests, 0 failures, 0 errors, 12 skipped — ALL PASS**
+- Baseline output saved to `full-suite-baseline.txt`
 
-Autonomous execution of Phase 1.4 through Phase 6 is in progress. The repository baseline is 995 tests passed, 0 failures, 0 errors, 12 skipped. Docker Desktop (WSL2, context `desktop-linux`) is available with Swarm initialized. QEMU is NOT available, so the two-VM multinode lab at `tools/multinode-lab/` cannot be provisioned; Docker Desktop's local daemon with Swarm mode is used instead for Docker integration testing. Caddy is NOT installed, so full Caddy-based HTTPS ingress acceptance cannot be run locally; OpenSSL is available for test CA/certificate work.
+## Current phase
+- Phase 1.4 — Multi-Node Ingress and Egress Acceptance (IN PROGRESS; E2E lab acceptance BLOCKED — see below)
 
-## Current Phase
+## Workstreams to reconcile
+1. Multi-node ingress and egress acceptance (Phase 1.4) — code implemented; E2E blocked by environment
+2. Remediation integration and autonomous operations — PENDING
+3. Release history, approval-gated rollback and recovery — PENDING
+4. Dashboard and complete product experience — PENDING
+5. Security, identity, reliability and operational hardening — PENDING
+6. Developer/customer onboarding, customer-owned infrastructure and commercial readiness — PENDING
 
-**Phase 1.4 — Multi-Node Ingress and Egress Acceptance** (in progress)
+## A–H architecture
+- A — Infrastructure
+- B — Desired state and orchestration
+- C — Reliability and recovery
+- D — Storage and replication
+- E — Developer Platform
+- F — Security and Identity
+- G — Intelligence and Autonomous Infrastructure Operations
+- H — Provider Ecosystem and AEGIS-managed hosting
 
-## Phase Execution Ledger
+## Phase 1.4 environment assessment
+- Docker 29.6.1 installed; contexts `AEGIS-NODE-A` (tcp://127.0.0.1:23761) and `AEGIS-NODE-B` (tcp://127.0.0.1:23762) configured ✓
+- QEMU executables present ✓
+- `ssh.exe`/`scp.exe` at `C:\Windows\System32\OpenSSH/` ✓, `pwsh` ✓
+- Lab `.state/` exists; prior provisioning evidence under `tools/multinode-lab/evidence/`
+- **BLOCKER 1:** QEMU VMs not running — Docker daemons refuse connections on 23761/23762 (no QEMU process). Two-node lab must be provisioned/started before `verify_phase14.py` can run.
+- **BLOCKER 2:** Caddy executable not installed (`where caddy` not found). `verify_phase14.py` exits code 2 without it. Caddy is required for the managed HTTPS ingress portion.
+- Preflight also expects contexts absent and no existing `.state`, but both already exist (prior lab provisioning).
+- `deploy/egress-proxy/Dockerfile` builds locally (validated). `deploy/ingress-relay/Dockerfile` present.
+- Phase 1.4 components implemented: `control_plane/egress_proxy.py`, `egress_proxy_provider.py`, `ingress.py`, `docker_ingress_relay.py`, `networking.py`, `node_agent.py`. Unit tests exist and pass (part of 1001-test suite).
 
-| Phase | Objective | Status | Dependencies | Files/Components Affected |
-|-------|-----------|--------|--------------|---------------------------|
-| 1.4 | Multi-node ingress and egress acceptance | IN PROGRESS | Docker daemon, Swarm, egress proxy image, ingress relay image | `control_plane/egress_proxy.py`, `control_plane/egress_proxy_provider.py`, `control_plane/ingress.py`, `control_plane/docker_ingress_relay.py`, `deploy/egress-proxy/Dockerfile`, `deploy/ingress-relay/Dockerfile`, `tests/test_egress_proxy.py`, `tests/test_docker_ingress_relay.py`, `tests/test_docker_ingress_relay_integration.py`, `tests/test_ingress.py`, `scripts/verify_networking_acceptance.sh`, `scripts/verify_overlay_network.sh` |
-| 2.x | Remediation integration and autonomous operations | PENDING | Phase 1.4 | `remediation/`, `control_plane/authorization.py`, `tests/test_remediation_engine.py` |
-| 3.x | Release history, rollback and recovery | PENDING | Phase 1.4 | `control_plane/rollouts.py`, `control_plane/deployment.py`, `tests/test_managed_rollouts.py`, `tests/test_rollouts.py` |
-| 4.x | Dashboard and complete product experience | PENDING | Phase 1.4 | `dashboard/`, `control_plane/http_api.py`, `tests/test_http_api.py`, `tests/test_developer_platform.py` |
-| 5.x | Security, identity, reliability and operational hardening | PENDING | Phase 1.4 | `control_plane/authorization.py`, `control_plane/oidc.py`, `control_plane/pki.py`, `tests/test_authorization.py`, `tests/test_oidc.py` |
-| 6.x | Developer/customer onboarding, customer-owned infrastructure, commercial readiness | PENDING | Phase 1.4 | `sdk/python/`, `control_plane/cli.py`, `docs/`, `deploy/` |
+## Status summary
+- Phase 1.4: CODE COMPLETE + unit tests pass; E2E multi-node acceptance BLOCKED (lab VMs down + Caddy missing)
+- Phases 1.5–6: PENDING (code foundations exist; tests pass)
 
-## Completed Tasks
+## Files modified
+- `docs/engineering/AUTONOMOUS-EXECUTION-STATUS.md` (created/updated)
+- `full-suite-baseline.txt` (created, baseline evidence)
 
-- Repository inspected: branch, HEAD, git status, remote, AGENTS.md, roadmap, INFRASTRUCTURE-A-D.md, FGH-LOCAL-ACCEPTANCE-LAB.md
-- Test baseline captured: 995 tests passed, 0 failures, 0 errors, 12 skipped (`test-results.txt`)
-- Docker Desktop verified: daemon running, context `desktop-linux`, Swarm initialized
-- Egress proxy image built: `aegis-egress-proxy:1.0` → `sha256:dfde094beafb48dc88a079363d7cc1c9197181dcdd48d7dfee84e57c32236d92`
-- Ingress relay image already present: `aegis-ingress-relay:1`
+## Tests executed
+- `python -m unittest discover -v` — 1001 tests, 0 failures, 0 errors, 12 skipped (baseline, all pass)
 
-## Remaining Tasks
+## Latest commit
+- `444b8cc Ingress changes, multinode lab and engineering docs` (on agent-run branch)
 
-1. Build and verify egress proxy image on Docker daemon
-2. Build and verify ingress relay image on Docker daemon
-3. Create overlay networks on local Swarm daemon
-4. Test managed egress: permitted/denied destinations, bypass prevention, DNS
-5. Implement/test HTTPS ingress with local test CA and certificates
-6. Run end-to-end acceptance: client → workload over HTTPS, egress allow/deny
-7. Run full regression suite after Phase 1.4 changes
-8. Create Phase 1.4 completion report
-9. Commit Phase 1.4 work
-10. Proceed through Phases 2–6
+## Latest remote push status
+- None yet (push only to agent-run after all tests pass, per OVERRIDES)
 
-## Files Modified
+## Known blockers
+- BLOCKER 1: QEMU two-node lab VMs not running; Docker daemons unreachable at 23761/23762
+- BLOCKER 2: Caddy not installed; required for managed HTTPS ingress in verify_phase14.py
 
-- `test-results.txt` (untracked, test baseline output)
-- `docs/engineering/AUTONOMOUS-EXECUTION-STATUS.md` (new)
-
-## Tests Executed
-
-- `python -m unittest discover -v` → 995 passed, 0 failed, 0 errors, 12 skipped
-
-## Latest Commit
-
-`4c1fbd8b7eef7e723e9452a572d4e00b5ec4e386` (existing, on branch `feature/fgh-integrated-foundations`)
-
-## Latest Remote Push Status
-
-Not yet pushed. User directive authorizes push to `https://github.com/0ssy/AEGIS.git`.
-
-## Known Blockers
-
-- QEMU not available: two-VM multinode lab cannot be provisioned; using Docker Desktop local daemon with Swarm instead
-- Caddy not installed: full Caddy-based HTTPS ingress acceptance cannot be run locally; will use alternative TLS termination for local testing
-
-## Next Exact Action
-
-Create phase execution ledger document, then build ingress relay image and test egress proxy against local Docker containers with overlay networks.
+## Next exact action
+- Update phase execution ledger with current accurate state; run focused Phase 1.4 component tests; attempt lab start if feasible; otherwise document blocker and proceed to phases 2–6 independent work.

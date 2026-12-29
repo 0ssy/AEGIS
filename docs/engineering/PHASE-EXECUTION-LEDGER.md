@@ -1,9 +1,10 @@
 # AEGIS Phase Execution Ledger — Phase 1.4 Through Phase 6
 
 **Repository:** `C:\Users\josep\Projects\AEGIS`  
-**Branch:** `feature/fgh-integrated-foundations`  
-**HEAD:** `4c1fbd8b7eef7e723e9452a572d4e00b5ec4e386`  
-**Baseline:** 995 tests passed, 0 failures, 0 errors, 12 skipped
+**Branch:** `agent-run` (created from HEAD `444b8cc` on `local-agent`)  
+**HEAD:** `444b8cc Ingress changes, multinode lab and engineering docs`  
+**Baseline:** `python -m unittest discover -v` → 1001 tests, 0 failures, 0 errors, 12 skipped — ALL PASS  
+**Execution record:** `docs/engineering/AUTONOMOUS-EXECUTION-STATUS.md`
 
 ---
 
@@ -16,33 +17,42 @@
 - `control_plane/egress_proxy_provider.py` — Docker adapter for per-project egress proxy
 - `control_plane/ingress.py` — ingress route store, Caddy provider, controller with rollback
 - `control_plane/docker_ingress_relay.py` — Docker sidecar relay for fixed workload ports
-- `deploy/egress-proxy/Dockerfile` — proxy image build context
+- `control_plane/networking.py` — DockerSwarmOverlayNetworkProvider
+- `control_plane/node_agent.py` — DockerCLIAdapter
+- `deploy/egress-proxy/Dockerfile` — proxy image build context (builds locally ✓)
 - `deploy/ingress-relay/Dockerfile` + `relay.py` — relay image build context
-- `tests/test_egress_proxy.py` — unit tests for egress policy
-- `tests/test_docker_ingress_relay.py` — relay unit tests
-- `tests/test_docker_ingress_relay_integration.py` — relay integration tests
-- `tests/test_ingress.py` — ingress route tests
-- `scripts/verify_networking_acceptance.sh` — two-node acceptance script
-- `scripts/verify_overlay_network.sh` — overlay smoke test
+- `tools/multinode-lab/scripts/verify_phase14.py` — authoritative two-node acceptance script
+- `tools/multinode-lab/scripts/verify_overlay_network.sh` — overlay smoke test
+- `tools/multinode-lab/evidence/` — prior provisioning/daemon-independence/swarm-isolation/recovery evidence
+- `tests/test_egress_proxy.py`, `tests/test_ingress.py`, `tests/test_docker_ingress_relay.py*`, `tests/test_networking*` — unit tests (pass)
 
 **Missing functionality:**
-- Egress proxy image built and pinned to both Docker daemons (only one daemon available)
-- HTTPS ingress with local test CA and certificates (Caddy not installed)
-- End-to-end acceptance test execution against real containers
+- Egress proxy image built and pinned to BOTH independent Docker daemons (daemons not running)
+- HTTPS ingress with local test CA and certificates against real Caddy (Caddy not installed)
+- End-to-end acceptance test execution against real containers (`verify_phase14.py`)
 - Phase 1.4 completion report
 
-**Dependencies:** Docker daemon, Docker Swarm, OpenSSL, test container images
+**Dependencies:** Docker daemon, Docker Swarm, QEMU lab VMs, Caddy executable, test container images, OpenSSL/cryptography
 
 **Acceptance criteria:**
-- Both daemons support managed egress (local daemon only; QEMU lab unavailable)
+- Both daemons support managed egress
 - Egress restrictions demonstrated (permitted/denied/private destinations)
 - Isolated workloads cannot bypass policy
-- HTTPS ingress reaches workloads (test CA; Caddy unavailable locally)
+- HTTPS ingress reaches workloads on both nodes (test CA; public trust not claimed)
 - Failure and recovery scenarios pass
 - Full repository test suite passes
 - Documentation records actual results
 
-**Status:** IN PROGRESS
+**Files and components affected:** `control_plane/egress_proxy.py`, `control_plane/ingress.py`, `control_plane/docker_ingress_relay.py`, `control_plane/networking.py`, `control_plane/node_agent.py`, `deploy/egress-proxy/Dockerfile`, `deploy/ingress-relay/Dockerfile`, `tools/multinode-lab/scripts/verify_phase14.py`
+
+**Required tests:** `python -m unittest discover -v` (full suite) + `tools/multinode-lab/scripts/verify_phase14.py` (E2E)
+
+**Completion status:**
+- Code: IMPLEMENTED (unit tests pass as part of 1001-test suite)
+- Local image build: VALIDATED (egress-proxy builds)
+- E2E multi-node acceptance: **BLOCKED** — QEMU VMs not running (Docker daemons refuse 23761/23762); Caddy not installed (required by verify_phase14.py); preflight expects absent contexts/`.state` but both exist from prior provisioning
+
+**Evidence references:** `full-suite-baseline.txt`, `tools/multinode-lab/evidence/`
 
 ---
 
@@ -55,8 +65,9 @@
 - `control_plane/authorization.py` — API token authorization
 - `tests/test_remediation_engine.py` — remediation tests
 - `tests/test_authorization.py` — authorization tests
+- `tests/test_root_cause_analyzer.py`, `tests/test_anomaly_detector.py` — intelligence foundations
 
-**Status:** PENDING
+**Status:** PENDING (foundations present; integration acceptance to be completed)
 
 ---
 
@@ -67,8 +78,9 @@
 **Existing implementation:**
 - `control_plane/rollouts.py` — rollout state machine
 - `control_plane/deployment.py` — deployment service
-- `tests/test_managed_rollouts.py` — rollout tests
-- `tests/test_rollouts.py` — rollout tests
+- `tests/test_managed_rollouts.py`, `tests/test_rollouts.py` — rollout tests
+- `control_plane/recovery_set.py`, `control_plane/recovery_drill.py` — recovery
+- `tests/test_recovery_set.py`, `tests/test_recovery_drill.py` — recovery tests
 
 **Status:** PENDING
 
@@ -83,8 +95,7 @@
 - `control_plane/http_api.py` — authenticated loopback API
 - `control_plane/developer_platform.py` — developer platform
 - `sdk/python/` — Python SDK
-- `tests/test_http_api.py` — API tests
-- `tests/test_developer_platform.py` — developer platform tests
+- `tests/test_http_api.py`, `tests/test_developer_platform.py`, `tests/test_developer_sdk.py`, `tests/test_cli.py`
 
 **Status:** PENDING
 
@@ -99,9 +110,7 @@
 - `control_plane/oidc.py` — OIDC
 - `control_plane/pki.py` — PKI
 - `control_plane/secrets.py` — secrets
-- `tests/test_authorization.py` — authorization tests
-- `tests/test_oidc.py` — OIDC tests
-- `tests/test_pki.py` — PKI tests
+- `tests/test_authorization.py`, `tests/test_oidc.py`, `tests/test_pki.py`, `tests/test_secrets.py`
 
 **Status:** PENDING
 
@@ -123,3 +132,5 @@
 ---
 
 **Note:** Phase numbering follows the user's executive directive (Phase 1.4 through Phase 6). The repository's AEGIS-V1-IMPLEMENTATION-PLAN.md uses milestone numbering (M0–M9) and INFRASTRUCTURE-A-D.md uses workstream lettering (A–D). These are complementary, not conflicting. The user's Phase 1.4 corresponds to the infrastructure workstream C (Networking) release acceptance plus managed egress and HTTPS ingress acceptance.
+
+**Blockers carried forward:** QEMU two-node lab VMs not running; Caddy not installed. These block only the `verify_phase14.py` E2E acceptance, not the unit-tested code or subsequent code-centric phases.
