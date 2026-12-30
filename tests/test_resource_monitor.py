@@ -25,7 +25,7 @@ class HostResourceMonitorTests(unittest.TestCase):
                 clock=lambda: datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc),
             )
             with patch("control_plane.resource_monitor.os.cpu_count", return_value=8), patch(
-                "control_plane.resource_monitor.os.getloadavg", return_value=(2.0, 1.5, 1.0)
+                "control_plane.resource_monitor.os.getloadavg", create=True, return_value=(2.0, 1.5, 1.0)
             ), patch(
                 "control_plane.resource_monitor.shutil.disk_usage",
                 return_value=SimpleNamespace(total=100 * 1024**3, used=60 * 1024**3, free=40 * 1024**3),
@@ -45,7 +45,7 @@ class HostResourceMonitorTests(unittest.TestCase):
                 disk_path=root,
                 meminfo_path=str(Path(root) / "missing"),
             )
-            with patch("control_plane.resource_monitor.os.getloadavg", side_effect=OSError), patch(
+            with patch("control_plane.resource_monitor.os.getloadavg", create=True, side_effect=OSError), patch(
                 "control_plane.resource_monitor.shutil.disk_usage", side_effect=OSError
             ):
                 sample = monitor.sample()

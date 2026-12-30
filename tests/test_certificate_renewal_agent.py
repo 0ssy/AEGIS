@@ -13,6 +13,7 @@ from control_plane.certificate_renewal_agent import (
 from control_plane.fleet import NodeFleet
 from control_plane.nodes import NodeCapabilities
 from control_plane.node_store import NodeStateStore
+from tests.windows_permissions import assert_private_path
 from control_plane.pki import (
     NodeCertificateAuthority,
     NodeEnrollmentService,
@@ -60,6 +61,16 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         self.authority.close()
         self.temp.cleanup()
 
+    def _current_generation(self):
+        current = self.identity_dir / "current"
+        if current.is_symlink():
+            return current.resolve()
+        return self.identity_dir / "generations" / current.read_text(encoding="ascii").strip()
+
+    def _current_marker(self):
+        current = self.identity_dir / "current"
+        return current.readlink() if current.is_symlink() else current.read_text(encoding="ascii")
+
     def _agent(self, *, clock, client_factory, callback=None, valid_days=30):
         return NodeCertificateRenewalAgent(
             node_id="worker-a",
@@ -76,7 +87,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         )
 
     def test_not_due_certificate_is_left_untouched(self):
-        old_link = (self.identity_dir / "current").readlink()
+        old_link = self._current_marker()
         calls = []
         def factory(*args, **kwargs):
             calls.append(True)
@@ -87,10 +98,10 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         )
         self.assertEqual(agent.renew_if_due(), RenewalAgentStatus.NOT_DUE)
         self.assertEqual(calls, [])
-        self.assertEqual((self.identity_dir / "current").readlink(), old_link)
+        self.assertEqual(self._current_marker(), old_link)
 
     def test_due_certificate_renews_and_atomically_switches_matching_pair(self):
-        old_cert = agent_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        old_cert = agent_cert = (self._current_generation() / "cert.pem").read_bytes()
         calls = []
         enrollment = self.enrollment
         class FakeClient:
@@ -106,12 +117,12 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             clock=lambda: datetime.now(timezone.utc) + timedelta(days=25),
             client_factory=lambda *args, **kwargs: FakeClient(**kwargs),
         )
-        old_link = (self.identity_dir / "current").readlink()
+        old_link = self._current_marker()
         self.assertEqual(agent.renew_if_due(), RenewalAgentStatus.RENEWED)
         self.assertEqual(calls, ["worker-a"])
-        self.assertNotEqual((self.identity_dir / "current").readlink(), old_link)
-        new_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
-        new_key = (self.identity_dir / "current" / "key.pem").read_bytes()
+        self.assertNotEqual(self._current_marker(), old_link)
+        new_cert = (self._current_generation() / "cert.pem").read_bytes()
+        new_key = (self._current_generation() / "key.pem").read_bytes()
         self.assertNotEqual(new_cert, old_cert)
         self.assertIn(b"ENCRYPTED", new_key)
         self.assertTrue(self.authority.verify_identity(new_cert, "node", "worker-a"))
@@ -126,18 +137,12 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             ("127.0.0.1",),
         )
         self.assertFalse(self.authority.verify_identity(old_cert, "node", "worker-a"))
-        self.assertEqual(
-            (self.identity_dir / "current" / "cert.pem").stat().st_mode & 0o777,
-            0o600,
-        )
-        self.assertEqual(
-            (self.identity_dir / "current" / "key.pem").stat().st_mode & 0o777,
-            0o600,
-        )
+        assert_private_path(self, self._current_generation() / "cert.pem")
+        assert_private_path(self, self._current_generation() / "key.pem")
 
     def test_invalid_replacement_leaves_current_generation_unchanged(self):
-        old_link = (self.identity_dir / "current").readlink()
-        old_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        old_link = self._current_marker()
+        old_cert = (self._current_generation() / "cert.pem").read_bytes()
         class FakeClient:
             def __init__(self, **kwargs):
                 pass
@@ -149,7 +154,7 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(Exception, "CSR key|validity"):
             agent.renew_if_due()
-        self.assertEqual((self.identity_dir / "current").readlink(), old_link)
+        self.assertEqual(self._current_marker(), old_link)
         self.assertTrue(self.authority.verify_identity(old_cert, "node", "worker-a"))
 
     def test_failed_reload_callback_is_retried_without_reusing_revoked_certificate(self):
@@ -173,10 +178,10 @@ class NodeCertificateRenewalAgentTests(unittest.TestCase):
             callback=callback,
             valid_days=90,
         )
-        old_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        old_cert = (self._current_generation() / "cert.pem").read_bytes()
         with self.assertRaisesRegex(RuntimeError, "reload failure"):
             agent.renew_if_due()
-        new_cert = (self.identity_dir / "current" / "cert.pem").read_bytes()
+        new_cert = (self._current_generation() / "cert.pem").read_bytes()
         self.assertNotEqual(new_cert, old_cert)
         self.assertFalse(self.authority.verify_identity(old_cert, "node", "worker-a"))
         self.assertTrue((self.identity_dir / "reload-required").exists())

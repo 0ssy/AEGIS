@@ -21,6 +21,7 @@ from control_plane.storage import (
     VolumeNotFoundError,
 )
 from control_plane.volume_encryption import VolumeEncryptionError
+from tests.windows_permissions import assert_private_path
 
 
 class Clock:
@@ -63,7 +64,7 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         self.assertEqual(volume.volume_id, "data")
         self.assertTrue(Path(volume.path).is_dir())
         self.assertEqual(volume.used_bytes, 0)
-        self.assertEqual(Path(volume.path).stat().st_mode & 0o777, 0o700)
+        assert_private_path(self, volume.path, directory=True)
 
     def test_volume_metadata_survives_provider_restart(self):
         volume = self.create_volume()

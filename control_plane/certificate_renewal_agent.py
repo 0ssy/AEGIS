@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 import os
 from pathlib import Path
+import re
 import random
 import secrets
 import shutil
@@ -19,6 +20,7 @@ from cryptography.x509.oid import NameOID
 
 from .certificate_renewal_transport import NodeCertificateRenewalHTTPClient
 from .pki import NodeCertificateAuthority, generate_identity_csr
+from .file_security import secure_private_path
 
 
 class RenewalAgentError(RuntimeError):
@@ -89,20 +91,25 @@ class NodeCertificateRenewalAgent:
         if not isinstance(encrypted_private_key_pem, bytes) or b"ENCRYPTED" not in encrypted_private_key_pem:
             raise ValueError("encrypted private key PEM is required")
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(root, 0o700)
+        secure_private_path(root, directory=True)
         generations = root / "generations"
         generations.mkdir(mode=0o700, exist_ok=True)
+        secure_private_path(generations, directory=True)
         current = root / "current"
         if current.exists() or current.is_symlink():
             raise FileExistsError("identity current generation already exists")
         generation = generations / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
+        secure_private_path(generation, directory=True)
         try:
             cls._write_file(generation / "cert.pem", certificate_pem)
             cls._write_file(generation / "key.pem", encrypted_private_key_pem)
             cls._fsync_dir(generation)
             temporary = root / (".current-" + secrets.token_hex(8))
-            os.symlink(str(Path("generations") / generation.name), temporary)
+            if os.name == "nt":
+                cls._write_file(temporary, generation.name.encode("ascii"))
+            else:
+                os.symlink(str(Path("generations") / generation.name), temporary)
             os.replace(temporary, current)
             cls._fsync_dir(root)
         except Exception:
@@ -110,14 +117,26 @@ class NodeCertificateRenewalAgent:
             raise
         return current
 
-    def _validate_layout(self):
-        if not self.current_link.is_symlink():
-            raise RenewalAgentError("identity current must be a symlink to an immutable generation")
-        target = self.current_link.resolve(strict=True)
+    def _active_generation_path(self) -> Path:
+        if os.name == "nt":
+            if self.current_link.is_symlink() or not self.current_link.is_file():
+                raise RenewalAgentError("identity current pointer is missing or unsafe")
+            generation_name = self.current_link.read_text(encoding="ascii").strip()
+            if not re.fullmatch(r"generation-[0-9a-f]{24}", generation_name):
+                raise RenewalAgentError("identity current pointer is invalid")
+            target = (self.generations_dir / generation_name).resolve(strict=True)
+        else:
+            if not self.current_link.is_symlink():
+                raise RenewalAgentError("identity current must be a symlink to an immutable generation")
+            target = self.current_link.resolve(strict=True)
         try:
             target.relative_to(self.generations_dir.resolve(strict=True))
         except (OSError, ValueError) as exc:
             raise RenewalAgentError("identity current points outside the generations directory") from exc
+        return target
+
+    def _validate_layout(self):
+        target = self._active_generation_path()
         for name in ("cert.pem", "key.pem"):
             path = target / name
             if not path.is_file() or path.is_symlink():
@@ -125,11 +144,11 @@ class NodeCertificateRenewalAgent:
 
     @property
     def certificate_path(self):
-        return self.current_link / "cert.pem"
+        return self._active_generation_path() / "cert.pem"
 
     @property
     def private_key_path(self):
-        return self.current_link / "key.pem"
+        return self._active_generation_path() / "key.pem"
 
     def renew_if_due(self) -> RenewalAgentStatus:
         if not self._lock.acquire(blocking=False):
@@ -187,7 +206,10 @@ class NodeCertificateRenewalAgent:
             os.replace(marker_temp, self.reload_marker)
             self._fsync_dir(self.identity_dir)
             temporary = self.identity_dir / (".current-" + secrets.token_hex(8))
-            os.symlink(str(Path("generations") / generation.name), temporary)
+            if os.name == "nt":
+                self._write_file(temporary, generation.name.encode("ascii"))
+            else:
+                os.symlink(str(Path("generations") / generation.name), temporary)
             os.replace(temporary, self.current_link)
             self._fsync_dir(self.identity_dir)
             self._retry_pending_reload()
@@ -263,6 +285,7 @@ class NodeCertificateRenewalAgent:
     def _stage_generation(self, cert_pem: bytes, key_pem: bytes) -> Path:
         generation = self.generations_dir / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
+        secure_private_path(generation, directory=True)
         try:
             self._write_file(generation / "cert.pem", cert_pem)
             self._write_file(generation / "key.pem", key_pem)
@@ -283,10 +306,13 @@ class NodeCertificateRenewalAgent:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        os.chmod(path, 0o600)
+        secure_private_path(path)
 
     @staticmethod
     def _fsync_dir(path: Path):
+        # Windows cannot open directories as ordinary file descriptors for fsync.
+        if os.name == "nt":
+            return
         fd = os.open(path, os.O_RDONLY)
         try:
             os.fsync(fd)

@@ -12,6 +12,7 @@ from control_plane.agent_commands import (
     AcknowledgementStatus, AgentCommand, AgentCommandInbox, AgentOperation,
 )
 from control_plane.node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService, RuntimeExecutionError
+from tests.windows_permissions import assert_private_path
 
 NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
 
@@ -699,7 +700,7 @@ class TestDockerCLIAdapter(unittest.TestCase):
                 env_paths.append(env_path)
                 self.assertTrue(Path(env_path).exists())
                 self.assertEqual(Path(env_path).read_text(encoding="utf-8"),"DB_PASSWORD="+secret+"\n")
-                self.assertEqual(stat.S_IMODE(os.stat(env_path).st_mode),0o600)
+                assert_private_path(self, env_path)
                 self.assertNotIn(secret," ".join(command))
             if command[1:3]==["container","inspect"]:
                 return subprocess.CompletedProcess(command,1,stdout="",stderr="no such object")

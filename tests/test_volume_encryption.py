@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from control_plane.volume_encryption import (
 )
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "LUKS verification requires Linux host tools")
 class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

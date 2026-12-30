@@ -19,6 +19,7 @@ import threading
 from typing import Callable, ContextManager, Optional, Protocol
 
 from .pki import NodeCertificateAuthority, NodeEnrollmentService
+from .file_security import secure_private_path
 from .pki_backup import PKIBackupError, create_ca_backup, restore_ca_backup
 from .controller_state_backup import restore_controller_state_backup
 from .recovery_set import build_recovery_set
@@ -188,7 +189,7 @@ class SFTPBackupDestination:
         )
         os.close(descriptor)
         temporary = Path(temporary_name)
-        os.chmod(temporary, 0o600)
+        secure_private_path(temporary)
         try:
             batch = (
                 "get " + self._sftp_quote(remote_path) + " "
@@ -204,6 +205,7 @@ class SFTPBackupDestination:
             if not hmac.compare_digest(actual_digest, expected_digest):
                 raise PKIBackupError("downloaded off-host recovery set failed SHA-256 verification")
             os.replace(temporary, final_path)
+            secure_private_path(final_path)
             if os.name != "nt":
                 descriptor = os.open(target_dir, os.O_RDONLY)
                 try:
@@ -403,7 +405,7 @@ class PKIBackupScheduler:
         if self.backup_directory.is_symlink():
             raise PKIBackupError("backup directory must not be a symbolic link")
         self.backup_directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.backup_directory, 0o700)
+        secure_private_path(self.backup_directory, directory=True)
 
     def _verify_backup(self, backup: bytes, backup_passphrase: bytes, ca_passphrase: bytes) -> None:
         with tempfile.TemporaryDirectory(prefix="aegis-ca-verify-") as temporary:
@@ -465,6 +467,7 @@ class PKIBackupScheduler:
         )
         temporary = Path(temporary_name)
         try:
+            secure_private_path(temporary)
             if hasattr(os, "fchmod"):
                 os.fchmod(descriptor, 0o600)
             with os.fdopen(descriptor, "wb") as stream:
@@ -472,7 +475,7 @@ class PKIBackupScheduler:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, destination)
-            os.chmod(destination, 0o600)
+            secure_private_path(destination)
             self._fsync_directory(self.backup_directory)
             if destination.read_bytes() != data:
                 raise PKIBackupError("written backup failed its read-after-write verification")

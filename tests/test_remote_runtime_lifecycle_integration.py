@@ -241,8 +241,6 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         NodeCertificateRenewalAgent.install_initial_identity(
             str(identity_dir), initial_certificate, encrypted_key
         )
-        certificate_path = str(identity_dir / "current" / "cert.pem")
-        private_key_path = str(identity_dir / "current" / "key.pem")
         self.renewal_port = unused_port()
         self.enrollment_port = unused_port()
 
@@ -255,6 +253,8 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
             renew_before_days=30,
             valid_days=90,
         )
+        certificate_path = str(renewal_agent.certificate_path)
+        private_key_path = str(renewal_agent.private_key_path)
         self.node_runtime = RemoteNodeAgentRuntime(
             node_id="node-a",
             data_dir=str(self.root / "node-a-renewal-runtime"),
@@ -337,7 +337,7 @@ class TestRemoteNodeRuntimeLifecycleIntegration(unittest.TestCase):
         old_certificate = initial_certificate
 
         self._wait_for(
-            lambda: (identity_dir / "current" / "cert.pem").read_bytes() != old_certificate,
+            lambda: Path(renewal_agent.certificate_path).read_bytes() != old_certificate,
             "automatic node certificate renewal and atomic identity switch",
             timeout=15,
         )
