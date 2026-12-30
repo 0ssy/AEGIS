@@ -1,0 +1,647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AEGIS — self-hostable application infrastructure</title>
+<meta name="description" content="AEGIS is a local-first, self-hostable control plane for building, deploying, running, and reconciling applications on machines you own.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&amp;family=IBM+Plex+Mono:wght@400;500&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: light;
+  --sand: #E8DCC3;
+  --sand-light: #F4ECDD;
+  --sand-deep: #D5C29E;
+  --graphite: #1E1D1B;
+  --graphite-soft: #2B2926;
+  --graphite-muted: #5C574E;
+  --purple: #5B3FC4;
+  --purple-deep: #3F2A8F;
+  --purple-light: #C9BDF3;
+  --rule: rgba(30, 29, 27, .28);
+  --rule-dark: rgba(232, 220, 195, .24);
+  --display: "Bricolage Grotesque", "Arial Narrow", "Segoe UI", sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", Consolas, monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--sand);
+  color: var(--graphite);
+  font: 17px/1.65 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--purple); color: #fff; }
+img { max-width: 100%; }
+a { color: inherit; }
+a:focus-visible, button:focus-visible {
+  outline: 3px solid var(--purple);
+  outline-offset: 4px;
+}
+.skip-link {
+  position: absolute;
+  left: 16px;
+  top: -80px;
+  z-index: 10;
+  padding: 10px 14px;
+  background: var(--graphite);
+  color: var(--sand-light);
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus { top: 16px; }
+.wrap {
+  width: min(1360px, calc(100% - 64px));
+  margin-inline: auto;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--rule);
+}
+.header-inner {
+  min-height: 78px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  text-decoration: none;
+  font-family: var(--display);
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: .09em;
+}
+.brand-mark { display: block; flex: 0 0 auto; }
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 2.2vw, 30px);
+  margin-left: auto;
+  font-size: 15px;
+  font-weight: 500;
+}
+.site-nav a,
+.footer-nav a {
+  text-decoration: none;
+  text-underline-offset: 4px;
+}
+.site-nav a:hover,
+.footer-nav a:hover { text-decoration: underline; }
+.header-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px;
+  border: 1px solid var(--purple);
+  border-radius: 3px;
+  background: var(--purple);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color .15s ease, border-color .15s ease;
+}
+.header-cta:hover { background: var(--purple-deep); border-color: var(--purple-deep); }
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6.2fr);
+  gap: clamp(36px, 5vw, 76px);
+  align-items: center;
+  padding: clamp(56px, 7vw, 98px) 0 clamp(64px, 8vw, 112px);
+}
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 22px;
+  color: var(--graphite-muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.status-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  background: var(--purple);
+}
+.hero h1 {
+  margin: 0 0 24px;
+  max-width: 11ch;
+  font-family: var(--display);
+  font-size: clamp(3rem, 5.4vw, 5.15rem);
+  font-weight: 700;
+  line-height: .98;
+  letter-spacing: -.045em;
+}
+.hero-lede {
+  margin: 0 0 30px;
+  max-width: 48ch;
+  color: var(--graphite-soft);
+  font-size: clamp(1.04rem, 1.25vw, 1.18rem);
+  line-height: 1.65;
+}
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 12px 20px;
+  border: 1px solid var(--graphite);
+  border-radius: 3px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+.button-primary {
+  background: var(--purple);
+  border-color: var(--purple);
+  color: #fff;
+}
+.button-primary:hover { background: var(--purple-deep); border-color: var(--purple-deep); }
+.button-secondary {
+  background: transparent;
+  color: var(--graphite);
+}
+.button-secondary:hover { background: var(--graphite); color: var(--sand-light); }
+.hero-note {
+  margin: 0;
+  max-width: 48ch;
+  color: var(--graphite-muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.hero-figure { margin: 0; }
+.figure-frame {
+  border: 1px solid var(--graphite);
+  background: var(--graphite);
+  box-shadow: 16px 16px 0 var(--purple);
+}
+.figure-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.hero-figure figcaption {
+  margin-top: 30px;
+  padding-left: 14px;
+  max-width: 58ch;
+  border-left: 3px solid var(--purple);
+  color: var(--graphite-muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.section {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: clamp(32px, 5vw, 84px);
+  padding: clamp(64px, 8vw, 104px) 0;
+  border-top: 1px solid var(--rule);
+}
+.section h2 {
+  margin: 0 0 16px;
+  font-family: var(--display);
+  font-size: clamp(2.15rem, 3.5vw, 3.3rem);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -.04em;
+}
+.section-intro p {
+  margin: 0;
+  max-width: 34ch;
+  color: var(--graphite-soft);
+  font-size: 1.02rem;
+}
+.capabilities {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 clamp(24px, 3vw, 48px);
+}
+.capability {
+  border-top: 1px solid var(--rule);
+  padding: 20px 0 30px;
+}
+.capability h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 10px;
+  font-family: var(--display);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.02em;
+}
+.capability h3::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  background: var(--purple);
+}
+.capability p {
+  margin: 0;
+  color: var(--graphite-soft);
+  font-size: 15.5px;
+  line-height: 1.62;
+}
+
+.install-band {
+  background: var(--graphite);
+  color: var(--sand);
+  padding: clamp(72px, 9vw, 112px) 0;
+}
+.install-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 8fr);
+  gap: clamp(32px, 5vw, 84px);
+}
+.install-intro h2 {
+  margin: 0 0 18px;
+  color: var(--sand-light);
+  font-family: var(--display);
+  font-size: clamp(2.15rem, 3.5vw, 3.3rem);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -.04em;
+}
+.install-intro p {
+  margin: 0 0 22px;
+  color: #D8CEBA;
+  font-size: 1rem;
+}
+.install-intro code,
+.step-note code {
+  font-family: var(--mono);
+  font-size: .88em;
+  color: var(--purple-light);
+}
+.install-links {
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 500;
+}
+.install-links a { color: var(--purple-light); text-underline-offset: 4px; }
+.install-links a:hover { color: var(--sand-light); }
+.install-small {
+  margin: 0;
+  color: #B9B09F !important;
+  font-size: 13.5px !important;
+  line-height: 1.6;
+}
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step {
+  border-top: 1px solid var(--rule-dark);
+  padding: 22px 0 30px;
+}
+.step:first-child { padding-top: 0; border-top: 0; }
+.step:last-child { padding-bottom: 0; }
+.step-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.step-number {
+  min-width: 22px;
+  color: var(--purple-light);
+  font-family: var(--display);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.step h3 {
+  margin: 0;
+  color: var(--sand-light);
+  font-family: var(--display);
+  font-size: 1.28rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -.015em;
+}
+.step pre {
+  margin: 0 0 12px;
+  padding: 16px 18px;
+  overflow-x: auto;
+  border: 1px solid rgba(232, 220, 195, .18);
+  border-left: 3px solid var(--purple);
+  border-radius: 2px;
+  background: #151412;
+}
+.step pre code {
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.7;
+  color: #EFE7D5;
+  white-space: pre;
+}
+.step-note {
+  margin: 0;
+  max-width: 66ch;
+  color: #C9C0AE;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.step-note a { color: var(--purple-light); text-underline-offset: 7px; }
+.step-note a:hover { color: var(--sand-light); }
+
+.limits-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 70ch;
+}
+.limits-list li {
+  border-top: 1px solid var(--rule);
+  padding: 17px 0 20px;
+  color: var(--graphite-soft);
+  font-size: 15.5px;
+  line-height: 1.62;
+}
+.limits-list strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--graphite);
+  font-family: var(--display);
+  font-size: 1.16rem;
+  font-weight: 700;
+  letter-spacing: -.015em;
+}
+
+.site-footer {
+  background: var(--graphite);
+  color: #B9B09F;
+  padding: 34px 0;
+  border-top: 4px solid var(--purple);
+}
+.footer-inner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 28px;
+}
+.footer-brand {
+  display: grid;
+  gap: 4px;
+  font-size: 13.5px;
+}
+.footer-brand strong {
+  color: var(--sand-light);
+  font-family: var(--display);
+  font-size: 18px;
+  letter-spacing: .09em;
+}
+.footer-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  font-size: 14px;
+}
+.footer-nav a { color: var(--sand-light); }
+.footer-nav a:hover { color: var(--purple-light); }
+
+@media (max-width: 1040px) {
+  .hero,
+  .section,
+  .install-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hero { gap: 48px; }
+  .hero h1 { max-width: 13ch; }
+  .hero-figure { max-width: 860px; }
+  .section-intro p { max-width: 60ch; }
+}
+
+@media (max-width: 760px) {
+  body { font-size: 16px; }
+  .wrap { width: calc(100% - 36px); }
+  .header-inner { flex-wrap: wrap; gap: 14px 18px; padding: 16px 0; }
+  .site-nav {
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    gap: 18px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    white-space: nowrap;
+  }
+  .header-cta { margin-left: auto; }
+  .hero { padding-top: 44px; }
+  .hero h1 { font-size: clamp(2.6rem, 12.5vw, 4rem); }
+  .figure-frame { box-shadow: 9px 9px 0 var(--purple); }
+  .hero-figure figcaption { margin-top: 24px; }
+  .capabilities { grid-template-columns: minmax(0, 1fr); }
+  .capability { padding-bottom: 24px; }
+  .step pre { margin-left: -18px; margin-right: -18px; border-left-width: 0; border-right: 0; }
+  .footer-inner { flex-direction: column; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="#top" aria-label="AEGIS home">
+      <svg class="brand-mark" width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <rect width="26" height="26" fill="#1E1D1B"/>
+        <path d="M4 22V4h7v11h11v7z" fill="#E8DCC3"/>
+        <rect x="15" y="4" width="7" height="7" fill="#5B3FC4"/>
+      </svg>
+      <span>AEGIS</span>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <a href="#what">What it does</a>
+      <a href="#install">Install</a>
+      <a href="#limits">Limits</a>
+      <a href="https://github.com/0ssy/AEGIS">GitHub</a>
+    </nav>
+    <a class="header-cta" href="http://127.0.0.1:8765/dashboard">Open local console</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap" id="top">
+    <div class="hero-copy">
+      <p class="status-line"><span class="status-dot" aria-hidden="true"></span>Active development · single-node local runtime supported</p>
+      <h1>A control plane for the machines you already own.</h1>
+      <p class="hero-lede">AEGIS is a self-hostable infrastructure platform for building, deploying, and reconciling applications on local machines and self-managed servers. It starts with Python and Docker; no paid cloud account or external AI API is required.</p>
+      <div class="hero-actions">
+        <a class="button button-primary" href="#install">Install locally</a>
+        <a class="button button-secondary" href="http://127.0.0.1:8765/dashboard">Open local console</a>
+      </div>
+      <p class="hero-note">The console link assumes AEGIS is already running on this machine. Browser sign-in uses an identity provider configured by the operator.</p>
+    </div>
+
+    <figure class="hero-figure">
+      <div class="figure-frame">
+        <img src="assets/dashboard.png" width="1440" height="900" alt="AEGIS deployment console showing the Services view for a sample project named storefront and staging environment, with three configured services: catalog-api, checkout-worker, and storefront-web.">
+      </div>
+      <figcaption>Actual local console connected to a test instance with sample project, environment, and service definitions.</figcaption>
+    </figure>
+  </section>
+
+  <section class="section wrap" id="what">
+    <div class="section-intro">
+      <h2>What AEGIS does</h2>
+      <p>One local control plane coordinates projects, builds, node agents, desired state, networking, and recovery foundations. External providers and managed compute are optional boundaries, not prerequisites.</p>
+    </div>
+    <div class="capabilities">
+      <article class="capability">
+        <h3>Deploy services from a catalogue</h3>
+        <p>Create projects, environments, and revisioned service definitions from the console, authenticated API, CLI, or Python SDK. Deploys use the same build, desired-state, reconciliation, and node-agent pipeline.</p>
+      </article>
+      <article class="capability">
+        <h3>Build locally and keep provenance</h3>
+        <p>Bounded local OCI builds run with networking and image pulls disabled, enforce an allowed build-context root, and record immutable image IDs with SHA-256 provenance manifests. A private content-addressed local OCI archive registry stores artifacts.</p>
+      </article>
+      <article class="capability">
+        <h3>Reconcile desired and actual state</h3>
+        <p>A transactional SQLite state repository tracks desired and actual state with explicit revisions and drift classification. Policy-governed reconciliation stages fenced commands through a durable outbox with retries and dead-letter handling.</p>
+      </article>
+      <article class="capability">
+        <h3>Run with explicit network boundaries</h3>
+        <p>Workloads default to isolated project networks, with opt-in internal bridges or encrypted Swarm overlays, a default-deny HTTP(S) egress proxy with host allowlists, and Caddy-managed ingress for TLS and health-aware routing.</p>
+      </article>
+      <article class="capability">
+        <h3>Connect nodes with verifiable trust</h3>
+        <p>Node membership moves through PENDING, TRUSTED, and REVOKED states. Remote node agents use mutually authenticated HTTPS, signed heartbeats and acknowledgements, replay protection, controller fencing, and signed OCI artifact transfer.</p>
+      </article>
+      <article class="capability">
+        <h3>Investigate with human-controlled remediation</h3>
+        <p>A telemetry pipeline collects, queues, and persists host signals; intelligence components detect anomalies, correlate incidents, analyze root causes, and generate remediation plans. AI advice is advisory only and cannot approve or execute changes.</p>
+      </article>
+      <article class="capability">
+        <h3>Control access with explicit credentials</h3>
+        <p>The loopback API uses bearer-token authentication and publishes an OpenAPI 3.1 contract. Optional OIDC browser sign-in, personal or organization workspaces, scoped roles, and project-scoped API tokens with rotation and revocation are implemented.</p>
+      </article>
+      <article class="capability">
+        <h3>Back up and drill recovery</h3>
+        <p>The repository includes encrypted project secrets, SQLite controller-state backup, encrypted CA backup components, paired recovery sets, and recovery-drill tooling. Storage and failover limits are listed below.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="install-band" id="install">
+    <div class="wrap install-layout">
+      <div class="install-intro">
+        <h2>Run it on your machine</h2>
+        <p>The supported local path is a single node with Python 3.11 or newer and Docker Engine running. The API binds to <code>127.0.0.1</code> and is not an internet-facing gateway.</p>
+        <ul class="install-links">
+          <li><a href="https://github.com/0ssy/AEGIS/blob/main/docs/AEGIS-LOCAL-QUICKSTART.md">Full local quickstart</a></li>
+          <li><a href="https://github.com/0ssy/AEGIS/blob/main/docs/OIDC-SETUP.md">Optional OIDC sign-in setup</a></li>
+          <li><a href="https://github.com/0ssy/AEGIS">Source and documentation on GitHub</a></li>
+        </ul>
+        <p class="install-small">Use PowerShell 7. Keep the generated token out of source control and command-line arguments. Environment variables below apply to the current terminal only; the data directory persists across restarts.</p>
+      </div>
+
+      <ol class="steps">
+        <li class="step">
+          <div class="step-head">
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>Clone and prepare the environment</h3>
+          </div>
+          <pre><code>git clone https://github.com/0ssy/AEGIS.git
+cd AEGIS
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+New-Item -ItemType Directory -Force .\build-contexts | Out-Null</code></pre>
+          <p class="step-note">Check prerequisites first with <code>python --version</code> (3.11+) and <code>docker info</code>.</p>
+        </li>
+
+        <li class="step">
+          <div class="step-head">
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Set a temporary API token and local paths</h3>
+          </div>
+          <pre><code>$tokenBytes = [byte[]]::new(32)
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($tokenBytes)
+$env:AEGIS_API_TOKEN = [Convert]::ToBase64String($tokenBytes)
+$env:AEGIS_NODE_ID = "node-local"
+$env:AEGIS_BUILD_ROOTS = (Resolve-Path .\build-contexts).Path
+$env:AEGIS_DATA_DIR = Join-Path $env:LOCALAPPDATA "AEGIS\data"
+$env:AEGIS_API_PORT = "8765"</code></pre>
+          <p class="step-note">The local data directory holds control-plane, node, IAM, audit, and operational databases. Back it up and protect it like deployment metadata.</p>
+        </li>
+
+        <li class="step">
+          <div class="step-head">
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Start AEGIS and open the console</h3>
+          </div>
+          <pre><code>python -m control_plane.server</code></pre>
+          <p class="step-note">Open <a href="http://127.0.0.1:8765/dashboard">http://127.0.0.1:8765/dashboard</a>, expand <strong>Local or automation token</strong>, and paste the token. In a second terminal, verify with <code>Invoke-RestMethod http://127.0.0.1:8765/healthz</code> and <code>python -m unittest discover -v</code>.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section wrap" id="limits">
+    <div class="section-intro">
+      <h2>What is not ready</h2>
+      <p>AEGIS is actively under development. The local single-node runtime is the supported path today; the repository contains working foundations for distributed operation, not a complete production hosting platform.</p>
+    </div>
+    <ul class="limits-list">
+      <li><strong>No hosted service or pricing.</strong> AEGIS is self-hosted here. There is no AEGIS-managed compute, paid cloud requirement, or paid AI API dependency.</li>
+      <li><strong>Single-node control plane.</strong> Distributed consensus, multi-host scheduler failover, and multi-host control-plane state are not implemented.</li>
+      <li><strong>Remote nodes are foundations.</strong> The mTLS gateway, node-agent runtime, PKI enrollment, and signed OCI transfer are tested components, but OS service packaging, unattended certificate renewal, and production cross-node rollout wiring remain incomplete.</li>
+      <li><strong>Some network and storage acceptance is open.</strong> Live multi-node ingress and egress acceptance, Swarm membership recovery, remote build workers, live XFS/LUKS host acceptance, continuous block replication, application-consistent online snapshots, and production storage failover still need work.</li>
+      <li><strong>No self-service sign-up.</strong> Browser sign-in depends on an OIDC identity provider and a trusted HTTPS reverse proxy configured by the operator; local use starts with a bearer token. Do not expose the loopback API directly to a LAN or the internet.</li>
+      <li><strong>License is not yet declared.</strong> The repository does not currently include a license file; review the status before redistribution.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <strong>AEGIS</strong>
+      <span>Self-hostable, local-first application infrastructure.</span>
+    </div>
+    <nav class="footer-nav" aria-label="Project links">
+      <a href="https://github.com/0ssy/AEGIS">GitHub</a>
+      <a href="https://github.com/0ssy/AEGIS/blob/main/README.md">README</a>
+      <a href="https://github.com/0ssy/AEGIS/blob/main/docs/AEGIS-LOCAL-QUICKSTART.md">Local quickstart</a>
+      <a href="https://github.com/0ssy/AEGIS/blob/main/docs/OIDC-SETUP.md">OIDC setup</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
