@@ -441,8 +441,31 @@
           },
           "503": {
             "description": "Artifact registry unavailable"
+          },
+          "400": {
+            "description": "Scope required when scoped RBAC is enabled"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Required when scoped RBAC is enabled; filters by project scope."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ]
       }
     },
     "/v1/artifacts/{artifact_id}": {
@@ -1438,6 +1461,308 @@
           },
           "403": {
             "description": "RBAC permission denied"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{artifact_id}/sbom": {
+      "parameters": [
+        {
+          "name": "artifact_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Retrieve the integrity-verified immutable SBOM attached to an artifact",
+        "responses": {
+          "200": {
+            "description": "Validated CycloneDX or SPDX JSON SBOM"
+          },
+          "404": {
+            "description": "Artifact or SBOM not found"
+          }
+        }
+      },
+      "put": {
+        "summary": "Attach one immutable CycloneDX or SPDX JSON SBOM to an artifact",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "document"
+                ],
+                "properties": {
+                  "document": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "SBOM attached or identical existing SBOM returned"
+          },
+          "400": {
+            "description": "Unsupported or malformed SBOM; published SBOM cannot be replaced"
+          },
+          "404": {
+            "description": "Artifact not found"
+          },
+          "409": {
+            "description": "A different SBOM is already immutably attached"
+          }
+        }
+      }
+    },
+    "/v1/builds": {
+      "get": {
+        "summary": "List persistent build records for a required project scope",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped build records"
+          },
+          "400": {
+            "description": "Scope or limit is invalid"
+          }
+        }
+      },
+      "post": {
+        "summary": "Execute a local build in the configured OCI worker",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "scope",
+                  "context_path"
+                ],
+                "properties": {
+                  "scope": {
+                    "type": "string"
+                  },
+                  "context_path": {
+                    "type": "string"
+                  },
+                  "dockerfile": {
+                    "type": "string"
+                  },
+                  "build_id": {
+                    "type": "string"
+                  },
+                  "sbom_format": {
+                    "type": "string",
+                    "enum": [
+                      "CycloneDX",
+                      "SPDX"
+                    ],
+                    "default": "CycloneDX"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Build succeeded; when artifact registry is configured the immutable artifact, provenance, and generated SBOM are published."
+          },
+          "422": {
+            "description": "Build executed and failed"
+          }
+        }
+      }
+    },
+    "/v1/builds/{build_id}": {
+      "parameters": [
+        {
+          "name": "build_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a build record without disclosing the worker filesystem path",
+        "responses": {
+          "200": {
+            "description": "Build record"
+          },
+          "404": {
+            "description": "Build not found in scope"
+          }
+        }
+      }
+    },
+    "/v1/artifact-tags": {
+      "get": {
+        "summary": "List immutable tags scoped to a project",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project artifact tags"
+          }
+        }
+      },
+      "post": {
+        "summary": "Assign an immutable project-scoped tag to a verified artifact",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "scope",
+                  "tag",
+                  "artifact_id"
+                ],
+                "properties": {
+                  "scope": {
+                    "type": "string"
+                  },
+                  "tag": {
+                    "type": "string"
+                  },
+                  "artifact_id": {
+                    "type": "string",
+                    "pattern": "^sha256:[0-9a-f]{64}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Tag assigned"
+          },
+          "403": {
+            "description": "Artifact is not owned by this project"
+          },
+          "409": {
+            "description": "Tag already names another immutable artifact"
+          }
+        }
+      }
+    },
+    "/v1/artifact-tags/{scope}/{tag}": {
+      "parameters": [
+        {
+          "name": "scope",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "tag",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Resolve a project-scoped artifact tag",
+        "responses": {
+          "200": {
+            "description": "Verified tag target"
+          },
+          "404": {
+            "description": "Tag not found"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a tag reference without deleting its immutable artifact",
+        "responses": {
+          "200": {
+            "description": "Tag removed"
+          },
+          "404": {
+            "description": "Tag not found"
+          }
+        }
+      }
+    },
+    "/v1/artifact-retention": {
+      "post": {
+        "summary": "Prune old untagged artifacts in one project",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "scope",
+                  "keep",
+                  "older_than_seconds"
+                ],
+                "properties": {
+                  "scope": {
+                    "type": "string"
+                  },
+                  "keep": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "older_than_seconds": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed artifact IDs; tagged artifacts are preserved"
           }
         }
       }

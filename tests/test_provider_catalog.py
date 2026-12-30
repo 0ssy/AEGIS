@@ -46,6 +46,9 @@ class ProviderTests(unittest.TestCase):
    def healthcheck(self): return {"healthy":True,"opaque":object()}
   with self.assertRaisesRegex(ProviderError,"non-JSON-compatible"):
    run_provider_conformance(InvalidProvider())
+ def test_identical_provider_registration_is_idempotent_for_runtime_restart(self):
+  self.assertEqual(FakeProvider.descriptor,self.catalog.ensure_registered(FakeProvider.descriptor))
+  self.assertEqual(FakeProvider.descriptor,self.catalog.ensure_registered(FakeProvider.descriptor))
  def test_provider_identity_cannot_be_replaced(self):
   original=FakeProvider.descriptor
   self.catalog.register(original)

@@ -23,6 +23,7 @@ from .file_security import secure_private_path
 from .pki_backup import PKIBackupError, create_ca_backup, restore_ca_backup
 from .controller_state_backup import restore_controller_state_backup
 from .recovery_set import build_recovery_set
+from .file_security import secure_private_path
 
 
 class BackupReplicator(Protocol):
@@ -286,7 +287,7 @@ class _ExclusiveFileLock:
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         descriptor = os.open(self.path, flags, 0o600)
-        os.chmod(self.path, 0o600)
+        secure_private_path(self.path)
         self.handle = os.fdopen(descriptor, "r+b")
         try:
             if os.name == "nt":
@@ -466,6 +467,7 @@ class PKIBackupScheduler:
             prefix=".aegis-ca-backup-", suffix=".tmp", dir=self.backup_directory
         )
         temporary = Path(temporary_name)
+        secure_private_path(temporary)
         try:
             secure_private_path(temporary)
             if hasattr(os, "fchmod"):

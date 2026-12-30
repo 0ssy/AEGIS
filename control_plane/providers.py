@@ -86,6 +86,16 @@ class ProviderCatalog:
     db.execute("INSERT INTO providers VALUES(?,?,?,?)",(descriptor.provider_id,encoded,now,now))
   except sqlite3.IntegrityError as exc:
    raise ProviderError("provider ID is already registered; replacement is not supported") from exc
+ def ensure_registered(self,descriptor):
+  """Register a provider once, accepting an identical persisted descriptor."""
+  self._validate(descriptor)
+  try:
+   self.register(descriptor)
+  except ProviderError:
+   existing=self.get(descriptor.provider_id)
+   if existing != descriptor:
+    raise
+  return self.get(descriptor.provider_id)
  def get(self,provider_id):
   with self._connect() as db: row=db.execute("SELECT descriptor_json FROM providers WHERE provider_id=?",(provider_id,)).fetchone()
   if row is None: raise ProviderError("provider not found")

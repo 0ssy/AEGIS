@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import stat
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -34,6 +35,43 @@ from .file_security import secure_private_path
 
 class StorageError(RuntimeError):
     """Base class for storage-provider failures."""
+
+
+def _windows_user_sid() -> str:
+    """Return the current Windows account SID using the native system tool."""
+    if os.name != "nt":
+        raise OSError("Windows SID lookup is only available on Windows")
+
+    system_root = os.environ.get("WINDIR", r"C:\\Windows")
+    whoami = Path(system_root) / "System32" / "whoami.exe"
+    if not whoami.is_file():
+        raise StorageError("Windows whoami.exe is unavailable")
+
+    result = subprocess.run(
+        [str(whoami), "/user", "/fo", "list"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise StorageError("Unable to determine the current Windows account SID")
+
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip().lower() == "sid":
+            sid = value.strip()
+            if re.fullmatch(r"S-1-[0-9-]+", sid):
+                return sid
+
+    raise StorageError("Windows account SID was not present in whoami output")
+
+
+def _secure_storage_path(path: Path, *, directory: bool) -> None:
+    """Apply private owner-only permissions to a storage path."""
+    try:
+        secure_private_path(path, directory=directory)
+    except Exception as exc:
+        raise StorageError(f"Unable to secure storage permissions for {path}") from exc
 
 
 class VolumeNotFoundError(StorageError):
@@ -142,7 +180,7 @@ class LocalFilesystemVolumeProvider:
         if requested_root.exists() and requested_root.is_symlink():
             raise ValueError("storage root must not be a symlink")
         requested_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        secure_private_path(requested_root, directory=True)
+        _secure_storage_path(requested_root, directory=True)
         self.root = requested_root.resolve(strict=True)
         if not isinstance(require_encrypted_storage, bool):
             raise ValueError("require_encrypted_storage must be a boolean")
@@ -186,7 +224,7 @@ class LocalFilesystemVolumeProvider:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             if directory.is_symlink():
                 raise ValueError("storage directories must not be symlinks")
-            secure_private_path(directory, directory=True)
+            _secure_storage_path(directory, directory=True)
         if encryption_verifier is not None:
             volume_root_encrypted = bool(
                 encryption_verifier.verify(str(self.volumes_dir))
@@ -212,6 +250,7 @@ class LocalFilesystemVolumeProvider:
             self.database_path, timeout=30, isolation_level=None, check_same_thread=False
         )
         self.connection.row_factory = sqlite3.Row
+        _secure_storage_path(Path(self.database_path), directory=False)
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA synchronous=FULL")
         self.connection.execute("PRAGMA foreign_keys=ON")
@@ -283,6 +322,8 @@ class LocalFilesystemVolumeProvider:
                 "SELECT 1 FROM volumes WHERE at_rest_encryption_enforced=1 LIMIT 1"
             ).fetchone()
             if encrypted_rows is not None:
+                self.connection.close()
+                self._closed = True
                 raise VolumeEncryptionError(
                     "this storage database requires an encryption verifier for its existing volumes"
                 )
@@ -454,7 +495,7 @@ class LocalFilesystemVolumeProvider:
                 if path.parent.is_symlink() or path.exists() or path.is_symlink():
                     raise VolumeConflictError("volume path already exists or is unsafe")
                 path.mkdir(mode=0o700)
-                secure_private_path(path, directory=True)
+                _secure_storage_path(path, directory=True)
                 self._fsync_directory(path.parent)
                 if self.quota_backend is not None:
                     if inode_limit is None:

@@ -219,6 +219,8 @@ def restore_ca_backup(
                         raise PKIBackupError("CA backup entry length is inconsistent")
                     output = stage / info.filename
                     with output.open("xb") as handle:
+                        if info.filename in {"ca-key.pem", "revocations.sqlite", "enrollment.sqlite"}:
+                            secure_private_path(output)
                         handle.write(data)
                         handle.flush()
                         os.fsync(handle.fileno())
@@ -231,6 +233,7 @@ def restore_ca_backup(
         os.chmod(stage / "ca-cert.pem", 0o644)
         os.chmod(stage / "ca-crl.pem", 0o644)
         secure_private_path(stage / "revocations.sqlite")
+        secure_private_path(stage, directory=True)
         if includes_enrollment:
             secure_private_path(stage / "enrollment.sqlite")
 
@@ -295,6 +298,7 @@ def restore_ca_backup(
             raise PKIBackupError("restored CA key, certificate, or revocation state is invalid") from exc
 
         os.replace(stage, target)
+        secure_private_path(target, directory=True)
         published = True
         return target
     finally:

@@ -1,4 +1,9 @@
-"""Cross-platform restrictive permissions for private AEGIS files and directories."""
+"""Cross-platform helpers for protecting files that contain private state.
+
+On POSIX systems private files use mode 0600 and private directories 0700.
+On Windows, inherited ACLs are removed and full control is granted to the
+current user's SID; directories propagate that grant to children.
+"""
 from __future__ import annotations
 
 import os
@@ -7,48 +12,59 @@ import re
 import subprocess
 
 
+class FileSecurityError(RuntimeError):
+    """A private path could not be restricted to its intended owner."""
+
+
 def _windows_user_sid() -> str:
     system_root = Path(os.environ.get("WINDIR", r"C:\Windows"))
     whoami = system_root / "System32" / "whoami.exe"
-    process = subprocess.Popen(
-        [str(whoami), "/user", "/fo", "list"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    stdout, stderr = process.communicate()
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, [str(whoami)], output=stdout, stderr=stderr)
-    match = re.search(r"\b(S-1-\d+(?:-\d+)+)\b", stdout)
-    if match is None:
-        raise OSError("could not determine the current Windows user SID")
-    return match.group(1)
+    try:
+        result = subprocess.run([str(whoami), "/user", "/fo", "list"], capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise FileSecurityError("Unable to run Windows whoami.exe to determine the current user SID") from exc
+    if result.returncode:
+        raise FileSecurityError(f"Unable to determine current Windows user SID: {result.stderr.strip()}")
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip().lower() == "sid" and re.fullmatch(r"S-1-[0-9-]+", value.strip()):
+            return value.strip()
+    raise FileSecurityError("Windows whoami output did not contain a valid user SID")
 
 
-def _run_icacls(command: list[str]) -> None:
-    # Use Popen directly so callers that mock an unrelated subprocess.run
-    # operation (for example SFTP transfers) do not intercept ACL changes.
-    process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
-    stdout, stderr = process.communicate()
-    if process.returncode:
-        raise subprocess.CalledProcessError(
-            process.returncode, command, output=stdout, stderr=stderr
-        )
+def secure_private_path(path: str | os.PathLike[str], directory: bool = False) -> None:
+    """Restrict *path* to the current user, raising if hardening fails.
 
-
-def secure_private_path(path: str | Path, *, directory: bool = False) -> Path:
-    """Restrict a private path to the current account (POSIX mode or Windows ACL)."""
+    Call after creating a path and before writing sensitive content whenever
+    possible. Windows uses icacls with inheritance disabled and an explicit
+    SID grant; POSIX uses owner-only 0700/0600 permissions.
+    """
     target = Path(path)
-    if target.is_symlink() or not target.exists():
-        raise OSError(f"private path must exist and must not be a symlink: {target}")
     if os.name != "nt":
-        os.chmod(target, 0o700 if directory else 0o600)
-        return target
-
+        try:
+            os.chmod(target, 0o700 if directory else 0o600)
+        except OSError as exc:
+            raise FileSecurityError(f"Unable to secure private path {target}: {exc}") from exc
+        return
     icacls = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "icacls.exe"
     sid = _windows_user_sid()
-    _run_icacls([str(icacls), str(target), "/reset"])
-    _run_icacls([str(icacls), str(target), "/inheritance:r"])
-    permission = "(OI)(CI)F" if directory else "F"
-    _run_icacls([str(icacls), str(target), "/grant:r", f"*{sid}:{permission}"])
-    return target
+    grant = f"*{sid}:" + ("(OI)(CI)F" if directory else "F")
+    # Remove inherited entries, strip any pre-existing broad or system-wide
+    # grants, then install only this account's explicit full-control ACE.
+    remove_sids = [
+        "*S-1-1-0",       # Everyone
+        "*S-1-5-11",      # Authenticated Users
+        "*S-1-5-32-545",  # BUILTIN\\Users
+        "*S-1-5-18",      # Local System
+        "*S-1-5-32-544",  # BUILTIN\\Administrators
+        "*S-1-3-4",       # OWNER RIGHTS
+    ]
+    commands = [["/inheritance:r"], ["/remove:g", *remove_sids], ["/grant:r", grant]]
+    for args in commands:
+        try:
+            result = subprocess.run([str(icacls), str(target), *args], capture_output=True, text=True, check=False)
+        except OSError as exc:
+            raise FileSecurityError(f"Unable to apply Windows ACL to {target}: {exc}") from exc
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise FileSecurityError(f"Unable to apply Windows ACL to {target}: {detail}")

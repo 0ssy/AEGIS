@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import os
+import subprocess
 from pathlib import Path
 import re
 import random
@@ -20,7 +21,7 @@ from cryptography.x509.oid import NameOID
 
 from .certificate_renewal_transport import NodeCertificateRenewalHTTPClient
 from .pki import NodeCertificateAuthority, generate_identity_csr
-from .file_security import secure_private_path
+from .file_security import secure_private_path, FileSecurityError
 
 
 class RenewalAgentError(RuntimeError):
@@ -35,9 +36,9 @@ class RenewalAgentStatus(str, Enum):
 class NodeCertificateRenewalAgent:
     """Renew an expiring node identity and atomically switch its key/cert pair.
 
-    Identity files live in immutable generation directories. One symlink named
-    current points to the active generation; replacing that symlink publishes
-    the matching certificate and private key as one atomic filesystem change.
+    Identity files live in immutable generation directories. POSIX uses a
+    symlink named current; Windows uses an atomically replaced regular pointer
+    file. Both publish the certificate and private key as one generation.
     """
 
     def __init__(
@@ -91,52 +92,71 @@ class NodeCertificateRenewalAgent:
         if not isinstance(encrypted_private_key_pem, bytes) or b"ENCRYPTED" not in encrypted_private_key_pem:
             raise ValueError("encrypted private key PEM is required")
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        secure_private_path(root, directory=True)
+        if os.name == "nt":
+            cls._secure_identity_path(root, directory=True)
+        else:
+            os.chmod(root, 0o700)
+
         generations = root / "generations"
         generations.mkdir(mode=0o700, exist_ok=True)
-        secure_private_path(generations, directory=True)
+        if os.name == "nt":
+            cls._secure_identity_path(generations, directory=True)
         current = root / "current"
         if current.exists() or current.is_symlink():
             raise FileExistsError("identity current generation already exists")
         generation = generations / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
-        secure_private_path(generation, directory=True)
+        if os.name == "nt":
+            cls._secure_identity_path(generation, directory=True)
         try:
             cls._write_file(generation / "cert.pem", certificate_pem)
             cls._write_file(generation / "key.pem", encrypted_private_key_pem)
             cls._fsync_dir(generation)
-            temporary = root / (".current-" + secrets.token_hex(8))
-            if os.name == "nt":
-                cls._write_file(temporary, generation.name.encode("ascii"))
-            else:
-                os.symlink(str(Path("generations") / generation.name), temporary)
-            os.replace(temporary, current)
+            cls._publish_generation(root, generation)
             cls._fsync_dir(root)
         except Exception:
             shutil.rmtree(generation, ignore_errors=True)
             raise
         return current
 
-    def _active_generation_path(self) -> Path:
-        if os.name == "nt":
-            if self.current_link.is_symlink() or not self.current_link.is_file():
-                raise RenewalAgentError("identity current pointer is missing or unsafe")
-            generation_name = self.current_link.read_text(encoding="ascii").strip()
-            if not re.fullmatch(r"generation-[0-9a-f]{24}", generation_name):
-                raise RenewalAgentError("identity current pointer is invalid")
-            target = (self.generations_dir / generation_name).resolve(strict=True)
-        else:
-            if not self.current_link.is_symlink():
-                raise RenewalAgentError("identity current must be a symlink to an immutable generation")
-            target = self.current_link.resolve(strict=True)
+    def _active_generation(self) -> Path:
         try:
+            if os.name == "nt":
+                if self.current_link.is_symlink() or not self.current_link.is_file():
+                    raise RenewalAgentError(
+                        "Windows identity current must be a regular generation pointer file"
+                    )
+                generation_name = self.current_link.read_text(encoding="ascii").strip()
+                if (
+                    not generation_name
+                    or Path(generation_name).name != generation_name
+                    or not generation_name.startswith("generation-")
+                ):
+                    raise RenewalAgentError("identity current pointer is invalid")
+                target = self.generations_dir / generation_name
+            else:
+                if not self.current_link.is_symlink():
+                    raise RenewalAgentError(
+                        "identity current must be a symlink to an immutable generation"
+                    )
+                target = self.current_link.resolve(strict=True)
+
+            target = target.resolve(strict=True)
             target.relative_to(self.generations_dir.resolve(strict=True))
-        except (OSError, ValueError) as exc:
-            raise RenewalAgentError("identity current points outside the generations directory") from exc
-        return target
+            if target.parent != self.generations_dir.resolve(strict=True):
+                raise RenewalAgentError(
+                    "identity current must point to a direct generation directory"
+                )
+            return target
+        except RenewalAgentError:
+            raise
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise RenewalAgentError(
+                "identity current does not identify a valid generation"
+            ) from exc
 
     def _validate_layout(self):
-        target = self._active_generation_path()
+        target = self._active_generation()
         for name in ("cert.pem", "key.pem"):
             path = target / name
             if not path.is_file() or path.is_symlink():
@@ -144,11 +164,46 @@ class NodeCertificateRenewalAgent:
 
     @property
     def certificate_path(self):
-        return self._active_generation_path() / "cert.pem"
+        return self._active_generation() / "cert.pem"
 
     @property
     def private_key_path(self):
-        return self._active_generation_path() / "key.pem"
+        return self._active_generation() / "key.pem"
+
+    @staticmethod
+    def _publish_generation(identity_dir: Path, generation: Path):
+        current = identity_dir / "current"
+        temporary = identity_dir / (".current-" + secrets.token_hex(8))
+        try:
+            if os.name == "nt":
+                # A regular file can be atomically replaced on Windows. Its
+                # contents identify one immutable generation containing both
+                # the certificate and its matching private key.
+                fd = os.open(
+                    temporary,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(generation.name.encode("ascii"))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                NodeCertificateRenewalAgent._secure_identity_path(
+                    temporary, directory=False
+                )
+                os.replace(temporary, current)
+            else:
+                os.symlink(
+                    str(Path("generations") / generation.name),
+                    temporary,
+                )
+                os.replace(temporary, current)
+        finally:
+            try:
+                if temporary.is_symlink() or temporary.is_file():
+                    temporary.unlink()
+            except FileNotFoundError:
+                pass
 
     def renew_if_due(self) -> RenewalAgentStatus:
         if not self._lock.acquire(blocking=False):
@@ -205,12 +260,7 @@ class NodeCertificateRenewalAgent:
             self._write_file(marker_temp, generation.name.encode("ascii"))
             os.replace(marker_temp, self.reload_marker)
             self._fsync_dir(self.identity_dir)
-            temporary = self.identity_dir / (".current-" + secrets.token_hex(8))
-            if os.name == "nt":
-                self._write_file(temporary, generation.name.encode("ascii"))
-            else:
-                os.symlink(str(Path("generations") / generation.name), temporary)
-            os.replace(temporary, self.current_link)
+            self._publish_generation(self.identity_dir, generation)
             self._fsync_dir(self.identity_dir)
             self._retry_pending_reload()
             return RenewalAgentStatus.RENEWED
@@ -285,7 +335,8 @@ class NodeCertificateRenewalAgent:
     def _stage_generation(self, cert_pem: bytes, key_pem: bytes) -> Path:
         generation = self.generations_dir / ("generation-" + secrets.token_hex(12))
         generation.mkdir(mode=0o700)
-        secure_private_path(generation, directory=True)
+        if os.name == "nt":
+            self._secure_identity_path(generation, directory=True)
         try:
             self._write_file(generation / "cert.pem", cert_pem)
             self._write_file(generation / "key.pem", key_pem)
@@ -300,17 +351,31 @@ class NodeCertificateRenewalAgent:
             raise
 
     @staticmethod
+    def _secure_identity_path(path: Path, *, directory: bool) -> None:
+        """Restrict identity material to the current Windows account."""
+        try:
+            secure_private_path(path, directory=directory)
+        except FileSecurityError as exc:
+            raise RenewalAgentError(f"Unable to restrict identity permissions for {path}: {exc}") from exc
+
+    @staticmethod
     def _write_file(path: Path, content: bytes):
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            NodeCertificateRenewalAgent._secure_identity_path(path, directory=False)
+        except Exception:
+            os.close(fd)
+            raise
         with os.fdopen(fd, "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        secure_private_path(path)
 
     @staticmethod
     def _fsync_dir(path: Path):
-        # Windows cannot open directories as ordinary file descriptors for fsync.
+        # POSIX supports opening and fsyncing directory descriptors. Windows
+        # does not support this pattern through os.open; file contents are
+        # still flushed before the atomic generation switch.
         if os.name == "nt":
             return
         fd = os.open(path, os.O_RDONLY)

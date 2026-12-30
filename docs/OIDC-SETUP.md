@@ -73,3 +73,22 @@ administrator. OIDC group/role claims do not override AEGIS RBAC.
   the service to users.
 - Independent penetration testing and external key custody remain separate
   production release gates.
+
+## Customer account onboarding
+
+AEGIS browser sign-in uses the configured OpenID Connect identity provider. The
+identity provider owns public registration, email verification, password reset
+and account recovery. Enable its customer self-registration and verified-email
+policies before presenting the AEGIS sign-in page to public users. AEGIS does
+not store customer passwords or send verification/recovery email itself.
+
+After sign-in, a user can create a personal or organization workspace in
+Settings. The workspace owner can add an existing AEGIS account by its account
+ID and assign `viewer`, `developer` or `operator`. Share the account ID with the
+inviter; it is shown in Settings. Invitations by email and organization domain
+claim are not provided by this local OIDC integration.
+
+Every workspace is a separate project authorization boundary. Browser-created
+API tokens must select project scopes and expire; rotation revokes the previous
+token in the same database transaction that creates its replacement. The
+plaintext token is returned once. Revocation takes effect on the next request.

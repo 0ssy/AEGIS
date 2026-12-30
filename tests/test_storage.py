@@ -58,13 +58,15 @@ class LocalFilesystemVolumeProviderTests(unittest.TestCase):
         path.write_bytes(data)
 
     def test_provision_creates_private_node_affine_volume(self):
+        from tests.private_path_assertions import assert_private_path
         volume = self.create_volume()
         self.assertEqual(volume.node_id, "node-a")
         self.assertEqual(volume.scope, "project-a")
         self.assertEqual(volume.volume_id, "data")
         self.assertTrue(Path(volume.path).is_dir())
         self.assertEqual(volume.used_bytes, 0)
-        assert_private_path(self, volume.path, directory=True)
+        volume_path = Path(volume.path)
+        assert_private_path(self, volume_path, directory=True)
 
     def test_volume_metadata_survives_provider_restart(self):
         volume = self.create_volume()

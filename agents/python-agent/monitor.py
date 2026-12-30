@@ -16,7 +16,7 @@ import psutil
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 LOG_DIRECTORY = PROJECT_ROOT / "logs"
-LOG_FILE = LOG_DIRECTORY / "telemetry.jsonl"
+LOG_FILE = Path(os.getenv("AEGIS_LOG_FILE", str(LOG_DIRECTORY / "telemetry.jsonl")))
 
 COLLECTION_INTERVAL = 5
 TOP_PROCESSES_LIMIT = 10

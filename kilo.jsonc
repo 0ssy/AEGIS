@@ -1,0 +1,18 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "allow",
+      "git push*": "deny",
+      "git push origin agent-run": "allow",
+      "git merge*": "deny",
+      "git reset*": "deny",
+      "git clean*": "deny",
+      "Remove-Item*": "deny",
+      "rm *": "deny",
+      "docker *prune*": "deny",
+      "docker volume rm*": "deny"
+    }
+  }
+}

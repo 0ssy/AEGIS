@@ -56,8 +56,12 @@ distribution, and automated enrollment remain outstanding.
 
 - The remote node requires the OCI image to be preloaded locally. AEGIS does
   not yet distribute build artifacts or OCI image archives to remote nodes.
-- The existing node runtime disables networking by default and does not
-  implement cluster overlay networking or persistent volume attachment.
+- Workloads are network-isolated by default unless a project/overlay network
+  provider is configured. TCP ingress ports are published through the managed
+  Docker ingress relay by default; configure `ingress_relay_context_path` or
+  inject `ingress_relay_provider` for packaged deployments. Relay failures fail
+  closed and never fall back to direct container publishing. See
+  `LOCAL-INGRESS-RELAY.md` for identity, migration, and TCP-only limitations.
 - Project secret references fail closed unless a secret resolver is supplied;
   this runtime does not provision or synchronize project secrets.
 - The control-plane side must expose the mTLS acknowledgement and heartbeat

@@ -9,7 +9,7 @@ from control_plane.volume_encryption import (
 )
 
 
-@unittest.skipUnless(sys.platform.startswith("linux"), "LUKS verification requires Linux host tools")
+@unittest.skipUnless(sys.platform.startswith("linux"), "LUKS host integration is Linux-only")
 class LinuxLUKSEncryptionVerifierTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

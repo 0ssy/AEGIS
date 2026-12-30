@@ -28,6 +28,7 @@ from .durable_scheduler import DurableSchedulerStore
 from .http_api import AegisHTTPAPI
 from .image_gc import ImageGarbageCollector
 from .node_agent import DockerCLIAdapter, NodeAgent, NodeAgentService
+from .docker_ingress_relay import DockerIngressRelayProvider
 from .placement import DeterministicScheduler
 from .reconciliation_controller import ReconciliationController
 from .reconciliation_service import ReconciliationService
@@ -165,11 +166,16 @@ class LocalControlPlaneRuntime:
         )
         self.developer_source_provider = GitSourceProvider(allowed_roots=build_roots)
         self.secret_tmp_dir = str(self.data_dir / "tmp")
+        ingress_relay_provider = DockerIngressRelayProvider(
+            oci_executable,
+            context_path=str(Path(__file__).resolve().parent.parent / "deploy" / "ingress-relay"),
+        )
         self.workload_runtime = workload_runtime or DockerCLIAdapter(
             executable=oci_executable,
             secret_tmp_dir=self.secret_tmp_dir,
             overlay_network_provider=overlay_network_provider,
             volume_provider=self.volume_provider,
+            ingress_relay_provider=ingress_relay_provider,
         )
         self.overlay_network_provider = overlay_network_provider or getattr(
             self.workload_runtime, "overlay_network_provider", None
@@ -317,6 +323,7 @@ class LocalControlPlaneRuntime:
             developer_source_provider=self.developer_source_provider,
             artifact_registry=self.artifact_registry,
             authorization_store=self.authorization_store,
+            artifact_admission_policy="require_sbom",
             api_principal_id="local-api",
             provider_catalog=self.provider_catalog,
             provider_operation_store=self.provider_operation_store,
@@ -935,7 +942,7 @@ class LocalControlPlaneRuntime:
             for thread in self._threads:
                 thread.start()
             self._started = True
-            self.provider_catalog.register(self.local_provider_adapter.descriptor)
+            self.provider_catalog.ensure_registered(self.local_provider_adapter.descriptor)
             self.provider_conformance = run_provider_conformance(self.local_provider_adapter)
 
     def wait(self, stop_event: Optional[threading.Event] = None) -> None:

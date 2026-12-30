@@ -63,6 +63,7 @@ class DockerCLIAdapter:
         secret_tmp_dir: Optional[str] = None,
         overlay_network_provider: Any = None,
         volume_provider: Any = None,
+        ingress_relay_provider: Any = None,
         readiness_timeout_seconds: float = 120.0,
         readiness_poll_interval_seconds: float = 1.0,
         monotonic: Callable[[], float] = time.monotonic,
@@ -89,21 +90,26 @@ class DockerCLIAdapter:
         self.readiness_poll_interval_seconds = float(readiness_poll_interval_seconds)
         self.monotonic = monotonic
         self.sleeper = sleeper
-        if secret_tmp_dir is not None and (
-            not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip()
-        ):
-            raise ValueError("secret_tmp_dir must be a non-empty path")
-        secret_tmp_dir = secret_tmp_dir or str(
-            Path(tempfile.gettempdir()) / "aegis-secrets"
-        )
-        os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
-        secure_private_path(secret_tmp_dir, directory=True)
+        if secret_tmp_dir is not None:
+            if not isinstance(secret_tmp_dir, str) or not secret_tmp_dir.strip():
+                raise ValueError("secret_tmp_dir must be a non-empty path")
+            os.makedirs(secret_tmp_dir, mode=0o700, exist_ok=True)
+            secure_private_path(secret_tmp_dir, directory=True)
         self.secret_tmp_dir = secret_tmp_dir
         self._storage_root_cache: Optional[str] = None
         self.overlay_network_provider = overlay_network_provider or DockerSwarmOverlayNetworkProvider(
             executable=self.executable, timeout_seconds=timeout_seconds, runner=runner
         )
         self.volume_provider = volume_provider
+        if ingress_relay_provider is not None and not callable(
+            getattr(ingress_relay_provider, "ensure_workload_relays", None)
+        ):
+            raise ValueError("ingress_relay_provider must expose ensure_workload_relays")
+        if ingress_relay_provider is not None and not callable(
+            getattr(ingress_relay_provider, "remove_workload_relays", None)
+        ):
+            raise ValueError("ingress_relay_provider must expose remove_workload_relays")
+        self.ingress_relay_provider = ingress_relay_provider
 
     def storage_root(self) -> str:
         """Return the OCI daemon's storage root for accurate disk admission."""
@@ -298,6 +304,57 @@ class DockerCLIAdapter:
         except (ValueError, IndexError, TypeError) as exc:
             raise RuntimeExecutionError("Malformed OCI inspect response") from exc
 
+    def _validate_relay_ports(self, ports: list[dict[str, Any]]) -> None:
+        if not ports or self.ingress_relay_provider is None:
+            return
+        for port in ports:
+            protocol = port.get("protocol", "tcp") if isinstance(port, Mapping) else None
+            if protocol != "tcp":
+                container_port = port.get("container_port") if isinstance(port, Mapping) else None
+                host_port = port.get("host_port") if isinstance(port, Mapping) else None
+                raise RuntimeExecutionError(
+                    "Docker ingress relay supports TCP port mappings only; "
+                    f"unsupported protocol {protocol!r} for host port {host_port!r} "
+                    f"to container port {container_port!r}. Remove the mapping or use TCP."
+                )
+        validator = getattr(self.ingress_relay_provider, "validate_workload_ports", None)
+        if callable(validator):
+            validator(ports)
+
+    def _cleanup_failed_generation(
+        self, node_id: str, scope: Optional[str], workload_id: str,
+        generation: int, name: str, volume_mounts: list[dict[str, Any]],
+        *, remove_relays: bool,
+    ) -> list[str]:
+        errors: list[str] = []
+        if remove_relays and self.ingress_relay_provider is not None:
+            try:
+                self.ingress_relay_provider.remove_workload_relays(
+                    node_id, scope, workload_id, generation
+                )
+            except Exception as exc:
+                errors.append(f"ingress relay cleanup failed: {exc}")
+        try:
+            result = self._run(["rm", "-f", name], check=False)
+        except Exception as exc:
+            errors.append(f"workload removal failed: {exc}")
+        else:
+            if result.returncode:
+                detail = ((result.stderr or "") + " " + (result.stdout or "")).lower()
+                if "no such object" not in detail and "no such container" not in detail:
+                    errors.append(
+                        "workload removal failed: "
+                        + (result.stderr or result.stdout or "container removal failed")[:2000]
+                    )
+        if volume_mounts and isinstance(scope, str) and self.volume_provider is not None:
+            try:
+                self.volume_provider.detach_workload(
+                    scope, workload_id, generation=generation
+                )
+            except Exception as exc:
+                errors.append(f"volume detach failed: {exc}")
+        return errors
+
     @staticmethod
     def _parse_size_bytes(value: str) -> int:
         match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([A-Za-z]+)?\s*", str(value))
@@ -363,6 +420,8 @@ class DockerCLIAdapter:
             config = inspected.get("Config") or {}
             labels = config.get("Labels") or {}
             if labels.get("io.aegis.managed") != "true":
+                continue
+            if labels.get("io.aegis.component") == "ingress-relay":
                 continue
             node_id = labels.get("io.aegis.node")
             workload_id = labels.get("io.aegis.workload")
@@ -449,6 +508,7 @@ class DockerCLIAdapter:
             raise ValueError("port mappings require project or overlay networking")
         if network_mode in {"project", "overlay"} and scope is None:
             raise ValueError("project or overlay network mode requires a project scope")
+        self._validate_relay_ports(ports)
         volume_mounts = self._validated_volume_mounts(config)
         volume_paths: dict[str, str] = {}
         if volume_mounts:
@@ -505,6 +565,10 @@ class DockerCLIAdapter:
         if volume_mounts:
             labels["io.aegis.volume-mounts"] = json.dumps(
                 volume_mounts, sort_keys=True, separators=(",", ":")
+            )
+        if ports and self.ingress_relay_provider is not None:
+            labels["io.aegis.ports"] = json.dumps(
+                ports, sort_keys=True, separators=(",", ":")
             )
         secret_refs = config.get("secret_refs", {})
         secret_values = payload.get("secret_values", {})
@@ -594,17 +658,47 @@ class DockerCLIAdapter:
                         scope, workload_id, generation=generation
                     )
                     raise
-            if not existing.get("State", {}).get("Running"):
+            existing_running = bool((existing.get("State") or {}).get("Running"))
+            if not existing_running:
                 self._run(["start", name])
+            if ports and self.ingress_relay_provider is not None:
+                try:
+                    self.ingress_relay_provider.ensure_workload_relays(
+                        node_id, scope, workload_id, generation, project_network, ports
+                    )
+                except Exception as exc:
+                    if not existing_running:
+                        try:
+                            stopped = self._run(["stop", "--time", "10", name], check=False)
+                        except Exception as stop_exc:
+                            raise RuntimeExecutionError(
+                                f"{exc}; failed to restore stopped workload state: {stop_exc}"
+                            ) from exc
+                        if stopped.returncode:
+                            detail = ((stopped.stderr or "") + " " + (stopped.stdout or "")).lower()
+                            if "no such object" not in detail and "no such container" not in detail:
+                                raise RuntimeExecutionError(
+                                    f"{exc}; failed to restore stopped workload state: "
+                                    + (stopped.stderr or stopped.stdout or "stop failed")[:2000]
+                                ) from exc
+                    raise
             if readiness_probe == "oci_healthcheck":
                 try:
                     self._wait_until_healthy(name, workload_id, generation, scope)
-                except Exception:
-                    self._run(["rm", "-f", name], check=False)
-                    if volume_mounts:
-                        self.volume_provider.detach_workload(
-                            scope, workload_id, generation=generation
-                        )
+                except Exception as exc:
+                    cleanup_errors = self._cleanup_failed_generation(
+                        node_id, scope, workload_id, generation, name,
+                        volume_mounts,
+                        remove_relays=(
+                            self.ingress_relay_provider is not None
+                            and scope is not None
+                            and (bool(ports) or bool(actual.get("io.aegis.ports")))
+                        ),
+                    )
+                    if cleanup_errors:
+                        raise RuntimeExecutionError(
+                            f"{exc}; cleanup failed: {'; '.join(cleanup_errors)}"
+                        ) from exc
                     raise
                 self._retire_older_generations(node_id, scope, workload_id, generation)
             return
@@ -619,11 +713,12 @@ class DockerCLIAdapter:
             "--pids-limit=128", "--restart",
             self.RESTART.get(config.get("restart_policy", "never"), "no"),
         ]
-        for port in ports:
-            args.extend([
-                "--publish",
-                f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
-            ])
+        if self.ingress_relay_provider is None:
+            for port in ports:
+                args.extend([
+                    "--publish",
+                    f"{port['host_ip']}:{port['host_port']}:{port['container_port']}/{port['protocol']}",
+                ])
         for mount in volume_mounts:
             mount_arg = (
                 f"type=bind,source={volume_paths[mount['volume_id']]},"
@@ -669,7 +764,6 @@ class DockerCLIAdapter:
                 or any(char in value for char in ("\\x00", "\\r", "\\n"))
             ):
                 raise ValueError("environment values must be valid single-line strings")
-        args.append(image)
         env_file = None
         try:
             if environment:
@@ -677,7 +771,9 @@ class DockerCLIAdapter:
                 os.close(descriptor)
                 try:
                     secure_private_path(env_file)
-                    with open(env_file, "w", encoding="utf-8", newline="\n") as handle:
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(descriptor, 0o600)
+                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
                         for key, value in sorted(environment.items()):
                             handle.write(f"{key}={value}\n")
                         handle.flush()
@@ -689,6 +785,7 @@ class DockerCLIAdapter:
                         pass
                     raise
                 args.extend(["--env-file", env_file])
+            args.append(image)
             try:
                 if volume_mounts:
                     for mount in volume_mounts:
@@ -701,12 +798,22 @@ class DockerCLIAdapter:
                 self._run(["start", name])
                 if readiness_probe == "oci_healthcheck":
                     self._wait_until_healthy(name, workload_id, generation, scope)
-            except Exception:
-                self._run(["rm", "-f", name], check=False)
-                if volume_mounts:
-                    self.volume_provider.detach_workload(
-                        scope, workload_id, generation=generation
+                if ports and self.ingress_relay_provider is not None:
+                    self.ingress_relay_provider.ensure_workload_relays(
+                        node_id, scope, workload_id, generation, project_network, ports
                     )
+            except Exception as exc:
+                cleanup_errors = self._cleanup_failed_generation(
+                    node_id, scope, workload_id, generation, name, volume_mounts,
+                    remove_relays=(
+                        bool(ports) and self.ingress_relay_provider is not None
+                        and scope is not None
+                    ),
+                )
+                if cleanup_errors:
+                    raise RuntimeExecutionError(
+                        f"{exc}; cleanup failed: {'; '.join(cleanup_errors)}"
+                    ) from exc
                 raise
             if readiness_probe == "oci_healthcheck":
                 # Promotion is node-local and happens only after the candidate
@@ -859,6 +966,10 @@ class DockerCLIAdapter:
         self, node_id: str, scope: Optional[str], workload_id: str, generation: int
     ) -> None:
         name, item = self._owned(node_id, workload_id, generation, scope)
+        if self.ingress_relay_provider is not None:
+            self.ingress_relay_provider.remove_workload_relays(
+                node_id, scope, workload_id, generation
+            )
         if item is not None and item.get("State", {}).get("Running"):
             self._run(["stop", "--time", "10", name])
         if self.volume_provider is not None and isinstance(scope, str):
@@ -875,10 +986,57 @@ class DockerCLIAdapter:
         name, item = self._owned(node_id, workload_id, generation, scope)
         if item is None:
             raise RuntimeExecutionError("Workload does not exist")
-        if item.get("State", {}).get("Running"):
+        labels = (item.get("Config") or {}).get("Labels") or {}
+        was_running = bool((item.get("State") or {}).get("Running"))
+        ports: list[dict[str, Any]] = []
+        network = None
+        if self.ingress_relay_provider is not None:
+            raw_ports = labels.get("io.aegis.ports")
+            if raw_ports:
+                try:
+                    parsed_ports = json.loads(raw_ports)
+                    ports = self._validated_port_mappings({"ports": parsed_ports})
+                except (ValueError, TypeError, AttributeError) as exc:
+                    raise RuntimeExecutionError("workload ingress port metadata is malformed") from exc
+                network = ((item.get("HostConfig") or {}).get("NetworkMode"))
+                if not isinstance(scope, str) or not isinstance(network, str) or network in {"none", "bridge"}:
+                    raise RuntimeExecutionError("cannot restore ingress relay without a project network")
+                self._validate_relay_ports(ports)
+        if was_running:
             self._run(["restart", "--time", "10", name])
         else:
             self._run(["start", name])
+        if ports and self.ingress_relay_provider is not None:
+            try:
+                self.ingress_relay_provider.ensure_workload_relays(
+                    node_id, scope, workload_id, generation, network, ports
+                )
+            except Exception as exc:
+                if not was_running:
+                    errors = []
+                    try:
+                        stopped = self._run(["stop", "--time", "10", name], check=False)
+                    except Exception as stop_exc:
+                        errors.append(f"restore stopped workload failed: {stop_exc}")
+                    else:
+                        if stopped.returncode:
+                            detail = ((stopped.stderr or "") + " " + (stopped.stdout or "")).lower()
+                            if "no such object" not in detail and "no such container" not in detail:
+                                errors.append(
+                                    "restore stopped workload failed: "
+                                    + (stopped.stderr or stopped.stdout or "stop failed")[:2000]
+                                )
+                    try:
+                        self.ingress_relay_provider.remove_workload_relays(
+                            node_id, scope, workload_id, generation
+                        )
+                    except Exception as cleanup_exc:
+                        errors.append(f"ingress relay cleanup failed: {cleanup_exc}")
+                    if errors:
+                        raise RuntimeExecutionError(
+                            f"{exc}; restart rollback failed: {'; '.join(errors)}"
+                        ) from exc
+                raise
 
     def inspect(self, node_id: str, workload_id: str, generation: int) -> Mapping[str, Any]:
         return self.inspect_scoped(node_id, None, workload_id, generation)
@@ -918,6 +1076,8 @@ class DockerCLIAdapter:
         for item in containers:
             labels = item.get("Config", {}).get("Labels") or {}
             if labels.get("io.aegis.managed") != "true" or labels.get("io.aegis.node") != node_id:
+                continue
+            if labels.get("io.aegis.component") == "ingress-relay":
                 continue
             scope = labels.get("io.aegis.scope")
             workload_id = labels.get("io.aegis.workload")
@@ -979,6 +1139,14 @@ class DockerCLIAdapter:
                     item["container_port"], item["host_port"], item["protocol"]
                 )
             )
+            relay_ports = labels.get("io.aegis.ports")
+            if relay_ports is not None:
+                try:
+                    actual_ports = self._validated_port_mappings(
+                        {"ports": json.loads(relay_ports)}
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise RuntimeExecutionError("Malformed AEGIS ingress port labels") from exc
             actual_config = {
                 "cpu_millis": round((host.get("NanoCpus") or 1_000_000_000) / 1_000_000),
                 "memory_mb": max(1, round((host.get("Memory") or 536_870_912) / 1_048_576)),
@@ -1502,11 +1670,13 @@ class NodeAgentService:
         self.on_error = on_error
         self.max_retry_seconds = float(max_retry_seconds)
         self.lease_guard = lease_guard
-        self._fenced = False
+        self._fenced = lease_guard is not None
+        self._lease_error_reported = False
         self._last_heartbeat_success: Optional[float] = None
         self._next_heartbeat_attempt = 0.0
         self._heartbeat_failures = 0
         self._tick_lock = threading.Lock()
+        self._heartbeat_lock = threading.Lock()
         self._stopped = threading.Event()
         self._active_stop_event = self._stopped
 
@@ -1569,10 +1739,13 @@ class NodeAgentService:
             self._tick_lock.release()
 
 
-    def _tick_with_lease(self) -> tuple[AgentRunResult, ...]:
-        """Renew controller authority and block new commands after lease expiry."""
-        now = self.monotonic()
-        if now >= self._next_heartbeat_attempt:
+    def _send_heartbeat_if_due(self) -> None:
+        if not self._heartbeat_lock.acquire(blocking=False):
+            return
+        try:
+            now = self.monotonic()
+            if now < self._next_heartbeat_attempt:
+                return
             try:
                 health = self.health_provider()
                 if not isinstance(health, Mapping):
@@ -1596,24 +1769,79 @@ class NodeAgentService:
                 )
                 self._next_heartbeat_attempt = now + delay
                 self._report("heartbeat", exc)
+        finally:
+            self._heartbeat_lock.release()
+
+    def _tick_with_lease(self, *, heartbeat_inline: bool = True) -> tuple[AgentRunResult, ...]:
+        """Renew controller authority and block new commands after lease expiry."""
+        # On first startup no lease exists yet; the first heartbeat is how the
+        # node obtains one. Avoid recording that expected bootstrap state as a
+        # controller lease error. Existing leases are checked before command
+        # execution and heartbeat I/O follows the command poll.
+        guard_owner = getattr(self.lease_guard, "__self__", None)
+        last_accepted = getattr(guard_owner, "last_accepted", None)
+        if callable(last_accepted) and last_accepted() is None:
+            if heartbeat_inline:
+                self._send_heartbeat_if_due()
         try:
             self.lease_guard()
         except Exception as exc:
-            if not self._fenced:
-                self._fenced = True
+            self._fenced = True
+            # An empty fence store is normal before the bootstrap heartbeat
+            # obtains the first authenticated lease. All other lease failures
+            # are reported once per outage, even if the worker starts fenced.
+            bootstrap_without_fence = (
+                callable(last_accepted) and last_accepted() is None
+                and self._last_heartbeat_success is None
+            )
+            if not bootstrap_without_fence and not self._lease_error_reported:
                 self._report("controller-lease", exc)
+                self._lease_error_reported = True
+            # A fenced node cannot process commands, but can still heartbeat
+            # to acquire a fresh authenticated lease.
+            if heartbeat_inline:
+                self._send_heartbeat_if_due()
             return ()
         self._fenced = False
+        self._lease_error_reported = False
         try:
-            return self.agent.run_once(limit=self.batch_size)
+            results = self.agent.run_once(limit=self.batch_size)
         except Exception as exc:
             self._report("command-poll", exc)
-            return ()
+            results = ()
+
+        if heartbeat_inline:
+            self._send_heartbeat_if_due()
+        return results
+
+    def _heartbeat_forever(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            self._send_heartbeat_if_due()
+            stop.wait(min(self.poll_interval_seconds, max(0.05, self.heartbeat_interval_seconds / 4)))
 
     def run_forever(self, stop_event: Optional[threading.Event] = None) -> None:
         """Run until the owner requests shutdown; errors do not kill the loop."""
         stop = stop_event or self._stopped
         self._active_stop_event = stop
+        if self.lease_guard is not None:
+            heartbeat_thread = threading.Thread(
+                target=self._heartbeat_forever,
+                args=(stop,),
+                name="aegis-node-heartbeat",
+                daemon=True,
+            )
+            heartbeat_thread.start()
+            try:
+                while not stop.is_set():
+                    if self._tick_lock.acquire(blocking=False):
+                        try:
+                            self._tick_with_lease(heartbeat_inline=False)
+                        finally:
+                            self._tick_lock.release()
+                    stop.wait(self.poll_interval_seconds)
+            finally:
+                heartbeat_thread.join(timeout=15)
+            return
         while not stop.is_set():
             self.tick()
             stop.wait(self.poll_interval_seconds)

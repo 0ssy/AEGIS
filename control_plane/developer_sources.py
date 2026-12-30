@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import os
 from typing import Callable, Iterable, Iterator
 
 
@@ -67,7 +68,7 @@ class GitSourceProvider:
             result = self.runner(
                 [self.executable, *arguments], cwd=cwd,
                 capture_output=True, text=True, timeout=self.timeout_seconds,
-                check=False,
+                check=False, env=self._git_environment(),
             )
         except subprocess.TimeoutExpired as exc:
             raise GitSourceError("Git source operation exceeded its timeout") from exc
@@ -76,6 +77,20 @@ class GitSourceProvider:
         if result.returncode != 0:
             raise GitSourceError("Git source operation failed")
         return result
+
+    @staticmethod
+    def _git_environment() -> dict[str, str]:
+        # Git honors GIT_DIR, GIT_INDEX_FILE and GIT_CONFIG_* from its parent.
+        # Those settings can silently redirect repository operations or make
+        # local builds depend on the caller's injected Git configuration.
+        environment = {
+            key: value for key, value in os.environ.items()
+            if not key.upper().startswith("GIT_")
+        }
+        environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        environment["GIT_CONFIG_GLOBAL"] = os.devnull
+        environment["GIT_TERMINAL_PROMPT"] = "0"
+        return environment
 
     @contextmanager
     def prepare(self, repository_path: str, revision: str) -> Iterator[str]:

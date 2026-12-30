@@ -13,6 +13,7 @@ from control_plane.pki import (
 )
 from control_plane.pki_backup import PKIBackupError, restore_ca_backup
 from control_plane.pki_backup_service import PKIBackupScheduler
+from tests.private_path_assertions import assert_private_path
 
 
 class ControllerSecurityStateBackupTests(unittest.TestCase):

@@ -5,8 +5,7 @@ from pathlib import Path
 from cryptography import x509
 
 from control_plane.pki import NodeCertificateAuthority
-from tests.windows_permissions import assert_private_path
-
+from tests.private_path_assertions import assert_private_path
 from control_plane.pki_backup import (
     PKIBackupError,
     create_ca_backup,
@@ -108,6 +107,7 @@ class TestPKIBackupRestore(unittest.TestCase):
             )
         self.assertEqual(marker.read_text(encoding="utf-8"), "untouched")
 
+    @unittest.skipIf(__import__("os").name == "nt", "creating symbolic links requires Windows Developer Mode or elevated privilege")
     def test_restore_rejects_symbolic_link_destination(self):
         backup = create_ca_backup(
             self.authority, passphrase=self.backup_passphrase

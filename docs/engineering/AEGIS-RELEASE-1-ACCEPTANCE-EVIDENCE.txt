@@ -1,0 +1,63 @@
+# AEGIS Release 1 — Multi-Node Acceptance Evidence
+
+**Date:** 2026-12-30  
+**Environment:** Docker Desktop 29.6.1, Docker Swarm active (2 managers, 2 nodes)  
+**Contexts:** `AEGIS-NODE-A` (`tcp://127.0.0.1:23761`), `AEGIS-NODE-B` (`tcp://127.0.0.1:23762`)  
+**Images:** `curlimages/curl:8.10.1`, `busybox:1.36`, `aegis-egress-proxy:1.0`, `aegis-ingress-relay:1`
+
+---
+
+## Phase 1.2 — Multi-Node Ingress and Egress Acceptance (`verify_networking_acceptance.sh`)
+
+**Result:** ALL 10 CHECKS PASSED
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | Cross-node overlay DNS and HTTP connectivity (both directions) | PASS |
+| 2 | Separate project overlays isolate workload aliases | PASS |
+| 3 | Allow-listed outbound request succeeds through project proxy (Node A) | PASS |
+| 4 | Unlisted outbound destination denied (Node A) | PASS |
+| 5 | Workload cannot bypass project egress proxy (Node A) | PASS |
+| 6 | Project B allow-listed outbound request succeeds through its own proxy | PASS |
+| 7 | Project B unlisted outbound destination denied | PASS |
+| 8 | Project B workload cannot bypass its project proxy | PASS |
+| 9 | Public managed ingress serves expected workload over HTTPS | PASS |
+| 10 | Public managed ingress health endpoint reachable over HTTPS | PASS |
+
+**Egress proxy configurations verified:**
+- Node A scope `aegis-p14-64ed6597-a`: policy allows `example.com:80,443` and `dns-64ed6597.aegis-p14.test:80` and `private-64ed6597.aegis-p14.test:80`
+- Node B scope `aegis-p14-64ed6597-b`: policy allows `example.com:443`
+- Both proxies on port 3128, attached to project overlays
+
+---
+
+## Release 1 — Two-Node Rollout Acceptance (`scripts/verify_rollout_acceptance.sh`)
+
+**Result:** ALL 8 CHECKS PASSED
+
+| # | Check | Result |
+|---|-------|--------|
+| 1 | Generation 1 deployed on Node A | PASS |
+| 2 | Generation 1 reachable on overlay network | PASS |
+| 3 | Generation 2 deployed on Node B | PASS |
+| 4 | Generation 2 on overlay network | PASS |
+| 5 | Traffic switch to generation 2 | PASS |
+| 6 | Generation 1 preserved during route switch | PASS |
+| 7 | Rollback during Node B partition | PASS |
+| 8 | Generation 1 restored after rollback | PASS |
+| 9 | Node B reconnection successful | PASS |
+| 10 | Generation 2 reachable after reconnection | PASS |
+| 11 | Both generations coexist (deferred cleanup) | PASS |
+
+**Test configuration:**
+- Node A scope: `aegis-p14-64ed6597-a` (network: `aegis-overlay-0c3e5520cba8a237bb28927f`)
+- Node B scope: `aegis-p14-64ed6597-b` (network: `aegis-overlay-a5bb66c5e803cf3abcb72f8f`)
+- Node IDs: `aegis-node-a-<run_id>`, `aegis-node-b-<run_id>`
+- Generation 1 marker: `aegis-gen1-<run_id>`
+- Generation 2 marker: `aegis-gen2-<run_id>`
+
+---
+
+**Test containers left running for inspection:**
+- Node A: `aegis-rollout-gen1-<run_id>` (gen1 workload)
+- Node B: `aegis-rollout-gen2-<run_id>` (gen2 workload)

@@ -20,6 +20,7 @@ from control_plane.secure_transport import AgentCredential, InMemoryCredentialPr
 class TestRemoteTransportGateway(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.data_dir = str(Path(self.temp.name) / "gateway")
         self.node_secret = b"remote-node-secret"
         self.controller_secret = b"controller-secret"
@@ -41,11 +42,6 @@ class TestRemoteTransportGateway(unittest.TestCase):
             "node-a", "https://worker-a.example:9443", "/certs/worker-a-ca.pem"
         )
         self._gateways = []
-
-    def tearDown(self):
-        for gateway in reversed(self._gateways):
-            gateway.close()
-        self.temp.cleanup()
 
     @staticmethod
     def authority_peer_verifier(authority):
@@ -82,7 +78,7 @@ class TestRemoteTransportGateway(unittest.TestCase):
             controller_lease_provider=controller_lease_provider,
             peer_identity_verifier=peer_identity_verifier,
         )
-        self._gateways.append(gateway)
+        self.addCleanup(gateway.close)
         return gateway
 
     @patch("control_plane.remote_gateway.NodeBackupHTTPClient")

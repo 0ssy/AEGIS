@@ -14,6 +14,7 @@ class FakeRunner:
         self.container = None
         self.network_containers = {}
         self.image_id = "sha256:" + "a" * 64
+        self.missing_container_message = "No such object"
 
     def __call__(self, args, **kwargs):
         self.calls.append(args)
@@ -34,10 +35,13 @@ class FakeRunner:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if command == ["container", "inspect"]:
             if self.container is None:
-                return SimpleNamespace(returncode=1, stdout="", stderr="No such object")
+                return SimpleNamespace(
+                    returncode=1, stdout="", stderr=self.missing_container_message,
+                )
             return SimpleNamespace(returncode=0, stdout=json.dumps([self.container]), stderr="")
         if command == ["run", "--detach"]:
             self.container = {
+                "Id": "proxy-container-id",
                 "Image": self.image_id,
                 "Config": {"Labels": {
                     "io.aegis.managed": "true", "io.aegis.scope": "project-a",
@@ -82,7 +86,19 @@ class TestDockerEgressProxyProvider(unittest.TestCase):
         self.assertIn("--cap-drop=ALL", run_call)
         self.assertIn("--network", run_call)
         self.assertIn("10.88.0.0/24", " ".join(run_call))
+        self.assertIn("AEGIS_EGRESS_MAX_CONNECTIONS=48", run_call)
         self.assertEqual(self.runner.calls[-2][1:3], ["network", "connect"])
+
+    def test_missing_container_message_is_treated_as_absent(self):
+        self.runner.missing_container_message = (
+            "Error response from daemon: No such container: aegis-egress-x"
+        )
+        endpoint = self.provider.ensure_project_proxy("project-a", self.policy)
+        self.assertEqual(endpoint, "http://aegis-egress-proxy:3128")
+        self.runner.container = None
+        self.assertFalse(self.provider.remove_project_proxy(
+            "project-a", confirm_no_workloads=True,
+        ))
 
     def test_project_policy_cannot_be_silently_replaced(self):
         self.provider.ensure_project_proxy("project-a", self.policy)
@@ -133,6 +149,17 @@ class TestDockerEgressProxyProvider(unittest.TestCase):
                 "project-a", confirm_no_workloads=True,
             )
         self.assertIsNotNone(self.runner.container)
+
+    def test_project_proxy_removal_ignores_swarm_network_lb_endpoint(self):
+        self.provider.ensure_project_proxy("project-a", self.policy)
+        self.runner.network_containers = {
+            "proxy-container-id": {"Name": "aegis-egress"},
+            "lb-aegis-overlay": {"Name": "aegis-overlay-endpoint"},
+        }
+        self.assertTrue(self.provider.remove_project_proxy(
+            "project-a", confirm_no_workloads=True,
+        ))
+        self.assertIsNone(self.runner.container)
 
 
 if __name__ == "__main__":

@@ -834,6 +834,75 @@ class TestAegisHTTPAPI(unittest.TestCase):
             self.assertEqual(status, 401)
             self.assertTrue(store.verify_audit_chain())
 
+    def test_self_service_api_tokens_are_project_scoped_and_self_revocable(self):
+        from control_plane.authorization import AuthorizationStore
+        with tempfile.TemporaryDirectory() as directory:
+            store=AuthorizationStore(str(Path(directory)/"iam.sqlite"))
+            browser_token="alice-browser-token-"+"x"*40
+            store.register_token("bootstrap","alice",browser_token)
+            store.bind_role("bootstrap","alice","developer","project/project-a/*")
+            store.bind_role("bootstrap","alice","developer","project/project-b/*")
+            self.api.authorization_store=store
+            status,identity=self.request("/v1/iam/me",token=browser_token)
+            self.assertEqual(status,200)
+            self.assertEqual(identity["principal_id"],"alice")
+            status,issued=self.request("/v1/iam/tokens",method="POST",token=browser_token,
+                body={"label":"local deploy","scopes":["project-a"],
+                      "expires_in_seconds":3600})
+            self.assertEqual(status,201)
+            scoped_token=issued["token"]["token"]
+            status,_=self.request("/v1/scopes/project-a",token=scoped_token)
+            self.assertEqual(status,200)
+            status,denied=self.request("/v1/scopes/project-b",token=scoped_token)
+            self.assertEqual(status,403)
+            self.assertEqual(denied["error"],"token_scope_forbidden")
+            status,revoked=self.request("/v1/iam/tokens/revoke",method="POST",
+                token=browser_token,body={"token_id":issued["token"]["token_id"]})
+            self.assertEqual(status,200)
+            self.assertTrue(revoked["revoked"])
+            status,_=self.request("/v1/scopes/project-a",token=scoped_token)
+            self.assertEqual(status,401)
+            status,issued=self.request("/v1/iam/tokens",method="POST",token=browser_token,
+                body={"label":"rotate me","scopes":["project-a"]})
+            self.assertEqual(status,201)
+            status,rotated=self.request("/v1/iam/tokens/rotate",method="POST",token=browser_token,
+                body={"token_id":issued["token"]["token_id"],"expires_in_seconds":3600})
+            self.assertEqual(status,201)
+            self.assertNotEqual(rotated["token"]["token"],issued["token"]["token"])
+            self.assertIsNone(store.authenticate_token(issued["token"]["token"]))
+            self.assertEqual(store.authenticate_token(rotated["token"]["token"]),"alice")
+
+    def test_browser_users_can_create_personal_and_organization_workspaces(self):
+        from control_plane.authorization import AuthorizationStore
+        from control_plane.developer_platform import DeveloperPlatformStore
+        with tempfile.TemporaryDirectory() as directory:
+            auth=AuthorizationStore(str(Path(directory)/"iam.sqlite"))
+            auth.register_token("bootstrap","alice",TOKEN)
+            platform=DeveloperPlatformStore(str(Path(directory)/"projects.sqlite"))
+            self.api.authorization_store=auth
+            self.api.developer_platform_store=platform
+            status,created=self.request("/v1/workspaces",method="POST",body={
+                "name":"Alice personal","workspace_type":"individual"})
+            self.assertEqual(status,201)
+            personal=created["workspace"]
+            self.assertEqual(personal["role"],"developer")
+            status,created=self.request("/v1/workspaces",method="POST",body={
+                "name":"Example team","workspace_type":"organization"})
+            self.assertEqual(status,201)
+            organization=created["workspace"]
+            status,listing=self.request("/v1/workspaces")
+            self.assertEqual(status,200)
+            self.assertEqual(len(listing["workspaces"]),2)
+            status,member=self.request("/v1/workspaces/"+organization["workspace_id"]+"/members",
+                method="POST",body={"principal_id":"bob","role":"developer"})
+            self.assertEqual(status,201)
+            self.assertEqual(member["member"]["principal_id"],"bob")
+            status,listing=self.request("/v1/workspaces/"+organization["workspace_id"]+"/members")
+            self.assertEqual(status,200)
+            self.assertEqual({item["principal_id"] for item in listing["members"]},{"alice","bob"})
+            self.assertEqual(platform.get_project(personal["workspace_id"]).name,"Alice personal")
+            platform.close()
+
 
     def test_provider_and_intelligence_routes_use_persistent_services(self):
         from control_plane.authorization import AuthorizationStore

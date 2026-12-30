@@ -89,6 +89,7 @@ class BuildRecord:
     attempts: int = 0
     lease_owner: Optional[str] = None
     lease_expires_at: Optional[str] = None
+    worker_id: Optional[str] = None
 
 
 class BuildRepository:
@@ -122,7 +123,8 @@ class BuildRepository:
                 fingerprint TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0,
                 lease_owner TEXT,
-                lease_expires_at TEXT
+                lease_expires_at TEXT,
+                worker_id TEXT
             )
         """)
         columns = {
@@ -132,6 +134,7 @@ class BuildRepository:
             "attempts": "INTEGER NOT NULL DEFAULT 0",
             "lease_owner": "TEXT",
             "lease_expires_at": "TEXT",
+            "worker_id": "TEXT",
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -284,12 +287,12 @@ class BuildRepository:
             raise ValueError("artifact_id must be an immutable sha256 image ID")
         with self._lock:
             cursor = self._db.execute(
-                """UPDATE builds SET status=?,artifact_id=?,error=NULL,completed_at=?,
+                """UPDATE builds SET status=?,artifact_id=?,error=NULL,completed_at=?,worker_id=?,
                    lease_owner=NULL,lease_expires_at=NULL
                    WHERE build_id=? AND status=? AND lease_owner=? AND lease_expires_at>?""",
                 (
                     BuildStatus.SUCCEEDED.value, artifact_id, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
+                    worker_id, build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
                 ),
             )
             if cursor.rowcount != 1:
@@ -302,12 +305,12 @@ class BuildRepository:
         safe_error = str(error or "build failed")[:500]
         with self._lock:
             cursor = self._db.execute(
-                """UPDATE builds SET status=?,error=?,completed_at=?,
+                """UPDATE builds SET status=?,error=?,completed_at=?,worker_id=?,
                    lease_owner=NULL,lease_expires_at=NULL
                    WHERE build_id=? AND status=? AND lease_owner=? AND lease_expires_at>?""",
                 (
                     BuildStatus.FAILED.value, safe_error, self._timestamp(now),
-                    build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
+                    worker_id, build_id, BuildStatus.RUNNING.value, worker_id, self._timestamp(now),
                 ),
             )
             if cursor.rowcount != 1:
@@ -362,6 +365,7 @@ class BuildRepository:
             attempts=int(row["attempts"]),
             lease_owner=row["lease_owner"],
             lease_expires_at=row["lease_expires_at"],
+            worker_id=row["worker_id"],
         )
 
 
@@ -463,7 +467,6 @@ class LocalOCIBuilder:
 
     def build(self, request: BuildRequest) -> str:
         context, dockerfile = self._context(request)
-        relative_dockerfile = dockerfile.relative_to(context)
         tag = f"aegis-build:{request.build_id}"
         with tempfile.TemporaryDirectory(prefix="aegis-build-") as directory:
             iidfile = str(Path(directory) / "image-id")
@@ -475,7 +478,10 @@ class LocalOCIBuilder:
                 "--label", "io.aegis.managed=true",
                 "--label", f"io.aegis.build-id={request.build_id}",
                 "--iidfile", iidfile,
-                "--file", str(relative_dockerfile),
+                # The Docker CLI resolves an explicit relative --file from
+                # its process working directory, which may differ from the
+                # validated build context. Pass the validated absolute path.
+                "--file", str(dockerfile),
                 "--tag", tag,
                 str(context),
             ]

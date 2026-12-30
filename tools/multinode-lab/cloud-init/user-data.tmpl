@@ -1,0 +1,17 @@
+#cloud-config
+hostname: @@HOSTNAME@@
+fqdn: @@HOSTNAME@@.aegis-multinode-lab.invalid
+prefer_fqdn_over_hostname: false
+manage_etc_hosts: true
+preserve_hostname: false
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: aegis
+    gecos: AEGIS multinode lab
+    groups: [sudo]
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - @@SSH_PUBKEY@@

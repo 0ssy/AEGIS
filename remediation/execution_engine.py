@@ -8,6 +8,8 @@ from pathlib import Path
 from datetime import datetime, timezone
 from contextlib import contextmanager
 
+from control_plane.authorization import AuthorizationStore, AuthorizationError
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -176,7 +178,7 @@ def reconcile_execution_state(plans, executions):
     return changed
 
 
-def execute_plan(plan_id):
+def execute_plan(plan_id, principal_id, authorization_store, resource_scope):
     with execution_lock():
 
         plans = read_jsonl(PLAN_FILE)
@@ -204,6 +206,12 @@ def execute_plan(plan_id):
         if not plan.get("approval_required"):
             raise PermissionError("Plan does not require approval.")
 
+        # Control-plane authorization gate: no remediation execution without
+        # authenticated principal identity and project-scoped authorization.
+        authorization_store.require(
+            principal_id, "remediation.execute", resource_scope
+        )
+
         approval = next(
             (
                 item for item in approvals
@@ -215,6 +223,21 @@ def execute_plan(plan_id):
 
         if not approval:
             raise PermissionError("No valid approval found.")
+
+        # Bypass prevention: verify the approval was authorized through the
+        # control plane by checking the tamper-evident audit chain. Approvals
+        # written directly to the JSONL file (bypassing record_approval())
+        # will not have a corresponding audit record.
+        approval_authorized = any(
+            event.get("action") == "remediation.approve"
+            and event.get("details", {}).get("approval_id") == approval["approval_id"]
+            for event in authorization_store.audit_events(limit=10000)
+        )
+        if not approval_authorized:
+            raise AuthorizationError(
+                f"Approval for plan {plan_id} bypassed control-plane "
+                "authorization; execution rejected."
+            )
 
         if any(
             item.get("plan_id") == plan_id
@@ -267,6 +290,15 @@ def execute_plan(plan_id):
         plan["executed_at"] = timestamp
 
         atomic_write_jsonl(PLAN_FILE, plans)
+
+        # Record the execution decision in the tamper-evident audit chain.
+        authorization_store.record_operation(
+            principal_id,
+            "remediation.execute",
+            f"{resource_scope}/plan/{plan_id}",
+            "ALLOW",
+            {"plan_id": plan_id, "incident_id": plan["incident_id"], "execution_id": execution_id},
+        )
 
         return execution
 

@@ -79,8 +79,12 @@ class DockerEgressProxyProvider:
     def _inspect_container(self, name: str):
         result = self._run(["container", "inspect", name])
         if result.returncode:
-            message = (result.stderr or "").lower()
-            if "no such object" in message or "not found" in message:
+            message = ((result.stderr or "") + " " + (result.stdout or "")).lower()
+            if (
+                "no such object" in message
+                or "no such container" in message
+                or "not found" in message
+            ):
                 return None
             raise EgressProxyProvisionError(
                 (result.stderr or "Docker container inspection failed")[:2000]
@@ -182,6 +186,7 @@ class DockerEgressProxyProvider:
             "--env", f"AEGIS_EGRESS_POLICY_JSON={policy_json}",
             "--env", f"AEGIS_EGRESS_CLIENT_CIDRS={subnet}",
             "--env", "AEGIS_EGRESS_PORT=3128",
+            "--env", "AEGIS_EGRESS_MAX_CONNECTIONS=48",
             self.expected_image_id,
         ])
         if created.returncode:
@@ -247,10 +252,18 @@ class DockerEgressProxyProvider:
         if not isinstance(endpoints, dict):
             raise EgressProxyProvisionError("project overlay endpoint inspection is malformed")
         container_id = existing.get("Id")
+        # Swarm creates a network-owned load-balancer endpoint alongside real
+        # containers; it is not a workload and disappears with the network.
+        swarm_lb_name = f"{network_name}-endpoint"
         other_endpoints = [
             endpoint_id for endpoint_id, endpoint in endpoints.items()
             if endpoint_id != container_id
             and (not isinstance(endpoint, dict) or endpoint.get("Name") != name)
+            and not (
+                endpoint_id == f"lb-{network_name}"
+                and isinstance(endpoint, dict)
+                and endpoint.get("Name") == swarm_lb_name
+            )
         ]
         if other_endpoints:
             raise EgressProxyProvisionError(
