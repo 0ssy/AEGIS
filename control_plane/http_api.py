@@ -940,6 +940,30 @@ class AegisHTTPAPI:
                             "chain_valid": api.authorization_store.verify_audit_chain(),
                         })
                         return
+                    if method == "GET" and path == "/v1/audit/export":
+                        if api.authorization_store is None:
+                            raise APIError(503, "authorization and audit store is not configured")
+                        all_events = []
+                        after = 0
+                        while True:
+                            batch = api.authorization_store.audit_events(
+                                limit=1000, after_sequence=after
+                            )
+                            if not batch:
+                                break
+                            all_events.extend(batch)
+                            after = batch[-1]["sequence"]
+                        chain_hash = ""
+                        if all_events:
+                            last = all_events[-1]
+                            chain_hash = last.get("event_hash", "")
+                        self._send(200, {
+                            "events": all_events,
+                            "event_count": len(all_events),
+                            "chain_hash": chain_hash,
+                            "chain_valid": api.authorization_store.verify_audit_chain(),
+                        })
+                        return
                     if path.startswith("/v1/providers/") and path.endswith("/reconcile") and method == "POST":
                         if api.provider_operation_store is None:
                             raise APIError(503, "provider lifecycle store is not configured")
