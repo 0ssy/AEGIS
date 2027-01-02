@@ -26,8 +26,16 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .builds import BuildConflictError, BuildRecord, BuildRequest, BuildStatus
 from .artifact_registry import ArtifactRegistryConflictError
 from .authorization import AuthorizationStore
+from .cloudflare_config import (
+    CloudflareConfigurationError,
+    classify_origin_request,
+    normalize_origin_hostname,
+    resolve_client_ip,
+    validate_origin_auth_secret,
+)
 from .oidc import OIDCError
 from .oidc_browser import OIDCAuthorizationError
+from .account_auth import AccountAuthError, AccountValidationError, EmailDeliveryError, RateLimitError
 from .providers import ProviderCatalog, ProviderCapabilities, ProviderDescriptor, ProviderError, run_provider_conformance
 from .provider_lifecycle import ProviderOperationStore, ProviderLifecycleError
 from intelligence.operations_intelligence import OperationalEvidenceStore, IntelligenceError
@@ -48,6 +56,52 @@ from remediation.execution_engine import (
     EXECUTION_FILE as REMEDIATION_EXECUTION_FILE,
     PLAN_FILE as REMEDIATION_PLAN_FILE,
     read_jsonl as remediation_read_jsonl,
+)
+from .rollback_api import RollbackAPIError, handle_rollback_request
+
+
+_AUTH_PAGE_ROUTES: dict[str, str] = {
+    "/dashboard/login.html": "dashboard/login.html",
+    "/dashboard/register.html": "dashboard/register.html",
+    "/dashboard/verify-email.html": "dashboard/verify-email.html",
+    "/dashboard/forgot-password.html": "dashboard/forgot-password.html",
+    "/dashboard/reset-password.html": "dashboard/reset-password.html",
+    "/dashboard/mfa.html": "dashboard/mfa.html",
+}
+
+_ACCOUNT_AUTH_ROUTES: frozenset[str] = frozenset({
+    "/auth/register",
+    "/auth/verify-email",
+    "/auth/resend-verification",
+    "/auth/forgot-password",
+    "/auth/reset-password",
+    "/auth/login",
+    "/auth/mfa",
+})
+
+_STATIC_ASSET_ROUTES: dict[str, tuple[str, str]] = {
+    "/web/aegis.css": ("web/aegis.css", "text/css; charset=utf-8"),
+    "/web/auth.css": ("web/auth.css", "text/css; charset=utf-8"),
+    "/web/auth.js": ("web/auth.js", "text/javascript; charset=utf-8"),
+    "/web/fonts/OFL.txt": ("web/fonts/OFL.txt", "text/plain; charset=utf-8"),
+    "/web/fonts/IBMPlexMono-Medium.woff2": ("web/fonts/IBMPlexMono-Medium.woff2", "font/woff2"),
+    "/web/fonts/IBMPlexMono-Regular.woff2": ("web/fonts/IBMPlexMono-Regular.woff2", "font/woff2"),
+    "/web/fonts/IBMPlexSans-Medium.woff2": ("web/fonts/IBMPlexSans-Medium.woff2", "font/woff2"),
+    "/web/fonts/IBMPlexSans-Regular.woff2": ("web/fonts/IBMPlexSans-Regular.woff2", "font/woff2"),
+    "/web/fonts/IBMPlexSans-SemiBold.woff2": ("web/fonts/IBMPlexSans-SemiBold.woff2", "font/woff2"),
+}
+
+_DASHBOARD_CSP = (
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; font-src 'self'; "
+    "connect-src 'self'; form-action 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'"
+)
+
+_AUTH_PAGE_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "font-src 'self'; connect-src 'self'; form-action 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'"
 )
 
 
@@ -245,6 +299,7 @@ class AegisHTTPAPI:
         rollout_store: Any = None,
         rollout_submitter: Any = None,
         ingress_controller: Any = None,
+        rollback_executor: Any = None,
         volume_replication_store: Any = None,
         developer_platform_store: Optional[DeveloperPlatformStore] = None,
         developer_source_provider: Any = None,
@@ -259,6 +314,9 @@ class AegisHTTPAPI:
         oidc_browser_flow: Any = None,
         oidc_browser_store: Any = None,
         oidc_public_origin: Optional[str] = None,
+        account_auth_service: Any = None,
+        trusted_origin_host: Optional[str] = None,
+        origin_auth_secret: Optional[str] = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         max_body_bytes: int = 64 * 1024,
@@ -293,6 +351,7 @@ class AegisHTTPAPI:
         if ingress_controller is not None and not callable(getattr(ingress_controller, "publish", None)):
             raise ValueError("ingress_controller must expose publish")
         self.ingress_controller = ingress_controller
+        self.rollback_executor = rollback_executor
         self.volume_replication_store = volume_replication_store
         self.developer_platform_store = developer_platform_store
         self.developer_source_provider = developer_source_provider
@@ -306,6 +365,23 @@ class AegisHTTPAPI:
             if not callable(getattr(oidc_verifier, "verify", None)):
                 raise ValueError("oidc_verifier must expose verify(token)")
         self.oidc_verifier = oidc_verifier
+        if account_auth_service is not None:
+            required = (
+                "register", "verify_email", "resend_verification", "request_password_reset",
+                "reset_password", "login", "verify_mfa", "account_session_info",
+                "change_password", "revoke_sessions", "enroll_mfa", "confirm_mfa_enrollment",
+                "regenerate_recovery_codes", "disable_mfa",
+            )
+            if not all(callable(getattr(account_auth_service, name, None)) for name in required):
+                raise ValueError("account_auth_service is missing required account operations")
+            service_store = getattr(account_auth_service, "session_store", None)
+            if service_store is None or not callable(getattr(service_store, "authenticate_session", None)):
+                raise ValueError("account_auth_service must expose a browser session store")
+            if oidc_browser_store is not None and getattr(oidc_browser_store, "database", None) != getattr(service_store, "database", None):
+                raise ValueError("account authentication and browser sessions must share one session store")
+            if oidc_browser_store is None:
+                oidc_browser_store = service_store
+        self.account_auth_service = account_auth_service
         if oidc_browser_flow is not None:
             if oidc_browser_store is None or not callable(getattr(oidc_browser_flow, "begin", None)) or not callable(getattr(oidc_browser_flow, "complete", None)):
                 raise ValueError("browser OIDC requires a flow and shared browser store")
@@ -318,11 +394,30 @@ class AegisHTTPAPI:
                 raise ValueError("browser OIDC requires an HTTPS origin without path, credentials, query, or fragment")
             if callback.scheme != "https" or callback.hostname != parsed_origin.hostname or callback.path != "/auth/oidc/callback":
                 raise ValueError("OIDC redirect URI must use the configured HTTPS origin and /auth/oidc/callback path")
-        elif oidc_browser_store is not None or oidc_public_origin is not None:
+        elif oidc_public_origin is not None or (oidc_browser_store is not None and account_auth_service is None):
             raise ValueError("browser OIDC flow, shared store, and HTTPS origin must be configured together")
         self.oidc_browser_flow = oidc_browser_flow
         self.oidc_browser_store = oidc_browser_store
         self.oidc_public_origin = oidc_public_origin.rstrip("/") if oidc_public_origin else None
+        try:
+            normalized_trusted_origin = (
+                normalize_origin_hostname(trusted_origin_host)
+                if trusted_origin_host
+                else None
+            )
+            validated_origin_secret = (
+                validate_origin_auth_secret(origin_auth_secret)
+                if origin_auth_secret
+                else None
+            )
+        except CloudflareConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+        if (normalized_trusted_origin is None) != (validated_origin_secret is None):
+            raise ValueError(
+                "trusted_origin_host and origin_auth_secret must be configured together"
+            )
+        self.trusted_origin_host = normalized_trusted_origin
+        self.origin_auth_secret = validated_origin_secret
         if not isinstance(api_principal_id, str) or not api_principal_id.strip():
             raise ValueError("api_principal_id must be a non-empty string")
         self.api_principal_id = api_principal_id
@@ -342,13 +437,50 @@ class AegisHTTPAPI:
                 # Avoid writing request headers, tokens, or deployment payloads.
                 return
 
-            def _send(self, status: int, body: Mapping[str, Any]) -> None:
+            def _origin_request_allowed(self) -> bool:
+                if api.trusted_origin_host is None or api.origin_auth_secret is None:
+                    self._origin_proxy_authenticated = False
+                    return True
+                allowed, proxy_authenticated = classify_origin_request(
+                    self.headers.get("Host", ""),
+                    self.headers.get("X-AEGIS-Origin-Secret", ""),
+                    api.trusted_origin_host,
+                    api.origin_auth_secret,
+                )
+                self._origin_proxy_authenticated = bool(
+                    allowed and proxy_authenticated
+                )
+                return allowed
+
+            def _client_ip(self) -> Optional[str]:
+                socket_ip = self.client_address[0] if self.client_address else None
+                return resolve_client_ip(
+                    socket_ip,
+                    self.headers.get("X-AEGIS-Client-IP"),
+                    proxy_authenticated=bool(
+                        getattr(self, "_origin_proxy_authenticated", False)
+                    ),
+                )
+
+            def _send(
+                self,
+                status: int,
+                body: Mapping[str, Any],
+                *,
+                headers: Optional[Mapping[str, str]] = None,
+                cookies: tuple[str, ...] = (),
+            ) -> None:
                 encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(encoded)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                for cookie in cookies:
+                    self.send_header("Set-Cookie", cookie)
                 self.end_headers()
                 self.wfile.write(encoded)
 
@@ -362,14 +494,30 @@ class AegisHTTPAPI:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-            def _send_html(self, content: bytes) -> None:
+            def _send_html(self, content: bytes, csp: str) -> None:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(content)))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
-                self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy", csp)
+                self.end_headers()
+                self.wfile.write(content)
+
+            def _send_static_asset(self, relative_path: str, content_type: str) -> None:
+                asset = Path(__file__).resolve().parent.parent / relative_path
+                try:
+                    content = asset.read_bytes()
+                except OSError:
+                    self._send(404, {"error": "static asset is not installed"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.end_headers()
                 self.wfile.write(content)
 
@@ -437,13 +585,350 @@ class AegisHTTPAPI:
                 self._cached_body = value
                 return value
 
+            def _same_origin_request(self) -> bool:
+                """Reject cross-origin browser writes while allowing non-browser clients.
+
+                CSRF tokens remain the primary control. This is defense in depth
+                for cookie-authenticated POSTs: when a browser supplies Origin
+                or Referer, it must match the configured public origin or the
+                request Host.
+                """
+                origin = (self.headers.get("Origin") or "").strip()
+                referer = (self.headers.get("Referer") or "").strip()
+                candidate = origin or referer
+                if not candidate:
+                    return True
+                if candidate.lower() == "null":
+                    return False
+                try:
+                    parsed = urlsplit(candidate)
+                except ValueError:
+                    return False
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    return False
+                candidate_origin = (parsed.scheme + "://" + parsed.netloc).lower()
+                allowed = set()
+                public = api.oidc_public_origin or getattr(
+                    api.account_auth_service, "public_origin", None
+                )
+                if isinstance(public, str) and public:
+                    allowed.add(public.rstrip("/").lower())
+                host = (self.headers.get("Host") or "").strip()
+                if host and not any(ch in host for ch in "/\\@?# "):
+                    allowed.add(("http://" + host).lower())
+                    allowed.add(("https://" + host).lower())
+                return candidate_origin in allowed
+
+            def _cookie_value(self, name: str) -> str:
+                cookies = SimpleCookie()
+                try:
+                    cookies.load(self.headers.get("Cookie", ""))
+                    item = cookies.get(name)
+                    return item.value if item else ""
+                except Exception:
+                    return ""
+
+            @staticmethod
+            def _session_cookies(service: Any, session: Mapping[str, Any]) -> tuple[str, ...]:
+                max_age = str(int(session["expires_in"]))
+                return (
+                    "aegis_session=" + session["session_token"] + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + max_age,
+                    "aegis_csrf=" + session["csrf_token"] + "; Secure; SameSite=Strict; Path=/; Max-Age=" + max_age,
+                    "aegis_mfa=; Secure; HttpOnly; SameSite=Lax; Path=/auth/mfa; Max-Age=0",
+                )
+
+            @staticmethod
+            def _cleared_session_cookies() -> tuple[str, ...]:
+                return (
+                    "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+                    "aegis_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0",
+                    "aegis_mfa=; Secure; HttpOnly; SameSite=Lax; Path=/auth/mfa; Max-Age=0",
+                )
+
+            def _account_auth_request(self, path: str) -> None:
+                service = api.account_auth_service
+                if service is None:
+                    self._send(404, {"error": "account authentication is not configured"})
+                    return
+                if not self._same_origin_request():
+                    self._send(403, {"error": "Cross-origin request rejected"})
+                    return
+                client_ip = self._client_ip()
+                try:
+                    payload = self._body()
+                    if path == "/auth/register":
+                        if set(payload) != {"name", "email", "password", "password_confirm"}:
+                            raise AccountValidationError("Registration requires name, email, password, and password confirmation.")
+                        if not isinstance(payload["password"], str) or not isinstance(payload["password_confirm"], str) or not hmac.compare_digest(payload["password"], payload["password_confirm"]):
+                            raise AccountValidationError("Passwords do not match.")
+                        try:
+                            service.register(
+                                display_name=payload["name"], email=payload["email"],
+                                password=payload["password"], client_ip=client_ip,
+                            )
+                        except EmailDeliveryError:
+                            pass
+                        self._send(200, {
+                            "status": "verification_sent",
+                            "message": "Check your email for a verification code before signing in.",
+                        })
+                        return
+                    if path == "/auth/verify-email":
+                        if set(payload) != {"email", "code"}:
+                            raise AccountValidationError("Verification requires email and code.")
+                        service.verify_email(email=payload["email"], code=payload["code"], client_ip=client_ip)
+                        self._send(200, {
+                            "status": "verified",
+                            "message": "Email verified. You can sign in now.",
+                            "redirect": "/dashboard/login.html",
+                        })
+                        return
+                    if path == "/auth/resend-verification":
+                        if set(payload) != {"email"}:
+                            raise AccountValidationError("Resend requires email.")
+                        try:
+                            service.resend_verification(email=payload["email"], client_ip=client_ip)
+                        except EmailDeliveryError:
+                            pass
+                        self._send(200, {
+                            "status": "accepted",
+                            "message": "If the address is registered and unverified, a new code has been sent.",
+                        })
+                        return
+                    if path == "/auth/forgot-password":
+                        if set(payload) != {"email"}:
+                            raise AccountValidationError("Password reset request requires email.")
+                        try:
+                            service.request_password_reset(email=payload["email"], client_ip=client_ip)
+                        except EmailDeliveryError:
+                            pass
+                        self._send(200, {
+                            "status": "accepted",
+                            "message": "If an account exists for that address, a password reset link is on its way. Check your email and spam folder.",
+                        })
+                        return
+                    if path == "/auth/reset-password":
+                        if set(payload) != {"token", "password", "password_confirm"}:
+                            raise AccountValidationError("Password reset requires token and new password confirmation.")
+                        if not isinstance(payload["password"], str) or not isinstance(payload["password_confirm"], str) or not hmac.compare_digest(payload["password"], payload["password_confirm"]):
+                            raise AccountValidationError("Passwords do not match.")
+                        service.reset_password(
+                            token=payload["token"], password=payload["password"], client_ip=client_ip
+                        )
+                        self._send(
+                            200,
+                            {"status": "reset", "message": "Password updated. Sign in with your new password.", "redirect": "/dashboard/login.html"},
+                            cookies=self._cleared_session_cookies(),
+                        )
+                        return
+                    if path == "/auth/login":
+                        if set(payload) != {"email", "password"}:
+                            raise AccountValidationError("Sign in requires email and password.")
+                        existing = self._cookie_value("aegis_session") or None
+                        result = service.login(
+                            email=payload["email"], password=payload["password"],
+                            existing_session_token=existing, client_ip=client_ip,
+                        )
+                        if result.get("mfa_required"):
+                            ttl = str(int(result["expires_in"]))
+                            cookies = (
+                                "aegis_mfa=" + result["challenge_token"] + "; Secure; HttpOnly; SameSite=Lax; Path=/auth/mfa; Max-Age=" + ttl,
+                            )
+                            self._send(200, {
+                                "mfa_required": True,
+                                "message": "Enter the authentication code from your authenticator app.",
+                                "redirect": "/dashboard/mfa.html",
+                            }, cookies=cookies)
+                            return
+                        self._send(200, {
+                            "mfa_required": False,
+                            "message": "Signed in.",
+                            "redirect": "/dashboard",
+                        }, cookies=self._session_cookies(service, result["session"]))
+                        return
+                    if path == "/auth/mfa":
+                        if not set(payload).issubset({"code", "recovery_code"}):
+                            raise AccountValidationError("Two-factor verification accepts code or recovery_code.")
+                        challenge = self._cookie_value("aegis_mfa")
+                        existing = self._cookie_value("aegis_session") or None
+                        result = service.verify_mfa(
+                            challenge_token=challenge, code=payload.get("code"),
+                            recovery_code=payload.get("recovery_code"),
+                            existing_session_token=existing, client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "mfa_required": False,
+                            "message": "Verified.",
+                            "redirect": "/dashboard",
+                        }, cookies=self._session_cookies(service, result["session"]))
+                        return
+                    self._send(404, {"error": "route not found"})
+                except AccountAuthError as exc:
+                    headers = {"Retry-After": str(exc.retry_after)} if isinstance(exc, RateLimitError) else None
+                    self._send(exc.status, {"error": exc.public_message}, headers=headers)
+                except APIError as exc:
+                    self._send(exc.status, {"error": str(exc)})
+                except Exception:
+                    self._send(500, {"error": "internal control-plane error"})
+
+            def _account_self_service_request(self, method: str, path: str) -> None:
+                service = api.account_auth_service
+                if service is None:
+                    self._send(404, {"error": "account authentication is not configured"})
+                    return
+                if getattr(self, "_auth_method", None) != "session":
+                    self._send(401, {"error": "browser session required"})
+                    return
+                client_ip = self._client_ip()
+                principal_id = self._principal_id
+                session_token = self._session_token
+                if method == "GET" and path == "/auth/account/session":
+                    try:
+                        info = service.account_session_info(principal_id, session_token)
+                    except AccountAuthError as exc:
+                        self._send(exc.status, {"error": exc.public_message})
+                        return
+                    except Exception:
+                        self._send(500, {"error": "internal control-plane error"})
+                        return
+                    self._send(200, info)
+                    return
+                if method != "POST":
+                    self._send(405, {"error": "method not allowed"})
+                    return
+                if not self._same_origin_request():
+                    self._send(403, {"error": "Cross-origin request rejected"})
+                    return
+                try:
+                    payload = self._body()
+                    if path == "/auth/account/password":
+                        if set(payload) != {"current_password", "new_password", "password_confirm"}:
+                            raise AccountValidationError("Password change requires current password, new password, and confirmation.")
+                        if not isinstance(payload["new_password"], str) or not isinstance(payload["password_confirm"], str) or not hmac.compare_digest(payload["new_password"], payload["password_confirm"]):
+                            raise AccountValidationError("Passwords do not match.")
+                        result = service.change_password(
+                            principal_id=principal_id,
+                            current_password=payload["current_password"],
+                            new_password=payload["new_password"],
+                            session_token=session_token,
+                            client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "status": "password_changed",
+                            "message": "Password updated. Other browser sessions were signed out.",
+                        }, cookies=self._session_cookies(service, result["session"]))
+                        return
+                    if path == "/auth/account/mfa/enroll":
+                        if set(payload) != {"current_password"}:
+                            raise AccountValidationError("MFA enrollment requires your current password.")
+                        result = service.enroll_mfa(
+                            principal_id=principal_id,
+                            current_password=payload["current_password"],
+                            client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "status": "mfa_pending",
+                            "secret": result["secret"],
+                            "provisioning_uri": result["provisioning_uri"],
+                            "message": "Add this account to your authenticator app, then confirm with a code.",
+                        })
+                        return
+                    if path == "/auth/account/mfa/confirm":
+                        if set(payload) != {"code"}:
+                            raise AccountValidationError("MFA confirmation requires an authentication code.")
+                        result = service.confirm_mfa_enrollment(
+                            principal_id=principal_id, code=payload["code"],
+                            client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "status": "mfa_enabled",
+                            "mfa_enabled": True,
+                            "recovery_codes": result["recovery_codes"],
+                            "message": "Two-factor authentication is enabled. Store these recovery codes now; they are shown once.",
+                        })
+                        return
+                    if path == "/auth/account/mfa/recovery-codes":
+                        if set(payload) != {"current_password", "code"}:
+                            raise AccountValidationError("Regenerating recovery codes requires your current password and an authentication code.")
+                        result = service.regenerate_recovery_codes(
+                            principal_id=principal_id,
+                            current_password=payload["current_password"],
+                            code=payload["code"],
+                            client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "status": "recovery_codes_regenerated",
+                            "recovery_codes": result["recovery_codes"],
+                            "message": "Previous recovery codes are no longer valid. Store the new codes now; they are shown once.",
+                        })
+                        return
+                    if path == "/auth/account/mfa/disable":
+                        allowed = {"current_password", "code", "recovery_code"}
+                        if not set(payload).issubset(allowed) or "current_password" not in payload:
+                            raise AccountValidationError("Disabling MFA requires your current password and an authentication or recovery code.")
+                        result = service.disable_mfa(
+                            principal_id=principal_id,
+                            current_password=payload["current_password"],
+                            code=payload.get("code"),
+                            recovery_code=payload.get("recovery_code"),
+                            client_ip=client_ip,
+                        )
+                        self._send(200, {
+                            "status": "mfa_disabled",
+                            "mfa_enabled": False,
+                            "message": "Two-factor authentication is disabled. Other browser sessions were signed out.",
+                        }, cookies=self._session_cookies(service, result["session"]))
+                        return
+                    if path == "/auth/account/sessions/revoke":
+                        if set(payload) != {"scope"}:
+                            raise AccountValidationError("Session revocation requires a scope.")
+                        result = service.revoke_sessions(
+                            principal_id=principal_id,
+                            current_session_token=session_token,
+                            scope=payload["scope"],
+                            client_ip=client_ip,
+                        )
+                        if payload["scope"] == "all":
+                            self._send(200, {
+                                "status": "sessions_revoked",
+                                "revoked": result["revoked"],
+                                "scope": "all",
+                                "message": "All browser sessions were signed out.",
+                                "redirect": "/dashboard/login.html",
+                            }, cookies=self._cleared_session_cookies())
+                        else:
+                            self._send(200, {
+                                "status": "sessions_revoked",
+                                "revoked": result["revoked"],
+                                "scope": "others",
+                                "message": "Other browser sessions were signed out.",
+                            })
+                        return
+                    self._send(404, {"error": "route not found"})
+                except AccountAuthError as exc:
+                    headers = {"Retry-After": str(exc.retry_after)} if isinstance(exc, RateLimitError) else None
+                    self._send(exc.status, {"error": exc.public_message}, headers=headers)
+                except APIError as exc:
+                    self._send(exc.status, {"error": str(exc)})
+                except Exception:
+                    self._send(500, {"error": "internal control-plane error"})
+
             def _dispatch(self, method: str) -> None:
+                if not self._origin_request_allowed():
+                    self._send(403, {"error": "origin authentication required"})
+                    return
                 path = urlsplit(self.path).path
                 if method == "GET" and path == "/healthz":
                     self._send(200, {"status": "ok", "service": "aegis-control-plane"})
                     return
                 if method == "GET" and path == "/auth/oidc/status":
                     self._send(200, {"enabled": api.oidc_browser_flow is not None})
+                    return
+                if method == "GET" and path == "/auth/account/status":
+                    self._send(200, {"enabled": api.account_auth_service is not None})
+                    return
+                if method == "POST" and path in _ACCOUNT_AUTH_ROUTES:
+                    self._account_auth_request(path)
                     return
                 if method == "GET" and path == "/auth/oidc/start":
                     if api.oidc_browser_flow is None:
@@ -500,7 +985,20 @@ class AegisHTTPAPI:
                     except OSError:
                         self._send(404, {"error": "developer dashboard is not installed"})
                         return
-                    self._send_html(content)
+                    self._send_html(content, _DASHBOARD_CSP)
+                    return
+                if method == "GET" and path in _AUTH_PAGE_ROUTES:
+                    page = Path(__file__).resolve().parent.parent / _AUTH_PAGE_ROUTES[path]
+                    try:
+                        content = page.read_bytes()
+                    except OSError:
+                        self._send(404, {"error": "authentication page is not installed"})
+                        return
+                    self._send_html(content, _AUTH_PAGE_CSP)
+                    return
+                if method == "GET" and path in _STATIC_ASSET_ROUTES:
+                    relative_path, content_type = _STATIC_ASSET_ROUTES[path]
+                    self._send_static_asset(relative_path, content_type)
                     return
                 if not self._authorized():
                     self._send(401, {"error": "unauthorized"})
@@ -517,15 +1015,36 @@ class AegisHTTPAPI:
                     if not hmac.compare_digest(csrf_cookie, csrf_header) or not api.oidc_browser_store.verify_csrf(self._session_token, csrf_header):
                         self._send(403, {"error": "CSRF validation failed"})
                         return
+                if path == "/auth/logout" and method == "POST":
+                    if getattr(self, "_auth_method", None) != "session":
+                        self._send(401, {"error": "browser session required"})
+                        return
+                    if not self._same_origin_request():
+                        self._send(403, {"error": "Cross-origin request rejected"})
+                        return
+                    api.oidc_browser_store.revoke_session(self._session_token)
+                    cleared = self._cleared_session_cookies()
+                    origin = api.oidc_public_origin or getattr(api.account_auth_service, "public_origin", None)
+                    if isinstance(origin, str) and origin:
+                        self._redirect(origin.rstrip("/") + "/dashboard/login.html", cleared)
+                    else:
+                        self._send(200, {"status": "signed_out"}, cookies=cleared)
+                    return
                 if path == "/auth/oidc/logout" and method == "POST":
                     if getattr(self, "_auth_method", None) != "session":
                         self._send(401, {"error": "browser session required"})
+                        return
+                    if not self._same_origin_request():
+                        self._send(403, {"error": "Cross-origin request rejected"})
                         return
                     api.oidc_browser_store.revoke_session(self._session_token)
                     self._redirect(api.oidc_public_origin + "/dashboard", (
                         "aegis_session=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
                         "aegis_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0",
                     ))
+                    return
+                if path.startswith("/auth/account/") and method in {"GET", "POST"}:
+                    self._account_self_service_request(method, path)
                     return
                 if api.authorization_store is not None:
                     query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
@@ -541,6 +1060,8 @@ class AegisHTTPAPI:
                     elif scope is None and len(parts) >= 3 and parts[0:2] == ["v1", "scopes"]:
                         scope = unquote(parts[2])
                     elif scope is None and len(parts) >= 4 and parts[0:3] == ["v1", "ingress", "routes"]:
+                        scope = unquote(parts[3])
+                    elif scope is None and len(parts) >= 4 and parts[0:3] == ["v1", "rollback", "projects"]:
                         scope = unquote(parts[3])
                     elif scope is None and method == "POST" and path.startswith("/v1/providers/") and path.endswith("/reconcile"):
                         scope = query.get("scope", [None])[0]
@@ -609,6 +1130,8 @@ class AegisHTTPAPI:
                         self._send(400, {"error": "scope is required for this resource operation"})
                         return
                     resource = "project/" + scope + "/api" if scope else "org/default/api"
+                    if path.startswith("/v1/rollback/projects/"):
+                        resource = "project/" + scope + "/rollback"
                     self_service_iam = path == "/v1/iam/me"
                     self_service_workspace = path == "/v1/workspaces" and method in {"GET", "POST"}
                     if path == "/v1/iam/tokens" and method == "GET":
@@ -649,6 +1172,13 @@ class AegisHTTPAPI:
                         permission = "deployments.read" if method == "GET" else "deployments.write"
                     elif path.startswith("/v1/secrets"):
                         permission = "telemetry.read" if method == "GET" else "secrets.manage"
+                    elif path.startswith("/v1/rollback/projects/"):
+                        if "/approval" in path and method == "POST":
+                            permission = "rollback.approve"
+                        elif ("/execution" in path or "/reconcile" in path) and method == "POST":
+                            permission = "rollback.execute"
+                        else:
+                            permission = "rollback.plan"
                     else:
                         permission = "telemetry.read" if method == "GET" else "deployments.write"
                     if permission is not None:
@@ -744,6 +1274,25 @@ class AegisHTTPAPI:
                 if method == "GET" and path == "/v1/remediation/executions":
                     executions = remediation_read_jsonl(REMEDIATION_EXECUTION_FILE)
                     self._send(200, {"executions": executions})
+                    return
+                if path.startswith("/v1/rollback/projects/"):
+                    try:
+                        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+                        status, payload = handle_rollback_request(
+                            method=method,
+                            path=path,
+                            query=query,
+                            body=self._body() if method in {"POST", "PUT", "PATCH"} else None,
+                            principal_id=self._principal_id,
+                            authorization_store=api.authorization_store,
+                            executor=getattr(api, "rollback_executor", None),
+                            artifact_registry=api.artifact_registry,
+                        )
+                        self._send(status, payload)
+                    except RollbackAPIError as exc:
+                        self._send(exc.status, {"error": exc.message})
+                    except Exception:
+                        self._send(500, {"error": "internal rollback error"})
                     return
                 try:
                     if path == "/v1/workspaces" and method == "GET":
@@ -2304,6 +2853,15 @@ class AegisHTTPAPI:
                     # Do not leak filesystem paths, subprocess output, or secrets.
                     self._send(500, {"error": "internal control-plane error"})
 
+            def _unsupported_method(self):
+                if not self._origin_request_allowed():
+                    self._send(403, {"error": "origin authentication required"})
+                    return
+                self.send_response(405)
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+
             def do_GET(self):
                 self._dispatch("GET")
 
@@ -2315,6 +2873,18 @@ class AegisHTTPAPI:
 
             def do_DELETE(self):
                 self._dispatch("DELETE")
+
+            def do_HEAD(self):
+                self._unsupported_method()
+
+            def do_OPTIONS(self):
+                self._unsupported_method()
+
+            def do_PATCH(self):
+                self._unsupported_method()
+
+            def do_TRACE(self):
+                self._unsupported_method()
 
         self.server = ThreadingHTTPServer((host, port), Handler)
         # Do not abandon in-flight deployment handlers while their SQLite
