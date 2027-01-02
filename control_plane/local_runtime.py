@@ -86,6 +86,9 @@ class LocalControlPlaneRuntime:
         oidc_browser_flow: Any = None,
         oidc_browser_store: Any = None,
         oidc_public_origin: Optional[str] = None,
+        account_auth_service: Any = None,
+        trusted_origin_host: Optional[str] = None,
+        origin_auth_secret: Optional[str] = None,
     ):
         if not isinstance(node_id, str) or not node_id.strip():
             raise ValueError("node_id is required")
@@ -146,12 +149,15 @@ class LocalControlPlaneRuntime:
         self.operational_evidence_store = OperationalEvidenceStore(
             str(self.data_dir / "operational-evidence.sqlite")
         )
+        self.account_auth_service = account_auth_service
         self.developer_platform_store = DeveloperPlatformStore(str(self.data_dir / "developer-platform.sqlite"), clock=clock)
         self.artifact_registry = LocalArtifactRegistry(str(self.data_dir / "artifacts"), clock=clock)
         self.build_repository = BuildRepository(str(self.data_dir / "builds.sqlite"))
         self.scheduler = DurableSchedulerStore(str(self.data_dir / "scheduler.sqlite"))
         self.rollout_store = RolloutStore(str(self.data_dir / "rollouts.sqlite"))
         self.rollout_coordinator = None
+        self.rollback_store_path = None
+        self.rollback_executor = None
         self.volume_replication_store = VolumeReplicationStore(str(self.data_dir / "volume-replication.sqlite"))
         self.volume_replication_coordinator = None
         self.inbox = AgentCommandInbox(
@@ -332,6 +338,9 @@ class LocalControlPlaneRuntime:
             oidc_browser_flow=oidc_browser_flow,
             oidc_browser_store=oidc_browser_store,
             oidc_public_origin=oidc_public_origin,
+            account_auth_service=account_auth_service,
+            trusted_origin_host=trusted_origin_host,
+            origin_auth_secret=origin_auth_secret,
             host="127.0.0.1",
             port=api_port,
         )
@@ -855,12 +864,48 @@ class LocalControlPlaneRuntime:
         )
         return self.volume_replication_coordinator
 
+    def configure_rollback_persistence(self) -> str:
+            """Configure the file-backed rollback store and real executor.
+
+            Startup must never fall back to temporary storage. If the data
+            directory or rollback database cannot be prepared, this raises and
+            the caller must not serve traffic.
+            """
+            from .rollback_executor import RolloutRollbackExecutor
+            from .rollback_plan import configure_rollback_store
+
+            try:
+                self.rollback_store_path = configure_rollback_store(
+                    str(self.data_dir / "rollback.sqlite")
+                )
+            except Exception as exc:
+                raise LocalRuntimeError(
+                    "rollback persistence initialization failed; "
+                    "refusing to start without temporary fallback"
+                ) from exc
+            if self.rollout_coordinator is not None:
+                self.rollback_executor = RolloutRollbackExecutor(
+                    self.rollout_coordinator,
+                    self.repository,
+                    self.artifact_registry,
+                    getattr(self, "_ingress_controller", None),
+                )
+                self.api.rollback_executor = self.rollback_executor
+            else:
+                self.rollback_executor = None
+                self.api.rollback_executor = None
+            return self.rollback_store_path
+
     def start(self) -> None:
         with self._lifecycle_lock:
             if self._closed:
                 raise LocalRuntimeError("runtime has already been closed")
             if self._started:
                 return
+            # Durable rollback state must be file-backed before any API request
+            # can be served. There is intentionally no temporary-database
+            # fallback here: initialization failure aborts startup.
+            self.configure_rollback_persistence()
             # Start remote listeners before the first reconciliation can dispatch.
             if self.remote_gateway is not None:
                 self.remote_gateway.start()

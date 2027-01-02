@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AEGIS | Deployment Console</title>
+<link rel="stylesheet" href="../web/aegis.css">
 <style>
-:root{color-scheme:dark;--bg:#121211;--surface:#1C1B1A;--border:#33312E;--text:#ECEAE6;--muted:#A6A29D;--primary:#7C5CD6;--success:#4FB477;--warning:#D9A23D;--danger:#E06055;--surface-raised:#252422;--surface-input:#151514;--surface-active:#292725;--danger-border:#713A35;--danger-wash:#2C1E1B;--success-border:#31523C;--backdrop:rgba(0,0,0,.5);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}*{box-sizing:border-box}body{margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{border:1px solid var(--border);border-radius:7px;background:var(--surface-raised);color:var(--text);padding:9px 13px;cursor:pointer;font-weight:600}button:hover{filter:brightness(1.12)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--primary);outline-offset:2px}button.primary{background:var(--primary);border-color:var(--primary);color:white}button.danger{background:var(--danger);border-color:var(--danger);color:white}button.quiet{background:transparent}button:disabled{opacity:.55;cursor:wait}.connect-shell{min-height:100vh;display:grid;place-items:center;padding:24px}.connect-card{width:min(430px,100%);background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:30px;font-weight:800;letter-spacing:.12em;color:var(--muted)}h1{font-size:24px;margin:8px 0 5px}h2{font-size:19px;margin:0}h3{font-size:15px;margin:0}.muted,small{color:var(--muted)}label{display:block;margin:15px 0 6px;color:var(--muted);font-size:12px;font-weight:650}input,select,textarea{width:100%;color:var(--text);background:var(--surface-input);border:1px solid var(--border);border-radius:7px;padding:10px 11px}textarea{min-height:180px;resize:vertical;font:12px/1.5 ui-monospace,Consolas,monospace}button.full{width:100%;margin-top:20px}.connect-note{margin:17px 0 0;font-size:12px}.local-connect{margin-top:24px;border-top:1px solid var(--border);padding-top:16px}.local-connect summary{cursor:pointer;color:var(--muted);font-size:13px;letter-spacing:0;font-weight:650}.local-connect p{letter-spacing:0;font-weight:400}.error{color:var(--danger)}.ok{color:var(--success)}.warning{color:var(--warning)}.app[hidden],.connect-shell[hidden]{display:none!important}.topbar{height:68px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:18px;padding:0 24px;background:var(--surface);position:sticky;top:0;z-index:3}.topbrand{min-width:185px;font-weight:800;letter-spacing:.09em}.top-controls{display:flex;gap:10px;align-items:center;flex:1}.top-controls select{width:auto;min-width:160px;padding:8px 10px}.connection{font-size:12px;color:var(--success);display:flex;align-items:center;gap:7px;white-space:nowrap}.dot{width:8px;height:8px;border-radius:50%;background:var(--success)}.layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100vh - 68px)}.sidebar{border-right:1px solid var(--border);padding:22px 14px;background:#121820}.nav-label{font-size:10px;letter-spacing:.12em;color:var(--muted);padding:0 12px 9px}.nav button{width:100%;display:flex;text-align:left;align-items:center;gap:11px;background:transparent;border-color:transparent;color:var(--muted);margin:2px 0;padding:10px 12px}.nav button.active{background:var(--surface-active);color:var(--text);border-color:var(--border)}.nav-icon{width:18px;text-align:center}.side-bottom{margin-top:28px;padding:12px;border-top:1px solid var(--border);font-size:12px}.main{min-width:0;padding:28px clamp(18px,4vw,52px) 0;max-width:1450px;width:100%;margin:0 auto}.view-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:22px}.view-head p{margin:5px 0 0;color:var(--muted)}.view{display:none}.view.active{display:block}.panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:16px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:15px}.toolbar p{margin:3px 0 0;color:var(--muted);font-size:12px}.service-list{border:1px solid var(--border);border-radius:8px;overflow:hidden}.service-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(105px,.7fr) minmax(100px,.6fr) auto auto;gap:16px;align-items:center;padding:15px 16px;border-bottom:1px solid var(--border)}.service-row:last-child{border-bottom:0}.service-name{font-weight:700}.service-meta{font-size:12px;color:var(--muted)}.row-actions{display:flex;gap:8px;justify-content:flex-end}.row-actions button{font-size:12px;padding:7px 10px}.badge{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:99px;padding:3px 8px;color:var(--muted);font-size:11px}.badge.connected{color:var(--success);border-color:#3fb97f66}.empty{padding:35px 20px;text-align:center;color:var(--muted)}.empty strong{display:block;color:var(--text);font-size:14px;margin-bottom:5px}.empty button{margin-top:13px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.form-grid .wide{grid-column:1/-1}.actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:17px}.output-box{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface-input);border:1px solid var(--border);border-radius:7px;padding:12px;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--muted)}.activity{position:sticky;bottom:0;margin:22px calc(-1 * clamp(18px,4vw,52px)) 0;background:var(--bg);border-top:1px solid var(--border);z-index:2}.activity summary{cursor:pointer;list-style:none;padding:13px clamp(18px,4vw,52px);font-weight:650}.activity summary::-webkit-details-marker{display:none}.activity summary:after{content:'＋';float:right;color:var(--muted)}.activity[open] summary:after{content:'−'}.activity-content{padding:0 clamp(18px,4vw,52px) 14px}.activity-content .output-box{max-height:170px}.drawer-backdrop{position:fixed;inset:0;background:var(--backdrop);z-index:5;display:none}.drawer-backdrop.open{display:block}.drawer{position:absolute;right:0;top:0;height:100%;width:min(520px,100%);overflow:auto;background:var(--surface);border-left:1px solid var(--border);padding:24px}.drawer-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:17px;margin-bottom:17px}.drawer-close{font-size:20px;padding:2px 9px}.drawer-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}.inline-error{padding:11px;border:1px solid var(--danger-border);background:var(--danger-wash);border-radius:7px;margin:12px 0}.inline-info{padding:11px;border:1px solid var(--border);border-radius:7px;color:var(--muted);margin:12px 0}.hidden{display:none!important}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field-help{font-size:11px;color:var(--muted);margin-top:5px}.menu-toggle{display:none}
+:root{color-scheme:dark;--bg:#121211;--surface:#1C1B1A;--border:#33312E;--text:#ECEAE6;--muted:#A6A29D;--primary:#7C5CD6;--success:#4FB477;--warning:#D9A23D;--danger:#E06055;--surface-raised:#252422;--surface-input:#151514;--surface-active:#292725;--danger-border:#713A35;--danger-wash:#2C1E1B;--success-border:#31523C;--backdrop:rgba(0,0,0,.5);font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}*{box-sizing:border-box}body{margin:0;min-height:100vh}button,input,select,textarea{font:inherit}button{border:1px solid var(--border);border-radius:7px;background:var(--surface-raised);color:var(--text);padding:9px 13px;cursor:pointer;font-weight:600}button:hover{filter:brightness(1.12)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--primary);outline-offset:2px}button.primary{background:var(--primary);border-color:var(--primary);color:white}button.danger{background:var(--danger);border-color:var(--danger);color:white}button.quiet{background:transparent}button:disabled{opacity:.55;cursor:wait}.connect-shell{min-height:100vh;display:grid;place-items:center;padding:24px}.connect-card{width:min(430px,100%);background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:30px;font-weight:800;letter-spacing:.12em;color:var(--muted)}h1{font-size:24px;margin:8px 0 5px}h2{font-size:19px;margin:0}h3{font-size:15px;margin:0}.muted,small{color:var(--muted)}label{display:block;margin:15px 0 6px;color:var(--muted);font-size:12px;font-weight:650}input,select,textarea{width:100%;color:var(--text);background:var(--surface-input);border:1px solid var(--border);border-radius:7px;padding:10px 11px}textarea{min-height:180px;resize:vertical;font:12px/1.5 ui-monospace,Consolas,monospace}button.full{width:100%;margin-top:20px}.connect-note{margin:17px 0 0;font-size:12px}.local-connect{margin-top:24px;border-top:1px solid var(--border);padding-top:16px}.local-connect summary{cursor:pointer;color:var(--muted);font-size:13px;letter-spacing:0;font-weight:650}.local-connect p{letter-spacing:0;font-weight:400}.error{color:var(--danger)}.ok{color:var(--success)}.warning{color:var(--warning)}.app[hidden],.connect-shell[hidden]{display:none!important}.topbar{height:68px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:18px;padding:0 24px;background:var(--surface);position:sticky;top:0;z-index:3}.topbrand{min-width:185px;font-weight:800;letter-spacing:.09em}.top-controls{display:flex;gap:10px;align-items:center;flex:1}.top-controls select{width:auto;min-width:160px;padding:8px 10px}.connection{font-size:12px;color:var(--success);display:flex;align-items:center;gap:7px;white-space:nowrap}.dot{width:8px;height:8px;border-radius:50%;background:var(--success)}.layout{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:calc(100vh - 68px)}.sidebar{border-right:1px solid var(--border);padding:22px 14px;background:#121820}.nav-label{font-size:10px;letter-spacing:.12em;color:var(--muted);padding:0 12px 9px}.nav button{width:100%;display:flex;text-align:left;align-items:center;gap:11px;background:transparent;border-color:transparent;color:var(--muted);margin:2px 0;padding:10px 12px}.nav button.active{background:var(--surface-active);color:var(--text);border-color:var(--border)}.nav-icon{width:18px;text-align:center}.side-bottom{margin-top:28px;padding:12px;border-top:1px solid var(--border);font-size:12px}.main{min-width:0;padding:28px clamp(18px,4vw,52px) 0;max-width:1450px;width:100%;margin:0 auto}.view-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:22px}.view-head p{margin:5px 0 0;color:var(--muted)}.view{display:none}.view.active{display:block}.panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:18px;margin-bottom:16px}.toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:15px}.toolbar p{margin:3px 0 0;color:var(--muted);font-size:12px}.service-list{border:1px solid var(--border);border-radius:8px;overflow:hidden}.service-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(105px,.7fr) minmax(100px,.6fr) auto auto;gap:16px;align-items:center;padding:15px 16px;border-bottom:1px solid var(--border)}.service-row:last-child{border-bottom:0}.service-name{font-weight:700}.service-meta{font-size:12px;color:var(--muted)}.row-actions{display:flex;gap:8px;justify-content:flex-end}.row-actions button{font-size:12px;padding:7px 10px}.badge{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:99px;padding:3px 8px;color:var(--muted);font-size:11px}.badge.connected{color:var(--success);border-color:#3fb97f66}.empty{padding:35px 20px;text-align:center;color:var(--muted)}.empty strong{display:block;color:var(--text);font-size:14px;margin-bottom:5px}.empty button{margin-top:13px}.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.form-grid .wide{grid-column:1/-1}.actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:17px}.output-box{white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto;background:var(--surface-input);border:1px solid var(--border);border-radius:7px;padding:12px;font:12px/1.5 ui-monospace,Consolas,monospace;color:var(--muted)}.activity{position:sticky;bottom:0;margin:22px calc(-1 * clamp(18px,4vw,52px)) 0;background:var(--bg);border-top:1px solid var(--border);z-index:2}.activity summary{cursor:pointer;list-style:none;padding:13px clamp(18px,4vw,52px);font-weight:650}.activity summary::-webkit-details-marker{display:none}.activity summary:after{content:'ï¼‹';float:right;color:var(--muted)}.activity[open] summary:after{content:'âˆ’'}.activity-content{padding:0 clamp(18px,4vw,52px) 14px}.activity-content .output-box{max-height:170px}.drawer-backdrop{position:fixed;inset:0;background:var(--backdrop);z-index:5;display:none}.drawer-backdrop.open{display:block}.drawer{position:absolute;right:0;top:0;height:100%;width:min(520px,100%);overflow:auto;background:var(--surface);border-left:1px solid var(--border);padding:24px}.drawer-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:17px;margin-bottom:17px}.drawer-close{font-size:20px;padding:2px 9px}.drawer-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:22px}.inline-error{padding:11px;border:1px solid var(--danger-border);background:var(--danger-wash);border-radius:7px;margin:12px 0}.inline-info{padding:11px;border:1px solid var(--border);border-radius:7px;color:var(--muted);margin:12px 0}.hidden{display:none!important}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.field-help{font-size:11px;color:var(--muted);margin-top:5px}.menu-toggle{display:none}
 @media(max-width:760px){.topbar{height:auto;min-height:62px;padding:12px 16px;flex-wrap:wrap;gap:10px}.topbrand{min-width:0;flex:1}.connection{order:2}.top-controls{order:3;flex-basis:100%}.top-controls select{min-width:0;flex:1}.layout{display:block;min-height:calc(100vh - 62px)}.sidebar{padding:8px 12px;border-right:0;border-bottom:1px solid var(--border);position:sticky;top:62px;z-index:2;overflow:auto}.nav-label,.side-bottom{display:none}.nav{display:flex;min-width:max-content}.nav button{width:auto;margin:0 3px;padding:8px 11px}.main{padding:22px 16px 0}.view-head{align-items:flex-start}.service-row{grid-template-columns:1fr auto;gap:8px 12px}.service-row .service-meta:nth-child(2){grid-column:1}.row-actions{grid-column:1/-1;justify-content:flex-start}.service-row .badge{justify-self:end}.form-grid,.settings-grid{grid-template-columns:1fr}.form-grid .wide{grid-column:auto}.activity{margin-left:-16px;margin-right:-16px}.activity summary,.activity-content{padding-left:16px;padding-right:16px}.toolbar{align-items:flex-start}.connect-card{padding:23px}.drawer{padding:20px}}
 @media(max-width:390px){.connection{font-size:11px}.top-controls select{font-size:12px}.view-head h2{font-size:18px}}
+.security-panel h4{margin:14px 0 4px;font-size:13px;font-weight:600}.security-form{display:grid;gap:10px;margin:10px 0 16px}.security-form .actions{margin-top:4px}.security-panel textarea{min-height:150px}.security-panel input[readonly]{color:var(--muted)}
 
 .access-panel{grid-column:1/-1}.access-panel select[multiple]{min-height:118px}.token-list{display:grid;gap:10px}.token-row{display:flex;align-items:center;justify-content:space-between;gap:16px;border-top:1px solid var(--line);padding:12px 0}.token-row .field-help{overflow-wrap:anywhere}.access-panel textarea{width:100%;resize:vertical;font-family:ui-monospace,monospace}
 @media(max-width:700px){.access-panel{grid-column:auto}.token-row{align-items:flex-start;flex-direction:column}}
@@ -21,17 +23,144 @@
 .empty-state strong,.loading-state strong,.error-state strong{color:var(--text);display:block;margin-bottom:8px}
 .skeleton{background:linear-gradient(90deg,var(--surface-raised) 25%,var(--surface-active) 50%,var(--surface-raised) 75%);background-size:200% 100%;animation:skeleton 1.5s infinite;border-radius:7px;height:16px}
 @keyframes skeleton{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.rollback-layout{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.rollback-list{border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.rollback-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:14px 16px;border-bottom:1px solid var(--border)}
+.rollback-row:last-child{border-bottom:0}
+.rollback-title{font-weight:700}
+.rollback-meta{font-size:12px;color:var(--muted);margin-top:3px}
+.rollback-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.rollback-actions button{font-size:12px;padding:6px 9px}
+.rollback-detail{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0}
+.rollback-detail dt{color:var(--muted);font-size:12px}
+.rollback-detail dd{margin:0;font-size:13px;overflow-wrap:anywhere}
+.rollback-execution{border-top:1px solid var(--border);margin-top:12px;padding-top:10px}
+.rollback-execution .rollback-meta{margin-bottom:4px}
+@media(max-width:760px){.rollback-layout{grid-template-columns:1fr}.rollback-row{grid-template-columns:1fr}.rollback-actions{justify-content:flex-start}}
 </style>
+<link rel="stylesheet" href="../web/auth.css">
+<script src="../web/auth.js" defer></script>
 </head>
 <body>
-<div class="connect-shell" id="connect-shell"><section class="connect-card"><div class="brand">AEGIS / CONTROL PLANE</div><h1>Sign in to AEGIS</h1><p class="muted">Sign in, create an account, verify your email, or recover access through your organization’s identity provider. Then create a personal or organization workspace in Settings.</p><button class="primary full" id="oidc-connect">Continue with your account</button><p id="oidc-message" class="connect-note muted"></p><details class="local-connect"><summary>Local or automation token</summary><p class="muted">For local setup or recovery. Ask your AEGIS administrator if you need a token.</p><label for="api">Control-plane URL</label><input id="api" value="http://127.0.0.1:8765" autocomplete="url"><label for="token">Local API token</label><input id="token" type="password" autocomplete="off" placeholder="Paste local AEGIS_API_TOKEN"><button class="full" id="connect">Connect with API token</button><p id="connect-message" class="connect-note muted">Token is used for this page session only.</p></details></section></div>
-<div class="app" id="app" hidden><header class="topbar"><div class="topbrand">AEGIS <span class="muted">/ CONSOLE</span></div><div class="top-controls"><select id="project-select" aria-label="Project"></select><select id="environment-select" aria-label="Environment"></select></div><div class="connection"><span class="dot"></span><span>Connected</span></div><button class="quiet" id="disconnect">Disconnect</button></header><div class="layout"><aside class="sidebar"><div class="nav-label">WORKSPACE</div><nav class="nav"><button class="active" data-view="services"><span class="nav-icon">◫</span>Services</button><button data-view="builds"><span class="nav-icon">⌘</span>Builds</button><button data-view="artifacts"><span class="nav-icon">▧</span>Artifacts</button><button data-view="releases"><span class="nav-icon">↻</span>Releases</button><button data-view="remediation"><span class="nav-icon">⚕</span>Remediation</button><button data-view="settings"><span class="nav-icon">⚙</span>Settings</button></nav><div class="side-bottom muted">Local-first deployment control</div></aside><main class="main">
-<section class="view active" id="view-services"><div class="view-head"><div><h2>Services</h2><p>Deploy and inspect services in the selected environment.</p></div><button class="primary" id="publish-service-button" data-drawer="publish" disabled title="Create a project before publishing a service.">Publish service</button></div><div class="panel"><div id="service-state" class="empty"><strong>Loading services…</strong>Fetching the selected environment’s service catalogue.</div><div id="services-list" class="service-list hidden"></div></div><div id="service-response" class="hidden"><h3>Latest response</h3><pre class="output-box" id="service-output"></pre></div></section>
+<div class="auth-shell" id="connect-shell">
+  <a class="skip-link" href="#connect-main">Skip to sign in</a>
+  <aside class="auth-aside" data-surface="console">
+    <div class="auth-brand">
+      <svg class="auth-brand__mark" width="24" height="24" viewBox="0 0 26 26" aria-hidden="true">
+        <rect width="26" height="26" fill="#E8DCC3"/>
+        <path d="M4 22V4h7v11h11v7z" fill="#1E1D1B"/>
+        <rect x="15" y="4" width="7" height="7" fill="#5B3FC4"/>
+      </svg>
+      <span>AEGIS</span>
+    </div>
+    <div class="auth-aside__copy">
+      <p class="auth-aside__statement">The deployment console stays on your control plane.</p>
+      <ul class="auth-facts">
+        <li class="auth-fact">
+          <span class="auth-fact__index">01</span>
+          <div>
+            <p class="auth-fact__title">Loopback control plane</p>
+            <p class="auth-fact__body">The local API binds to loopback so credentials and deployment state stay on this host.</p>
+          </div>
+        </li>
+        <li class="auth-fact">
+          <span class="auth-fact__index">02</span>
+          <div>
+            <p class="auth-fact__title">Configured identity</p>
+            <p class="auth-fact__body">Identity-provider sign-in appears only after an operator configures OIDC for this control plane.</p>
+          </div>
+        </li>
+        <li class="auth-fact">
+          <span class="auth-fact__index">03</span>
+          <div>
+            <p class="auth-fact__title">Local recovery token</p>
+            <p class="auth-fact__body">The bootstrap token remains available for setup, recovery, and automation when identity-provider sign-in is unavailable.</p>
+          </div>
+        </li>
+      </ul>
+    </div>
+    <p class="auth-aside__footer">Release 1 Â· Bring your own infrastructure</p>
+  </aside>
+  <main class="auth-main" id="connect-main" tabindex="-1">
+    <div class="auth-panel">
+      <header class="auth-header">
+        <p class="auth-meta">Local deployment console</p>
+        <h1 class="auth-title">Sign in to AEGIS</h1>
+        <p class="auth-intro">Open the control plane for this machine. After sign-in you can manage projects, environments, services, builds, releases, and workspace access.</p>
+      </header>
+      <section class="auth-method" id="oidc-method" hidden aria-label="Identity provider sign-in">
+        <a class="button button--primary button--block" id="oidc-connect" href="/auth/oidc/start">Continue with configured identity provider</a>
+      </section>
+      <p class="auth-note" id="oidc-message" hidden></p>
+      <section class="auth-method" id="account-method" hidden aria-label="Account sign-in">
+        <a class="button button--primary button--block" id="account-connect" href="/dashboard/login.html">Sign in with an AEGIS account</a>
+      </section>
+      <div class="auth-divider" id="account-divider" aria-hidden="true" hidden>or</div>
+      <details class="auth-local" id="local-token">
+        <summary>Use a local administrator token</summary>
+        <p class="auth-note">For local setup, recovery, or automation. The token is kept in this page's memory and cleared when you disconnect.</p>
+        <form class="auth-form" id="local-token-form">
+          <div class="field">
+            <label class="field__label" for="api">Control-plane URL</label>
+            <input class="field__control" id="api" value="http://127.0.0.1:8765" autocomplete="url" spellcheck="false">
+          </div>
+          <div class="field">
+            <label class="field__label" for="token">Local API token</label>
+            <div class="password-field">
+              <input class="field__control" id="token" type="password" autocomplete="off" placeholder="Paste AEGIS_API_TOKEN" spellcheck="false" aria-describedby="connect-message">
+              <button class="password-toggle" type="button" data-password-toggle aria-controls="token" aria-label="Show password" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <button class="button button--secondary button--block" type="button" id="connect">Connect with local token</button>
+          <p class="auth-note" id="connect-message">Token is used for this page session only.</p>
+        </form>
+      </details>
+      <p class="auth-footnote">Account sign-in, email verification, and recovery pages activate when account authentication is enabled on this control plane.</p>
+    </div>
+  </main>
+</div>
+<div class="app" id="app" hidden><header class="topbar"><div class="topbrand">AEGIS <span class="muted">/ CONSOLE</span></div><div class="top-controls"><select id="project-select" aria-label="Project"></select><select id="environment-select" aria-label="Environment"></select></div><div class="connection"><span class="dot"></span><span>Connected</span></div><button class="quiet" id="disconnect">Disconnect</button></header><div class="layout"><aside class="sidebar"><div class="nav-label">WORKSPACE</div><nav class="nav"><button class="active" data-view="services"><span class="nav-icon">â—«</span>Services</button><button data-view="builds"><span class="nav-icon">âŒ˜</span>Builds</button><button data-view="artifacts"><span class="nav-icon">â–§</span>Artifacts</button><button data-view="releases">><span class="nav-icon">↻</span>Releases</button><button data-view="rollbacks"><span class="nav-icon">↩</span>Rollbacks</button><span class="nav-icon">â†»</span>Releases</button><button data-view="remediation"><span class="nav-icon">âš•</span>Remediation</button><button data-view="settings"><span class="nav-icon">âš™</span>Settings</button></nav><div class="side-bottom muted">Local-first deployment control</div></aside><main class="main">
+<section class="view active" id="view-services"><div class="view-head"><div><h2>Services</h2><p>Deploy and inspect services in the selected environment.</p></div><button class="primary" id="publish-service-button" data-drawer="publish" disabled title="Create a project before publishing a service.">Publish service</button></div><div class="panel"><div id="service-state" class="empty"><strong>Loading servicesâ€¦</strong>Fetching the selected environmentâ€™s service catalogue.</div><div id="services-list" class="service-list hidden"></div></div><div id="service-response" class="hidden"><h3>Latest response</h3><pre class="output-box" id="service-output"></pre></div></section>
 <section class="view" id="view-builds"><div class="view-head"><div><h2>Builds</h2><p>Build an artifact and publish its software inventory.</p></div></div><section class="panel"><div class="form-grid"><div><label for="build-scope">Project scope</label><select id="build-scope"></select></div><div><label for="build-id">Build ID <span class="muted">(optional)</span></label><input id="build-id" placeholder="Generated by control plane"></div><div class="wide"><label for="build-context">Allowed context path</label><input id="build-context" placeholder="C:/aegis/builds/app"></div></div><div class="actions"><button class="primary" id="build-run">Build and publish SBOM</button></div></section><pre class="output-box" id="build-result">Build results will appear here.</pre></section>
 <section class="view" id="view-artifacts"><div class="view-head"><div><h2>Artifacts</h2><p>Inspect provenance, manage tags, and prune untagged artifacts.</p></div></div><div class="settings-grid"><section class="panel"><h3>Inspect artifact</h3><label for="artifact-id">Artifact digest</label><select id="artifact-id" aria-label="Artifact digest"><option value="">Choose project scope first</option></select><div class="field-help" id="artifact-list-message">Artifact catalogue not loaded.</div><div class="actions"><button class="primary" id="artifact-inspect">Inspect artifact and SBOM</button><button id="artifact-tag">Tag as stable</button></div></section><section class="panel"><h3>Artifact tags</h3><label for="artifact-scope">Project scope</label><select id="artifact-scope"></select><div class="actions"><button id="tag-list">List artifact tags</button></div></section><section class="panel"><h3>Retention</h3><label for="retention-keep">Keep newest artifacts</label><input id="retention-keep" type="number" min="0" value="5"><label for="retention-age">Minimum artifact age (days)</label><input id="retention-age" type="number" min="0" value="7"><div class="field-help">Converted to seconds when sent to the API.</div><div class="actions"><button class="danger" id="artifact-prune">Prune old untagged artifacts</button></div></section><section class="panel"><h3>Artifact response</h3><pre class="output-box" id="artifact-result">Choose an action to load artifact data.</pre></section></div></section>
-<section class="view" id="view-releases"><div class="view-head"><div><h2>Releases</h2><p>Deployment and rollback history for the selected environment.</p></div><button class="primary" id="releases-refresh">Refresh</button></div><div class="panel"><div class="release-header"><div>Release</div><div>Generation</div><div>Target Node</div><div>Phase</div><div>Created</div></div><div id="releases-list" class="release-list"></div><div id="releases-state" class="empty-state"><strong>Loading releases…</strong>Fetching deployment history.</div></div></section><section class="view" id="view-remediation"><div class="view-head"><div><h2>Remediation</h2><p>Remediation plans, approvals, and executions.</p></div><button class="primary" id="remediation-refresh">Refresh</button></div><div class="panel"><div class="remediation-header"><div>Plan</div><div>Workload</div><div>Generation</div><div>Status</div><div>Created</div></div><div id="remediation-list" class="remediation-list"></div><div id="remediation-state" class="empty-state"><strong>Loading remediation…</strong>Fetching plans and approvals.</div></div></section><section class="view" id="view-settings"><div class="view-head"><div><h2>Settings</h2><p>Manage your workspace, access, and connection.</p></div><button class="primary" id="workspace-create">Create workspace</button></div><div class="settings-grid"><section class="panel"><h3>Personal and organization workspaces</h3><label for="account-id">Your AEGIS account ID</label><div class="actions"><input id="account-id" readonly aria-label="Your AEGIS account ID"><button id="account-copy">Copy ID</button></div><p class="muted">Create a personal or organization workspace. Organization owners can invite signed-in AEGIS users by account ID and assign a role.</p><label for="workspace-name">Workspace name</label><input id="workspace-name" maxlength="120" placeholder="My team"><label for="workspace-type">Account type</label><select id="workspace-type"><option value="individual">Individual</option><option value="organization">Organization</option></select><div class="actions"><button class="primary" id="workspace-submit">Create workspace</button></div><div id="workspace-message" class="field-help" role="status"></div><div id="workspace-members"></div></section><section class="panel"><h3>Environment</h3><p class="muted">Create an environment in the selected project.</p><button data-drawer="environment">Create environment</button></section><section class="panel"><h3>Connection</h3><p class="muted">Your sign-in session stays in this browser. API tokens are shown once.</p><button id="disconnect-settings">Sign out</button></section><section class="panel"><h3>Project catalogue</h3><p class="muted">Refresh projects and the selected environment’s service list.</p><button id="refresh">Refresh catalogue</button></section><section class="panel access-panel"><h3>API access</h3><p class="muted">Create a token limited to selected projects. Copy it now; AEGIS will not show it again.</p><label for="access-label">Token name</label><input id="access-label" maxlength="80" placeholder="My deployment tool"><label for="access-scopes">Allowed projects</label><select id="access-scopes" multiple size="4"></select><div class="field-help">Hold Ctrl or Command to select multiple projects.</div><label for="access-expiry">Expires after</label><select id="access-expiry"><option value="2592000">30 days</option><option value="7776000">90 days</option><option value="31536000">1 year</option></select><div class="actions"><button class="primary" id="access-create">Create API token</button></div><div id="access-issued" class="hidden"><label for="access-secret">Copy this token now</label><textarea id="access-secret" readonly rows="3" autocomplete="off"></textarea><button id="access-copy">Copy token</button></div><div id="access-message" class="field-help" role="status"></div><h4>Your API tokens</h4><div id="access-token-list" class="token-list">Loading…</div></section></div></section>
+<section class="view" id="view-releases"><div class="view-head"><div><h2>Releases</h2><p>Deployment and rollback history for the selected environment.</p></div><button class="primary" id="releases-refresh">Refresh</button></div><div class="panel"><div class="release-header"><div>Release</div><div>Generation</div><div>Target Node</div><div>Phase</div><div>Created</div></div><div id="releases-list" class="release-list"></div><div id="releases-state" class="empty-state"><strong>Loading releasesâ€¦</strong>Fetching deployment history.</div></div></section><section class="view" id="view-rollbacks">
+  <div class="view-head"><div><h2>Rollbacks</h2><p>Human-approved rollback plans with durable execution and reconciliation.</p></div><button class="primary" id="rollbacks-refresh">Refresh</button></div>
+  <div class="rollback-layout">
+    <section class="panel">
+      <h3>Create rollback plan</h3>
+      <div class="form-grid">
+        <label>Workload ID<input id="rb-workload" placeholder="web" required></label>
+        <label>Target generation<input id="rb-generation" type="number" min="1" required></label>
+        <label>Target node<input id="rb-node" placeholder="node-b" required></label>
+        <label>Artifact digest<input id="rb-artifact" placeholder="sha256:..." required></label>
+        <label class="wide">Configuration JSON<textarea id="rb-config" rows="4">{"replicas": 2}</textarea></label>
+        <label class="wide">Reason<input id="rb-reason" placeholder="Why is this rollback required?" required></label>
+      </div>
+      <div class="actions"><button class="primary" id="rb-create">Create plan</button></div>
+      <div id="rb-message" class="field-help" role="status">A plan requires approval by a different principal before execution.</div>
+    </section>
+    <section class="panel">
+      <h3>Target release inspection</h3>
+      <label for="rb-release">Rollouts in this project</label>
+      <select id="rb-release"><option value="">Loading rollouts…</option></select>
+      <div id="rb-release-detail" class="field-help">Select a rollout to inspect its predecessor and target.</div>
+      <div class="actions"><button id="rb-use-release">Use predecessor for rollback</button></div>
+      <p class="field-help">The artifact and configuration must be the pinned predecessor release.</p>
+    </section>
+  </div>
+  <section class="panel">
+    <div class="toolbar"><div><h3>Plans</h3><p id="rb-count" class="muted">Loading…</p></div></div>
+    <div id="rb-plans" class="rollback-list"></div>
+    <div id="rb-state" class="empty-state"><strong>Loading rollback plans…</strong>Fetching durable plans.</div>
+  </section>
+  <section class="panel" id="rb-detail-panel" hidden>
+    <div class="toolbar"><div><h3>Plan details</h3><p class="muted">Immutable snapshot, approval, and execution history.</p></div><button id="rb-close-detail">Close</button></div>
+    <div id="rb-detail"></div>
+  </section>
+</section>
+<section class="view" id="view-remediation"><div class="view-head"><div><h2>Remediation</h2><p>Remediation plans, approvals, and executions.</p></div><button class="primary" id="remediation-refresh">Refresh</button></div><div class="panel"><div class="remediation-header"><div>Plan</div><div>Workload</div><div>Generation</div><div>Status</div><div>Created</div></div><div id="remediation-list" class="remediation-list"></div><div id="remediation-state" class="empty-state"><strong>Loading remediationâ€¦</strong>Fetching plans and approvals.</div></div></section><section class="view" id="view-settings"><div class="view-head"><div><h2>Settings</h2><p>Manage your workspace, access, and connection.</p></div><button class="primary" id="workspace-create">Create workspace</button></div><div class="settings-grid"><section class="panel"><h3>Personal and organization workspaces</h3><label for="account-id">Your AEGIS account ID</label><div class="actions"><input id="account-id" readonly aria-label="Your AEGIS account ID"><button id="account-copy">Copy ID</button></div><p class="muted">Create a personal or organization workspace. Organization owners can invite signed-in AEGIS users by account ID and assign a role.</p><label for="workspace-name">Workspace name</label><input id="workspace-name" maxlength="120" placeholder="My team"><label for="workspace-type">Account type</label><select id="workspace-type"><option value="individual">Individual</option><option value="organization">Organization</option></select><div class="actions"><button class="primary" id="workspace-submit">Create workspace</button></div><div id="workspace-message" class="field-help" role="status"></div><div id="workspace-members"></div></section><section class="panel"><h3>Environment</h3><p class="muted">Create an environment in the selected project.</p><button data-drawer="environment">Create environment</button></section><section class="panel"><h3>Connection</h3><p class="muted">Your sign-in session stays in this browser. API tokens are shown once.</p><button id="disconnect-settings">Sign out</button></section><section class="panel access-panel security-panel" id="account-security-panel" hidden><div class="toolbar"><div><h3>Account security</h3><p class="muted" id="account-session-status">Loading sessionâ€¦</p></div></div><div id="security-message" class="field-help" role="status"></div><div class="settings-grid"><div><h4>Password</h4><form id="password-change-form" class="security-form"><div><label for="password-current">Current password</label><input id="password-current" type="password" autocomplete="current-password" required></div><div><label for="password-new">New password</label><input id="password-new" type="password" autocomplete="new-password" minlength="12" required></div><div><label for="password-confirm">Confirm new password</label><input id="password-confirm" type="password" autocomplete="new-password" minlength="12" required></div><div class="actions"><button class="primary" type="submit" id="password-change-submit">Update password</button></div></form><p class="field-help">Changing your password signs out other browser sessions.</p></div><div><h4>Two-factor authentication</h4><p class="muted" id="mfa-status">Loadingâ€¦</p><form id="mfa-enroll-form" class="security-form" hidden><div><label for="mfa-enroll-password">Current password</label><input id="mfa-enroll-password" type="password" autocomplete="current-password" required></div><div class="actions"><button class="primary" type="submit" id="mfa-enroll-submit">Set up authenticator</button></div></form><div id="mfa-enroll-output" class="hidden"><div class="inline-info"><p>Add this account to your authenticator app.</p><label for="mfa-secret">Setup key</label><input id="mfa-secret" readonly autocomplete="off" spellcheck="false"><label for="mfa-provisioning-uri">Provisioning URI</label><input id="mfa-provisioning-uri" readonly autocomplete="off" spellcheck="false"></div><form id="mfa-confirm-form" class="security-form"><div><label for="mfa-confirm-code">6-digit authentication code</label><input id="mfa-confirm-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div><div class="actions"><button class="primary" type="submit" id="mfa-confirm-submit">Confirm and enable</button></div></form></div><div id="mfa-recovery-box" class="hidden"><label for="mfa-recovery-codes">Recovery codes (shown once)</label><textarea id="mfa-recovery-codes" readonly rows="11" autocomplete="off" spellcheck="false"></textarea><div class="field-help">Store these codes separately from your authenticator. Each code works once.</div></div><form id="mfa-regenerate-form" class="security-form" hidden><div><label for="mfa-regen-password">Current password</label><input id="mfa-regen-password" type="password" autocomplete="current-password" required></div><div><label for="mfa-regen-code">Authentication code</label><input id="mfa-regen-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div><div class="actions"><button type="submit" id="mfa-regenerate-submit">Regenerate recovery codes</button></div></form><form id="mfa-disable-form" class="security-form" hidden><div><label for="mfa-disable-password">Current password</label><input id="mfa-disable-password" type="password" autocomplete="current-password" required></div><div><label for="mfa-disable-code">Authentication code</label><input id="mfa-disable-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></div><div><label for="mfa-disable-recovery">Or recovery code</label><input id="mfa-disable-recovery" autocomplete="off" spellcheck="false"></div><div class="actions"><button class="danger" type="submit" id="mfa-disable-submit">Disable two-factor authentication</button></div></form></div><div><h4>Sessions</h4><p class="muted">Sign out other browsers or every session, including this one.</p><div class="actions"><button id="session-revoke-others" type="button">Sign out other sessions</button><button class="danger" id="session-revoke-all" type="button">Sign out all sessions</button></div></div></div></section><section class="panel"><h3>Project catalogue</h3><p class="muted">Refresh projects and the selected environmentâ€™s service list.</p><button id="refresh">Refresh catalogue</button></section><section class="panel access-panel"><h3>API access</h3><p class="muted">Create a token limited to selected projects. Copy it now; AEGIS will not show it again.</p><label for="access-label">Token name</label><input id="access-label" maxlength="80" placeholder="My deployment tool"><label for="access-scopes">Allowed projects</label><select id="access-scopes" multiple size="4"></select><div class="field-help">Hold Ctrl or Command to select multiple projects.</div><label for="access-expiry">Expires after</label><select id="access-expiry"><option value="2592000">30 days</option><option value="7776000">90 days</option><option value="31536000">1 year</option></select><div class="actions"><button class="primary" id="access-create">Create API token</button></div><div id="access-issued" class="hidden"><label for="access-secret">Copy this token now</label><textarea id="access-secret" readonly rows="3" autocomplete="off"></textarea><button id="access-copy">Copy token</button></div><div id="access-message" class="field-help" role="status"></div><h4>Your API tokens</h4><div id="access-token-list" class="token-list">Loadingâ€¦</div></section></div></section>
 <details class="activity" id="activity"><summary>Activity log <span class="muted" id="activity-label">Ready</span></summary><div class="activity-content"><pre class="output-box" id="output">Connected. Choose a view to begin.</pre></div></details></main></div></div>
-<div class="drawer-backdrop" id="drawer-backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title"><div class="drawer-head"><h2 id="drawer-title">Create</h2><button class="drawer-close" id="drawer-close" aria-label="Close drawer">×</button></div><div id="drawer-content"></div></aside></div>
+<div class="drawer-backdrop" id="drawer-backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title"><div class="drawer-head"><h2 id="drawer-title">Create</h2><button class="drawer-close" id="drawer-close" aria-label="Close drawer">Ã—</button></div><div id="drawer-content"></div></aside></div>
 <script>
 (()=>{
   const $ = id => document.getElementById(id);
@@ -51,6 +180,7 @@
   let base = "http://127.0.0.1:8765";
   let token = "";
   let authMode = "token";
+  let accountSession = null;
   let projects = [], environments = [], services = [];
 
   function log(v, kind = "info") {
@@ -108,14 +238,18 @@
     });
     let data;
     try { data = await response.json(); } catch { data = { error: "The control plane returned an unreadable response." }; }
+    if(response.status === 401 && authMode === "session") {
+      handleSessionExpired();
+      throw Error("Your session expired or was revoked. Sign in again.");
+    }
     if(!response.ok) throw Error(data.error || ("HTTP " + response.status));
     return data;
   }
 
   async function connect() {
     const msg = $("connect-message");
-    msg.className = "connect-note muted";
-    msg.textContent = "Connecting and loading project catalogue…";
+    msg.className = "auth-note";
+    msg.textContent = "Connecting and loading project catalogueâ€¦";
     try {
       const candidate = new URL($("api").value, window.location.origin);
       if(candidate.origin !== window.location.origin) throw Error("Dashboard credentials may only be sent to the same control-plane origin.");
@@ -128,52 +262,165 @@
       await finishConnect();
     } catch(err) {
       token = "";
-      msg.className = "connect-note error";
+      msg.className = "auth-note auth-note--error";
       msg.textContent = err.message + " Check the URL and token, then try again.";
     }
   }
 
   async function checkBrowserLogin() {
-    if(location.protocol !== "http:" && location.protocol !== "https:") return;
+    const oidcMethod = $("oidc-method");
+    const oidcMessage = $("oidc-message");
+    const localToken = $("local-token");
+    const accountMethod = $("account-method");
+    const accountDivider = $("account-divider");
+    if(location.protocol !== "http:" && location.protocol !== "https:") {
+      if(oidcMethod) oidcMethod.hidden = true;
+      if(accountMethod) accountMethod.hidden = true;
+      if(oidcMessage) oidcMessage.hidden = true;
+      return;
+    }
     const origin = location.origin;
     $("api").value = origin;
+    let oidcEnabled = false, accountEnabled = false, statusError = false;
     try {
       const response = await fetch(origin + "/auth/oidc/status", { credentials: "same-origin" });
+      if(!response.ok) throw new Error("status unavailable");
       const status = await response.json();
-      if(!status.enabled) {
-        $("oidc-connect").hidden = true;
-        $("oidc-message").textContent = "Browser sign-in is not configured yet. An AEGIS identity provider must be configured by the operator.";
-        return;
+      oidcEnabled = Boolean(status && status.enabled === true);
+    } catch { statusError = true; }
+    try {
+      const response = await fetch(origin + "/auth/account/status", { credentials: "same-origin" });
+      if(!response.ok) throw new Error("status unavailable");
+      const status = await response.json();
+      accountEnabled = Boolean(status && status.enabled === true);
+    } catch { statusError = true; }
+    if(oidcMethod) oidcMethod.hidden = !oidcEnabled;
+    if(accountMethod) accountMethod.hidden = !accountEnabled;
+    if(accountDivider) accountDivider.hidden = !((oidcEnabled || !accountEnabled) && accountEnabled && oidcEnabled);
+    if(localToken && !oidcEnabled && !accountEnabled) localToken.open = true;
+    if(oidcMessage) {
+      if(statusError) {
+        oidcMessage.className = "auth-note auth-note--error";
+        oidcMessage.textContent = "Could not check sign-in availability. Check the control-plane address.";
+        oidcMessage.hidden = false;
+      } else if(!oidcEnabled && !accountEnabled) {
+        oidcMessage.className = "auth-note";
+        oidcMessage.textContent = "Identity-provider sign-in is not configured on this control plane. Use a local administrator token below.";
+        oidcMessage.hidden = false;
+      } else if(!oidcEnabled && accountEnabled) {
+        oidcMessage.className = "auth-note";
+        oidcMessage.textContent = "Identity-provider sign-in is not configured on this control plane. Sign in with an AEGIS account or use a local administrator token below.";
+        oidcMessage.hidden = false;
+      } else {
+        oidcMessage.hidden = true;
+        oidcMessage.textContent = "";
       }
-      $("oidc-connect").onclick = () => location.assign(origin + "/auth/oidc/start");
-      if(csrfToken()) {
-        base = origin;
-        authMode = "session";
-        try {
-          await finishConnect();
-        } catch {
-          authMode = "token";
-          $("oidc-message").textContent = "Your sign-in session expired. Sign in again.";
+    }
+    if(csrfToken() && (oidcEnabled || accountEnabled)) {
+      base = origin;
+      authMode = "session";
+      try {
+        await finishConnect();
+      } catch {
+        authMode = "token";
+        if(oidcMessage) {
+          oidcMessage.className = "auth-note auth-note--error";
+          oidcMessage.textContent = "Your sign-in session expired. Sign in again.";
+          oidcMessage.hidden = false;
         }
       }
-    } catch {
-      $("oidc-connect").hidden = true;
-      $("oidc-message").textContent = "Could not check organization sign-in. Check the control-plane address.";
     }
   }
 
+  function handleSessionExpired() {
+    if(authMode !== "session") return;
+    accountSession = null;
+    renderSessionSecurity();
+    token = "";
+    authMode = "token";
+    $("app").hidden = true;
+    $("connect-shell").hidden = false;
+    const msg = $("connect-message");
+    if(msg) {
+      msg.className = "auth-note auth-note--error";
+      msg.textContent = "Your session expired or was revoked. Sign in again.";
+    }
+  }
+
+  function securityMessage(text, kind) {
+    const node = $("security-message");
+    if(!node) return;
+    node.className = "field-help" + (kind === "error" ? " error" : kind === "ok" ? " ok" : "");
+    node.textContent = text || "";
+  }
+
+  function renderSessionSecurity() {
+    const panel = $("account-security-panel");
+    if(!panel) return;
+    const active = Boolean(accountSession);
+    panel.hidden = !active;
+    if(!active) return;
+    const account = accountSession.account || {};
+    const session = accountSession.session || {};
+    const mfa = Boolean(accountSession.mfa_enabled);
+    const expires = session.expires_at ? new Date(session.expires_at * 1000).toLocaleString() : "unknown";
+    $("account-session-status").textContent = "Signed in as " + (account.email || "account") + ". " + (session.active_sessions || 1) + " active session(s). Session expires " + expires + ".";
+    $("mfa-status").textContent = mfa ? "Two-factor authentication is enabled." : "Two-factor authentication is not enabled.";
+    $("mfa-enroll-form").hidden = mfa;
+    $("mfa-regenerate-form").hidden = !mfa;
+    $("mfa-disable-form").hidden = !mfa;
+    if(mfa) $("mfa-enroll-output").hidden = true;
+    else {
+      $("mfa-recovery-box").hidden = true;
+      $("mfa-recovery-codes").value = "";
+    }
+  }
+
+  async function refreshAccountSession() {
+    if(authMode !== "session") { accountSession = null; renderSessionSecurity(); return; }
+    try { accountSession = await api("GET", "/auth/account/session"); }
+    catch { accountSession = null; }
+    renderSessionSecurity();
+  }
+
   async function finishConnect() {
+    accountSession = null;
     try {
       const me = await api("GET", "/v1/iam/me");
       $("account-id").value = me.principal_id || "";
     } catch(e) {}
+    if(authMode === "session") {
+      try {
+        const response = await fetch(base + "/auth/account/session", { credentials: "same-origin", headers: { "Accept": "application/json" } });
+        if(response.ok) accountSession = await response.json();
+        else if(response.status === 401) { handleSessionExpired(); throw Error("Your session expired. Sign in again."); }
+      } catch(err) {
+        if(String(err.message || "").includes("expired")) throw err;
+      }
+    }
+    renderSessionSecurity();
+    securityMessage("", "");
     await loadWorkspaces();
-    await loadProjects();
-    await loadArtifacts();
+    try {
+      await loadProjects();
+    } catch(err) {
+      projects = [];
+      setOptions($("project-select"), [], p => p, p => p, "No accessible projects");
+      setOptions($("environment-select"), [], e => e, e => e, "No environments");
+      setOptions($("build-scope"), [], p => p, p => p, "Create a project first");
+      setOptions($("artifact-scope"), [], p => p, p => p, "Create a project first");
+      $("service-state").classList.remove("hidden");
+      $("services-list").classList.add("hidden");
+      const strong = document.createElement("strong");
+      strong.textContent = "Projects are not available for this sign-in";
+      $("service-state").replaceChildren(strong, document.createTextNode("Create a workspace in Settings or ask an administrator for workspace access."));
+      log(err.message, "error");
+    }
+    try { await loadArtifacts(); } catch(e) {}
     const scopes = $("access-scopes");
     scopes.replaceChildren();
-    for(const p of projects) scopes.append(new Option(p.project_id + " — " + p.name, p.project_id));
-    await loadAccess();
+    for(const p of projects) scopes.append(new Option(p.project_id + " â€” " + p.name, p.project_id));
+    try { await loadAccess(); } catch(e) {}
     $("connect-shell").hidden = true;
     $("app").hidden = false;
     log("Connected and loaded project, environment, and service catalogues.");
@@ -187,11 +434,11 @@
     publishButton.title = projects.length ? "" : "Create a project before publishing a service.";
     const sel = $("project-select"), old = sel.value;
     sel.dataset.previous = old;
-    setOptions(sel, projects, p => p.project_id, p => p.project_id + " — " + p.name, "No projects");
+    setOptions(sel, projects, p => p.project_id, p => p.project_id + " â€” " + p.name, "No projects");
     for(const id of ["build-scope", "artifact-scope"]) {
       const el = $(id), prior = el.value;
       el.dataset.previous = prior;
-      setOptions(el, projects, p => p.project_id, p => p.project_id + " — " + p.name, "Create a project first");
+      setOptions(el, projects, p => p.project_id, p => p.project_id + " â€” " + p.name, "Create a project first");
     }
     await loadEnvironments();
     if(!projects.length) {
@@ -213,7 +460,7 @@
     environments = data.environments || [];
     const sel = $("environment-select"), old = sel.value;
     sel.dataset.previous = old;
-    setOptions(sel, environments, e => e.environment_id, e => e.environment_id + " — " + e.name, "No environments");
+    setOptions(sel, environments, e => e.environment_id, e => e.environment_id + " â€” " + e.name, "No environments");
     if(!environments.length) {
       showNoService("No environments yet", "Create an environment in Settings to publish a service.");
       return;
@@ -234,7 +481,7 @@
     const p = $("project-select").value, e = $("environment-select").value;
     if(!p || !e) return;
     $("service-state").classList.remove("hidden");
-    $("service-state").innerHTML = "<strong>Loading services…</strong>Fetching the selected environment’s service catalogue.";
+    $("service-state").innerHTML = "<strong>Loading servicesâ€¦</strong>Fetching the selected environmentâ€™s service catalogue.";
     $("services-list").classList.add("hidden");
     try {
       const data = await api("GET", "/v1/projects/" + encodeURIComponent(p) + "/environments/" + encodeURIComponent(e) + "/services");
@@ -296,7 +543,7 @@
     const p = $("project-select").value, e = $("environment-select").value;
     const root = "/v1/projects/" + encodeURIComponent(p) + "/environments/" + encodeURIComponent(e) + "/services/" + encodeURIComponent(id);
     $("service-response").classList.remove("hidden");
-    $("service-output").textContent = action === "deploy" ? "Deploying…" : action === "history" ? "Loading deployment history…" : "Streaming deployment events…";
+    $("service-output").textContent = action === "deploy" ? "Deployingâ€¦" : action === "history" ? "Loading deployment historyâ€¦" : "Streaming deployment eventsâ€¦";
     try {
       let r;
       if(action === "deploy") r = await api("POST", root + "/deploy", {});
@@ -322,7 +569,7 @@
       for(const workspace of data.workspaces || []) {
         const item = document.createElement("div");
         item.className = "token-row";
-        item.textContent = workspace.name + " — " + workspace.workspace_type + " (" + workspace.role + ")";
+        item.textContent = workspace.name + " â€” " + workspace.workspace_type + " (" + workspace.role + ")";
         host.append(item);
       }
     } catch(e) {
@@ -358,7 +605,7 @@
     }
     const button = $("access-create");
     button.disabled = true;
-    $("access-message").textContent = "Creating token…";
+    $("access-message").textContent = "Creating tokenâ€¦";
     try {
       const result = await api("POST", "/v1/iam/tokens", {
         label: $("access-label").value.trim() || "Browser-created token",
@@ -390,7 +637,7 @@
         const meta = document.createElement("div");
         meta.className = "field-help";
         const expiry = item.expires_at ? new Date(item.expires_at * 1000).toLocaleString() : "No expiry";
-        meta.textContent = "Projects: " + ((item.scopes || []).join(", ") || "none") + " · Expires: " + expiry + (item.revoked_at ? " · Revoked" : "");
+        meta.textContent = "Projects: " + ((item.scopes || []).join(", ") || "none") + " Â· Expires: " + expiry + (item.revoked_at ? " Â· Revoked" : "");
         info.append(title, meta);
         row.append(info);
         if(!item.revoked_at) {
@@ -452,11 +699,11 @@
     host.innerHTML = html + '<div class="drawer-actions"><button id="drawer-cancel">Cancel</button><button class="primary" id="drawer-submit">' + (type === "project" ? "Create project" : type === "environment" ? "Create environment" : "Publish definition") + '</button></div><div id="drawer-error" class="inline-error hidden"></div>';
     if(type === "environment" || type === "publish") {
       const target = $(type === "environment" ? "env-project" : "service-project");
-      setOptions(target, projects, p => p.project_id, p => p.project_id + " — " + p.name, "No projects available");
+      setOptions(target, projects, p => p.project_id, p => p.project_id + " â€” " + p.name, "No projects available");
       if($("project-select").value) target.value = $("project-select").value;
       if(type === "publish") {
         const envTarget = $("service-env");
-        const fill = () => setOptions(envTarget, environments, e => e.environment_id, e => e.environment_id + " — " + e.name, "Create an environment first");
+        const fill = () => setOptions(envTarget, environments, e => e.environment_id, e => e.environment_id + " â€” " + e.name, "Create an environment first");
         fill();
         $("service-project").onchange = async () => {
           try {
@@ -547,7 +794,7 @@
     const p = $("project-select").value;
     if(!p) return;
     $("releases-state").classList.remove("hidden");
-    $("releases-state").innerHTML = '<strong>Loading releases…</strong>Fetching deployment history.';
+    $("releases-state").innerHTML = '<strong>Loading releasesâ€¦</strong>Fetching deployment history.';
     $("releases-list").innerHTML = "";
     try {
       const data = await api("GET", "/v1/rollouts?scope=" + encodeURIComponent(p));
@@ -591,7 +838,7 @@
     const p = $("project-select").value;
     if(!p) return;
     $("remediation-state").classList.remove("hidden");
-    $("remediation-state").innerHTML = '<strong>Loading remediation…</strong>Fetching plans and approvals.';
+    $("remediation-state").innerHTML = '<strong>Loading remediationâ€¦</strong>Fetching plans and approvals.';
     $("remediation-list").innerHTML = "";
     try {
       const plansData = await api("GET", "/v1/remediation/plans?scope=" + encodeURIComponent(p));
@@ -636,7 +883,7 @@
   $("build-run").onclick = async () => {
     const b = $("build-run");
     b.disabled = true;
-    $("build-result").textContent = "Building and publishing SBOM…";
+    $("build-result").textContent = "Building and publishing SBOMâ€¦";
     try {
       const r = await api("POST", "/v1/builds", {
         scope: $("build-scope").value,
@@ -732,30 +979,476 @@
       $("access-message").textContent = "Clipboard access failed. Select and copy the token manually.";
     }
   };
+  const passwordForm = $("password-change-form");
+  if(passwordForm) passwordForm.onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const current = $("password-current").value;
+    const next = $("password-new").value;
+    const confirm = $("password-confirm").value;
+    if(!current || !next) { securityMessage("Enter your current and new password.", "error"); return; }
+    if(next.length < 12) { securityMessage("Use at least 12 characters for the new password.", "error"); return; }
+    if(next !== confirm) { securityMessage("New passwords do not match.", "error"); return; }
+    const button = $("password-change-submit");
+    button.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/password", { current_password: current, new_password: next, password_confirm: confirm });
+      form.reset();
+      securityMessage(result.message || "Password updated.", "ok");
+      await refreshAccountSession();
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const enrollForm = $("mfa-enroll-form");
+  if(enrollForm) enrollForm.onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const password = $("mfa-enroll-password").value;
+    if(!password) { securityMessage("Enter your current password to begin enrollment.", "error"); return; }
+    const button = $("mfa-enroll-submit");
+    button.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/mfa/enroll", { current_password: password });
+      $("mfa-secret").value = result.secret || "";
+      $("mfa-provisioning-uri").value = result.provisioning_uri || "";
+      $("mfa-enroll-output").hidden = false;
+      form.reset();
+      securityMessage(result.message || "Add this account to your authenticator app.", "ok");
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const confirmForm = $("mfa-confirm-form");
+  if(confirmForm) confirmForm.onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const code = $("mfa-confirm-code").value.trim();
+    if(!/^[0-9]{6}$/.test(code)) { securityMessage("Enter the 6-digit code from your authenticator app.", "error"); return; }
+    const button = $("mfa-confirm-submit");
+    button.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/mfa/confirm", { code });
+      $("mfa-recovery-codes").value = (result.recovery_codes || []).join("\n");
+      $("mfa-recovery-box").hidden = false;
+      $("mfa-enroll-output").hidden = true;
+      form.reset();
+      securityMessage(result.message || "Two-factor authentication enabled.", "ok");
+      await refreshAccountSession();
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const regenerateForm = $("mfa-regenerate-form");
+  if(regenerateForm) regenerateForm.onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const password = $("mfa-regen-password").value;
+    const code = $("mfa-regen-code").value.trim();
+    if(!password || !/^[0-9]{6}$/.test(code)) { securityMessage("Enter your current password and a 6-digit authentication code.", "error"); return; }
+    if(!confirm("Replace all existing recovery codes? Old codes will stop working.")) return;
+    const button = $("mfa-regenerate-submit");
+    button.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/mfa/recovery-codes", { current_password: password, code });
+      $("mfa-recovery-codes").value = (result.recovery_codes || []).join("\n");
+      $("mfa-recovery-box").hidden = false;
+      form.reset();
+      securityMessage(result.message || "Recovery codes regenerated.", "ok");
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const disableForm = $("mfa-disable-form");
+  if(disableForm) disableForm.onsubmit = async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const password = $("mfa-disable-password").value;
+    const code = $("mfa-disable-code").value.trim();
+    const recovery = $("mfa-disable-recovery").value.trim();
+    if(!password) { securityMessage("Enter your current password.", "error"); return; }
+    if(!code && !recovery) { securityMessage("Enter an authentication code or a recovery code.", "error"); return; }
+    if(code && !/^[0-9]{6}$/.test(code)) { securityMessage("Enter a 6-digit authentication code.", "error"); return; }
+    if(!confirm("Disable two-factor authentication? Your other browser sessions will be signed out.")) return;
+    const button = $("mfa-disable-submit");
+    button.disabled = true;
+    try {
+      const payload = { current_password: password };
+      if(code) payload.code = code;
+      if(recovery) payload.recovery_code = recovery;
+      const result = await api("POST", "/auth/account/mfa/disable", payload);
+      form.reset();
+      securityMessage(result.message || "Two-factor authentication disabled.", "ok");
+      await refreshAccountSession();
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  const revokeOthers = $("session-revoke-others");
+  if(revokeOthers) revokeOthers.onclick = async () => {
+    revokeOthers.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/sessions/revoke", { scope: "others" });
+      securityMessage(result.message || "Other sessions signed out.", "ok");
+      await refreshAccountSession();
+    } catch(err) {
+      securityMessage(err.message, "error");
+    } finally {
+      revokeOthers.disabled = false;
+    }
+  };
+
+  const revokeAll = $("session-revoke-all");
+  if(revokeAll) revokeAll.onclick = async () => {
+    if(!confirm("Sign out every browser session, including this one?")) return;
+    revokeAll.disabled = true;
+    try {
+      const result = await api("POST", "/auth/account/sessions/revoke", { scope: "all" });
+      window.location.assign(result.redirect || "/dashboard/login.html");
+    } catch(err) {
+      securityMessage(err.message, "error");
+      revokeAll.disabled = false;
+    }
+  };
+
   $("connect").onclick = connect;
-  $("oidc-connect").onclick = () => location.assign(base + "/auth/oidc/start");
   $("token").addEventListener("keydown", e => { if(e.key === "Enter") connect(); });
 
   async function disconnect() {
     try {
       if(authMode === "session") {
-        await fetch(base + "/auth/oidc/logout", {
+        await fetch(base + "/auth/logout", {
           method: "POST",
           credentials: "same-origin",
           headers: { "X-AEGIS-CSRF": csrfToken(), "Accept": "application/json" }
         });
       }
     } catch {}
+    accountSession = null;
+    renderSessionSecurity();
+    securityMessage("", "");
     token = "";
     authMode = "token";
     $("token").value = "";
     $("app").hidden = true;
     $("connect-shell").hidden = false;
-    $("connect-message").className = "connect-note muted";
+    $("connect-message").className = "auth-note";
     $("connect-message").textContent = "Disconnected. Connect to load your workspace.";
   }
   $("disconnect").onclick = disconnect;
   $("disconnect-settings").onclick = disconnect;
+
+  let rollbackPlans = [];
+  let rollbackReleases = [];
+
+  function rollbackMessage(text, isError) {
+    const el = $("rb-message");
+    if (!el) return;
+    el.textContent = text;
+    el.className = "field-help" + (isError ? " error" : "");
+  }
+
+  function rollbackPlanPath(plan, action) {
+    return "/v1/rollback/projects/" + encodeURIComponent($("project-select").value) +
+      "/plans/" + encodeURIComponent(plan.plan_id) + action;
+  }
+
+  function rollbackStatusClass(status) {
+    if (status === "EXECUTED" || status === "ROLLED_BACK" || status === "SUCCESS") return "status-healthy";
+    if (status === "FAILED" || status === "INDETERMINATE") return "status-unhealthy";
+    return "status-pending";
+  }
+
+  function renderRollbackPlans() {
+    const list = $("rb-plans"), state = $("rb-state"), count = $("rb-count");
+    if (!count) return;
+    count.textContent = rollbackPlans.length + " plan(s)";
+    list.replaceChildren();
+    if (!rollbackPlans.length) {
+      state.classList.remove("hidden");
+      state.innerHTML = "<strong>No rollback plans yet.</strong>Create a plan for a predecessor release.";
+      return;
+    }
+    state.classList.add("hidden");
+    for (const plan of rollbackPlans) {
+      const row = document.createElement("div");
+      row.className = "rollback-row";
+      const main = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "rollback-title";
+      title.textContent = plan.workload_id + " → gen " + plan.target_generation + " on " + plan.target_node_id;
+      const meta = document.createElement("div");
+      meta.className = "rollback-meta";
+      const approval = plan.approval;
+      const approvalText = approval
+        ? (approval.approved ? "approved by " + approval.approved_by : "rejected by " + approval.approved_by)
+        : "awaiting approval";
+      const execution = plan.executions && plan.executions.length ? plan.executions[0] : null;
+      meta.textContent = approvalText + " · " + (execution ? execution.execution_status : "not executed");
+      main.append(title, meta);
+      const actions = document.createElement("div");
+      actions.className = "rollback-actions";
+      const canApprove = !approval && plan.execution_status === "NOT_EXECUTED";
+      const canExecute = approval && approval.approved && plan.execution_status === "NOT_EXECUTED";
+      const indeterminate = plan.executions && plan.executions.some(item => item.reconcile_required);
+      if (canApprove) {
+        const approve = document.createElement("button");
+        approve.textContent = "Approve";
+        approve.dataset.action = "approve";
+        approve.dataset.planId = plan.plan_id;
+        actions.append(approve);
+        const reject = document.createElement("button");
+        reject.textContent = "Reject";
+        reject.className = "danger";
+        reject.dataset.action = "reject";
+        reject.dataset.planId = plan.plan_id;
+        actions.append(reject);
+      }
+      if (canExecute) {
+        const execute = document.createElement("button");
+        execute.className = "primary";
+        execute.textContent = "Execute";
+        execute.dataset.action = "execute";
+        execute.dataset.planId = plan.plan_id;
+        actions.append(execute);
+      }
+      if (indeterminate) {
+        const latest = plan.executions.filter(item => item.reconcile_required).pop();
+        const success = document.createElement("button");
+        success.textContent = "Reconcile SUCCESS";
+        success.dataset.action = "reconcile";
+        success.dataset.planId = plan.plan_id;
+        success.dataset.executionId = latest.execution_id;
+        actions.append(success);
+        const failed = document.createElement("button");
+        failed.textContent = "Reconcile FAILED";
+        failed.className = "danger";
+        failed.dataset.action = "reconcile";
+        failed.dataset.planId = plan.plan_id;
+        failed.dataset.executionId = latest.execution_id;
+        actions.append(failed);
+      }
+      const details = document.createElement("button");
+      details.textContent = "Details";
+      details.dataset.action = "details";
+      details.dataset.planId = plan.plan_id;
+      actions.append(details);
+      row.append(main, actions);
+      list.append(row);
+    }
+  }
+
+  async function loadRollbackReleases() {
+    const scope = $("project-select").value;
+    const select = $("rb-release");
+    if (!scope) return;
+    try {
+      const data = await api("GET", "/v1/rollouts?scope=" + encodeURIComponent(scope));
+      rollbackReleases = data.rollouts || [];
+      select.replaceChildren(new Option("Loading rollouts…", ""));
+      for (const rollout of rollbackReleases.slice(0, 50)) {
+        const from = rollout.previous_generation ?? rollout.target_generation;
+        const label = "gen " + from + " → " + rollout.target_generation + " · " +
+          (rollout.phase || "-") + " · " + (rollout.target_node_id || "-");
+        select.append(new Option(label, rollout.rollout_id));
+      }
+      if (!rollbackReleases.length) select.append(new Option("No rollouts found", ""));
+      select.disabled = false;
+      $("rb-release-detail").textContent = rollbackReleases.length
+        ? "Select a rollout; its predecessor is the rollback target."
+        : "No rollouts in this project.";
+    } catch (err) {
+      select.replaceChildren(new Option("Rollout history unavailable", ""));
+      select.disabled = true;
+      $("rb-release-detail").textContent = err.message;
+    }
+  }
+
+  async function loadRollbacks() {
+    const scope = $("project-select").value;
+    if (!scope) {
+      rollbackPlans = [];
+      renderRollbackPlans();
+      return;
+    }
+    const state = $("rb-state");
+    state.classList.remove("hidden");
+    state.innerHTML = "<strong>Loading rollback plans…</strong>Fetching durable plans.";
+    try {
+      const data = await api("GET", "/v1/rollback/projects/" + encodeURIComponent(scope) + "/plans");
+      rollbackPlans = data.plans || [];
+      renderRollbackPlans();
+      await loadRollbackReleases();
+    } catch (err) {
+      rollbackPlans = [];
+      renderRollbackPlans();
+      state.classList.remove("hidden");
+      state.innerHTML = "<strong>Could not load rollback plans.</strong> " + err.message;
+    }
+  }
+
+  function showRollbackDetails(plan) {
+    const panel = $("rb-detail-panel");
+    panel.hidden = false;
+    const detail = $("rb-detail");
+    detail.replaceChildren();
+    const snapshot = plan.snapshot || {};
+    const approval = plan.approval;
+    const rows = [
+      ["Plan", plan.plan_id],
+      ["Workload", plan.workload_id],
+      ["Target", "generation " + plan.target_generation + " on " + plan.target_node_id],
+      ["Artifact", snapshot.artifact_id || "-"],
+      ["Configuration hash", snapshot.config_hash || "-"],
+      ["Reason", plan.reason || "-"],
+      ["Execution status", plan.execution_status],
+      ["Approval", approval
+        ? (approval.approved ? "Approved by " + approval.approved_by + " at " + approval.approved_at
+          : "Rejected by " + approval.approved_by + " at " + approval.approved_at)
+        : "Awaiting approval"],
+    ];
+    const list = document.createElement("dl");
+    list.className = "rollback-detail";
+    for (const [label, value] of rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.textContent = String(value ?? "-");
+      list.append(dt, dd);
+    }
+    detail.append(list);
+    const executions = plan.executions || [];
+    if (executions.length) {
+      const heading = document.createElement("h4");
+      heading.textContent = "Executions";
+      detail.append(heading);
+      for (const execution of executions) {
+        const box = document.createElement("div");
+        box.className = "rollback-execution";
+        const head = document.createElement("div");
+        head.className = "rollback-meta";
+        head.textContent = execution.execution_id.slice(0, 8) + " · " + execution.execution_status +
+          (execution.reconcile_required ? " · reconciliation required" : "");
+        const body = document.createElement("div");
+        body.className = "field-help";
+        body.textContent = (execution.error || execution.detail || "No details.") +
+          (execution.finished_at ? " Finished " + execution.finished_at : "");
+        box.append(head, body);
+        detail.append(box);
+      }
+    } else {
+      const empty = document.createElement("p");
+      empty.className = "field-help";
+      empty.textContent = "No executions yet.";
+      detail.append(empty);
+    }
+  }
+
+  $("rb-create").onclick = async () => {
+    const scope = $("project-select").value;
+    if (!scope) {
+      rollbackMessage("Select a project first.", true);
+      return;
+    }
+    let config;
+    try {
+      config = JSON.parse($("rb-config").value || "{}");
+    } catch (err) {
+      rollbackMessage("Configuration JSON is invalid: " + err.message, true);
+      return;
+    }
+    const body = {
+      workload_id: $("rb-workload").value.trim(),
+      target_generation: Number($("rb-generation").value),
+      target_node_id: $("rb-node").value.trim(),
+      artifact_id: $("rb-artifact").value.trim(),
+      config,
+      reason: $("rb-reason").value.trim(),
+    };
+    if (!body.workload_id || !body.target_node_id || !body.artifact_id ||
+        !body.reason || !body.target_generation) {
+      rollbackMessage("Fill in workload, target generation, node, artifact, and reason.", true);
+      return;
+    }
+    const button = $("rb-create");
+    button.disabled = true;
+    try {
+      const result = await api("POST", "/v1/rollback/projects/" + encodeURIComponent(scope) + "/plans", body);
+      rollbackMessage("Plan " + result.plan.plan_id.slice(0, 8) + " created. Approval is required before execution.");
+      await loadRollbacks();
+    } catch (err) {
+      rollbackMessage("Could not create plan: " + err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  $("rb-use-release").onclick = () => {
+    const rollout = rollbackReleases.find(item => item.rollout_id === $("rb-release").value);
+    if (!rollout) {
+      rollbackMessage("Select a rollout first.", true);
+      return;
+    }
+    $("rb-generation").value = rollout.previous_generation ?? "";
+    $("rb-node").value = rollout.previous_node_id || "";
+    rollbackMessage("Predecessor gen " + (rollout.previous_generation ?? "?") +
+      " selected. Set the artifact and configuration to that pinned release.");
+  };
+
+  $("rb-plans").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const plan = rollbackPlans.find(item => item.plan_id === button.dataset.planId);
+    if (!plan) return;
+    const action = button.dataset.action;
+    if (action === "details") {
+      showRollbackDetails(plan);
+      return;
+    }
+    button.disabled = true;
+    try {
+      if (action === "approve" || action === "reject") {
+        if (!confirm((action === "approve" ? "Approve" : "Reject") +
+          " rollback plan " + plan.plan_id.slice(0, 8) + "?")) return;
+        await api("POST", rollbackPlanPath(plan, "/approval"), { decision: action });
+        rollbackMessage("Plan decision recorded.");
+      } else if (action === "execute") {
+        if (!confirm("Execute this rollback now? The coordinator will switch traffic and clean up the candidate.")) return;
+        const result = await api("POST", rollbackPlanPath(plan, "/execution"), { confirm: true });
+        rollbackMessage("Execution " + result.execution.execution_status + "." +
+          (result.execution.detail ? " " + result.execution.detail : ""));
+      } else if (action === "reconcile") {
+        const outcome = confirm("Reconcile as SUCCESS? Cancel to reconcile as FAILED.") ? "SUCCESS" : "FAILED";
+        await api("POST",
+          "/v1/rollback/projects/" + encodeURIComponent($("project-select").value) +
+          "/executions/" + encodeURIComponent(button.dataset.executionId) + "/reconcile",
+          { outcome, detail: "Dashboard reconciliation" });
+        rollbackMessage("Execution reconciled as " + outcome + ".");
+      }
+      await loadRollbacks();
+    } catch (err) {
+      rollbackMessage("Rollback action failed: " + err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("rb-close-detail").onclick = () => { $("rb-detail-panel").hidden = true; };
 
   $("project-select").onchange = () => {
     loadEnvironments().catch(e => {
@@ -789,11 +1482,13 @@
       const target = $("view-" + b.dataset.view);
       if(target) target.classList.add("active");
       if(b.dataset.view === "releases") loadReleases();
+      if(b.dataset.view === "rollbacks") loadRollbacks();
       if(b.dataset.view === "remediation") loadRemediation();
     };
   });
 
   $("releases-refresh").onclick = loadReleases;
+  $("rollbacks-refresh").onclick = loadRollbacks;
   $("remediation-refresh").onclick = loadRemediation;
   checkBrowserLogin();
 })();

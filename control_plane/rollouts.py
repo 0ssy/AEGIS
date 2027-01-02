@@ -43,6 +43,7 @@ _ALLOWED = {
     RolloutPhase.PROMOTING: {RolloutPhase.STABILIZING, RolloutPhase.ROLLING_BACK, RolloutPhase.FAILED},
     RolloutPhase.STABILIZING: {RolloutPhase.SUCCEEDED, RolloutPhase.ROLLING_BACK, RolloutPhase.FAILED},
     RolloutPhase.ROLLING_BACK: {RolloutPhase.ROLLED_BACK, RolloutPhase.FAILED},
+    RolloutPhase.SUCCEEDED: {RolloutPhase.ROLLING_BACK},
 }
 
 
@@ -513,6 +514,47 @@ class RolloutCoordinator:
                     cleanup_error=cleanup_error,
                 )
             return record
+
+    def rollback(self, rollout_id: str) -> RolloutRecord:
+        """Roll a rollout back to its recorded previous generation.
+
+        This is the same coordinator state machine and traffic/cleanup callbacks
+        used for automatic rollback; it additionally permits an explicit rollback
+        of a SUCCEEDED rollout and refuses terminal FAILED or missing predecessors.
+        """
+        with self._lock:
+            record = self.store.get(rollout_id)
+            if record.phase == RolloutPhase.ROLLED_BACK:
+                return record
+            if record.phase == RolloutPhase.FAILED:
+                raise RolloutError("failed rollouts cannot be rolled back")
+            if record.previous_generation is None:
+                raise RolloutError("rollback requires a previous generation")
+            if record.phase == RolloutPhase.SUCCEEDED:
+                record = self.store.transition(
+                    rollout_id,
+                    expected_phase=RolloutPhase.SUCCEEDED,
+                    phase=RolloutPhase.ROLLING_BACK,
+                    now=self.clock(),
+                    detail="explicit rollback requested",
+                )
+            elif record.phase != RolloutPhase.ROLLING_BACK:
+                if record.phase not in {
+                    RolloutPhase.WAITING_READINESS,
+                    RolloutPhase.PROMOTING,
+                    RolloutPhase.STABILIZING,
+                }:
+                    raise RolloutError(
+                        f"rollout phase {record.phase.value} cannot be rolled back"
+                    )
+                record = self.store.transition(
+                    rollout_id,
+                    expected_phase=record.phase,
+                    phase=RolloutPhase.ROLLING_BACK,
+                    now=self.clock(),
+                    detail="rollback started",
+                )
+            return self._rollback(record, self.clock(), "explicit rollback")
 
     def run_once(self) -> tuple[RolloutRecord, ...]:
         results = []
